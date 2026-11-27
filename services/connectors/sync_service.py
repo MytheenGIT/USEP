@@ -26,7 +26,7 @@ from common.client_base import error_detail
 from common.connector_base import ObjectError, ScopeFetch, SourceCheck, SourceConnector, next_cursor
 from common.interfaces.audit_writer import AuditEvent, AuditWriter
 from common.json_file_sink import JsonFileSink
-from common.source_document import SourceDocument
+from common.source_document import SourceDocument, SourceType
 from common.sync_models import SyncResult, SyncStatus
 from db.repository import SyncRunRepository
 from usep.core.ids import new_id
@@ -36,6 +36,14 @@ from usep.ingestion.raw.writer import Outcome, RawPayloadWriter
 logger = structlog.get_logger(__name__)
 
 _KEY_SAFE_SCOPE = re.compile(r"[A-Za-z0-9._/-]{1,80}")
+
+
+class UnknownSourceError(ValueError):
+    """No connector is registered for this source name. A route maps this to 404, never a bare 500."""
+
+
+class UnknownScopeError(ValueError):
+    """One or more requested scopes are not configured for this source. A route maps this to 400."""
 
 
 def scope_id(scope: str) -> str:
@@ -67,6 +75,7 @@ class SyncService:
         self._sync_run_repository = sync_run_repository
         self._json_sink = json_sink
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self._active_runs: dict[str, str] = {}  # source -> run_id, while sync_source is in flight
 
     @property
     def available_sources(self) -> list[str]:
@@ -109,8 +118,14 @@ class SyncService:
     def _get_connector(self, source: str) -> SourceConnector:
         connector = self._connectors.get(source)
         if connector is None:
-            raise ValueError(f"No connector registered for source '{source}'")
+            raise UnknownSourceError(f"No connector registered for source '{source}'")
         return connector
+
+    def active_run(self, source: str) -> str | None:
+        """The run id already in flight for this source, if any. For a caller (the HTTP route) that must
+        reject a second trigger with 409 instead of silently skipping every scope (sync_source itself already
+        skips a scope whose own lock is held, so this is only about not starting a redundant run)."""
+        return self._active_runs.get(source)
 
     async def _record_run(self, result: SyncResult) -> None:
         """Best-effort operational bookkeeping; must never fail the sync itself."""
@@ -233,67 +248,89 @@ class SyncService:
         if scopes is not None:
             unknown = [s for s in scopes if s not in configured]
             if unknown:
-                raise ValueError(f"Unknown scope(s) for source '{source}': {unknown}")
+                raise UnknownScopeError(f"Unknown scope(s) for source '{source}': {unknown}")
         target_scopes = scopes if scopes is not None else configured
 
         run_id = new_id()
-        audit = self._audit_writer_factory(run_id)
-        writer = self._writer_factory(run_id, audit)  # same audit writer, so the run has one hash chain
-        started_at = datetime.now(UTC)
-        if self._record_snapshot:
-            try:
-                await self._record_snapshot(run_id, source, target_scopes)
-            except Exception as exc:  # provenance bookkeeping; the run still goes ahead
-                logger.warning("run_snapshot.record_failed", source=source, run_id=str(run_id), error=str(exc))
-        documents: list[SourceDocument] = []
-        object_errors: list[ObjectError] = []
-        cursors: dict[str, str | None] = {}
-        skipped: list[str] = []
-        failed_scopes = 0
+        # Recorded before any await, so a second caller's active_run() check (the HTTP route's 409 guard) can
+        # never interleave with this one going unseen: nothing yields control between this line and the try.
+        self._active_runs[source] = str(run_id)
+        try:
+            audit = self._audit_writer_factory(run_id)
+            writer = self._writer_factory(run_id, audit)  # same audit writer, so the run has one hash chain
+            started_at = datetime.now(UTC)
+            if self._record_snapshot:
+                try:
+                    await self._record_snapshot(run_id, source, target_scopes)
+                except Exception as exc:  # provenance bookkeeping; the run still goes ahead
+                    logger.warning("run_snapshot.record_failed", source=source, run_id=str(run_id), error=str(exc))
+            documents: list[SourceDocument] = []
+            object_errors: list[ObjectError] = []
+            cursors: dict[str, str | None] = {}
+            skipped: list[str] = []
+            failed_scopes = 0
 
-        for scope in target_scopes:
-            lock = self._locks.setdefault((source, scope), asyncio.Lock())
-            if lock.locked():
-                logger.info("sync.scope_skipped_already_running", source=source, scope=scope)
-                skipped.append(scope)
-                continue
-            async with lock:
-                fetched, new_cursor, scope_failed = await self._sync_scope(run_id, source, connector, scope, writer, audit)
-            documents.extend(fetched.documents)
-            object_errors.extend(fetched.errors)
-            cursors[scope] = new_cursor
-            failed_scopes += int(scope_failed)
+            for scope in target_scopes:
+                lock = self._locks.setdefault((source, scope), asyncio.Lock())
+                if lock.locked():
+                    logger.info("sync.scope_skipped_already_running", source=source, scope=scope)
+                    skipped.append(scope)
+                    continue
+                async with lock:
+                    fetched, new_cursor, scope_failed = await self._sync_scope(run_id, source, connector, scope, writer, audit)
+                documents.extend(fetched.documents)
+                object_errors.extend(fetched.errors)
+                cursors[scope] = new_cursor
+                failed_scopes += int(scope_failed)
 
-        attempted = len(target_scopes) - len(skipped)
-        if attempted and failed_scopes == attempted:
-            status = SyncStatus.FAILED
-        elif object_errors or skipped:
-            status = SyncStatus.PARTIAL
-        else:
-            status = SyncStatus.SUCCESS
+            attempted = len(target_scopes) - len(skipped)
+            if attempted and failed_scopes == attempted:
+                status = SyncStatus.FAILED
+            elif object_errors or skipped:
+                status = SyncStatus.PARTIAL
+            else:
+                status = SyncStatus.SUCCESS
 
-        result = SyncResult(
-            run_id=str(run_id),
-            source=connector.source,
-            status=status,
-            started_at=started_at,
-            finished_at=datetime.now(UTC),
-            documents=documents,
-            cursors=cursors,
-            skipped_scopes=skipped,
-            object_errors=object_errors,
-            errors=[str(e) for e in object_errors],
-        )
-        await self._audit(
-            audit,
-            source,
-            "sync",
-            status.value,
-            {"run_id": str(run_id), "documents_count": result.documents_count, "errors_count": len(object_errors), "skipped_scopes": skipped},
-        )
-        await self._record_run(result)
-        logger.info("sync.completed", source=source, run_id=str(run_id), status=status.value, documents_count=result.documents_count)
-        return result
+            result = SyncResult(
+                run_id=str(run_id),
+                source=connector.source,
+                status=status,
+                started_at=started_at,
+                finished_at=datetime.now(UTC),
+                documents=documents,
+                cursors=cursors,
+                skipped_scopes=skipped,
+                object_errors=object_errors,
+                errors=[str(e) for e in object_errors],
+            )
+            await self._audit(
+                audit,
+                source,
+                "sync",
+                status.value,
+                {"run_id": str(run_id), "documents_count": result.documents_count, "errors_count": len(object_errors), "skipped_scopes": skipped},
+            )
+            await self._record_run(result)
+            logger.info("sync.completed", source=source, run_id=str(run_id), status=status.value, documents_count=result.documents_count)
+            return result
+        finally:
+            self._active_runs.pop(source, None)
 
     async def sync_all(self) -> list[SyncResult]:
-        return list(await asyncio.gather(*(self.sync_source(source) for source in self._connectors)))
+        """Every configured source, one after another's own failure notwithstanding: a connector that raises
+        (instead of returning a FAILED SyncResult, which sync_source already turns most errors into) does not
+        cost the other sources their results."""
+        sources = list(self._connectors)
+        outcomes = await asyncio.gather(*(self.sync_source(source) for source in sources), return_exceptions=True)
+        results: list[SyncResult] = []
+        now = datetime.now(UTC)
+        for source, outcome in zip(sources, outcomes, strict=True):
+            if isinstance(outcome, BaseException):
+                logger.error("sync.source_failed_in_sync_all", source=source, error=str(outcome))
+                results.append(SyncResult(
+                    source=SourceType(source), status=SyncStatus.FAILED, started_at=now, finished_at=now,
+                    errors=[f"{type(outcome).__name__}: {outcome}"],
+                ))
+            else:
+                results.append(outcome)
+        return results

@@ -185,7 +185,8 @@ their metadata with `skipped_reason: "Q-SIZE"`.
    with a `scopes` property and `fetch_scope(scope, cursor) -> ScopeFetch`; set
    `source_version` on every document so the cursor can advance).
 2. Register it in `container.py`'s `connectors` dict and add its settings block to `config.py`.
-3. Add a `POST /sync/<source>` route in `api/routes/sync.py` (copy an existing one) and a scheduler interval in `config.py`'s `SchedulerSettings`.
+3. Add a scheduler interval in `config.py`'s `SchedulerSettings`. `POST /sync/<source>` itself needs no change:
+   it is one route for every registered connector, not one handler per source.
 
 `SyncService`, the scheduler loop, and the response contract are source-agnostic and need no changes.
 
@@ -280,17 +281,21 @@ CORS is enabled for the origins in `USEP_INGESTION_CORS_ORIGINS` (default: `http
 | Method | Path | Returns |
 |---|---|---|
 | GET | `/health` | `{"status": "ok"}` |
-| POST | `/sync/{jira,gitlab,confluence,figma}` | One sync result, including documents (`?include_documents=false` to omit them; `?scope=...` repeatable, to run only those scopes) |
+| POST | `/sync/{source}` | One sync result (`?include_documents=true` to also return every document, off by default; `?scope=...` repeatable, to run only those scopes). 404 for an unknown source, 400 for an unknown scope, 409 if this source already has a run in flight, 502 if every attempted scope failed |
 | GET | `/sync/{source}/scopes` | The configured scopes for a source |
-| POST | `/sync/all` | A list of sync results, one per configured source |
+| POST | `/sync/all` | A list of sync results, one per configured source. Always 200: a source that failed to sync still gets an entry, with its own `status` in the body, rather than a failure there costing every other source its result |
 | GET | `/results/{source}` | Summaries of saved runs, newest first: `run_id`, `status`, `started_at`, `finished_at`, `documents_count`, `errors` |
 | GET | `/results/{source}/{run_id}` | Full saved run, including `documents` |
 
-`source` is one of `jira`, `gitlab`, `confluence`, `figma`. A sync result has `run_id`, `status`
+`source` is one of the connectors registered in `container.py` (currently `ado`, `jira`, `gitlab`,
+`confluence`, `figma`, `github`, `servicenow`). A sync result has `run_id`, `status`
 (`success`, `partial`, `failed`), `cursors` (scope to cursor), `skipped_scopes`, `object_errors`
 and `errors`. Every document keeps its provenance fields (`source`, `source_type`, `source_object_id`,
 `source_url`, `retrieved_at`, `scope`, `source_version`, `content_hash`, `acl`, `raw_payload`) plus
 its structured fields, so the UI can show the same data the chunker will later use.
+
+A `partial` run (some scopes ok, some not) still answers 200: read `status` in the body for that case too;
+only a wholly `failed` run gets a non-2xx code.
 
 Example from a UI hook (fetch, no extra dependencies):
 
