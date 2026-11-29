@@ -61,6 +61,11 @@ def build_filter(
     stories: Iterable[str] = (),
 ) -> SearchFilter:
     """Validates what a caller sent. An unknown value is rejected, never ignored: a typo must not widen a search."""
+    sources, repos, stories = (
+        list(sources),
+        list(repos),
+        list(stories),
+    )  # read once: a generator is used up
     if any(len(str(v)) > MAX_VALUE_CHARS for v in (*sources, *repos, *stories)):
         raise ValueError(f"a filter value is longer than {MAX_VALUE_CHARS} characters")
     cleaned_sources = _unique(

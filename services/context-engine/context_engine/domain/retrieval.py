@@ -18,7 +18,9 @@ MAX_PER_PARENT = (
     3  # chunks of one source item (an issue, a page, a file) that may reach the prompt
 )
 
-_SHA = re.compile(r"\b[0-9a-f]{7,40}\b")
+_SHA = re.compile(
+    r"\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b"
+)  # needs a digit and a letter a-f, so plain words and numbers are not taken for SHAs
 _PATH = re.compile(r"[\w.-]+(?:/[\w.-]+)+")
 
 

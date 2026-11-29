@@ -136,7 +136,7 @@ def attachment_items(
             object_id,
             {
                 "name": name if isinstance(name, str) else "attachment",
-                "parent": parent if isinstance(parent, str) else "",
+                "parent": parent if isinstance(parent, str) and parent else object_id,
                 "segments": [{"label": s.label, "text": s.text} for s in segments],
             },
         )

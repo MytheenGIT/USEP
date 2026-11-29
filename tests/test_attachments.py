@@ -107,7 +107,10 @@ def test_attachment_text_is_chunked_with_its_place_as_context_and_redacted_like_
     deps = PipelineDeps(repo_factory=lambda t: None, audit_factory=lambda c, t: None)
     result = process_item(item, "confluence", "raw/key", deps)
     (chunk,) = result.chunks
-    assert chunk.context == "spec.pdf / page 2" and chunk.parent_entity_id == "10"
+    assert (
+        chunk.context == "attachment spec.pdf / page 2"
+        and chunk.parent_entity_id == "10"
+    )
     assert "4111" not in chunk.text and result.redactions
 
 
@@ -140,7 +143,10 @@ def test_a_raw_attachment_goes_through_the_worker_to_stored_chunks_and_a_broken_
     assert process_raw_event(ev, "t", deps).chunks == 1
     (tenant_store,) = world.stores.values()
     (chunk,) = tenant_store.rows["confluence/attachment/att-1"][1]
-    assert chunk.context == "spec.pdf / page 1" and chunk.parent_entity_id == "10"
+    assert (
+        chunk.context == "attachment spec.pdf / page 1"
+        and chunk.parent_entity_id == "10"
+    )
     assert process_raw_event(ev, "t", world.deps()).status == "skipped"  # no tools set
     ev2, bad = attachment_event("not base64!")
     world.reader.objects[ev2.object_key] = RawObject(bad, "v1")

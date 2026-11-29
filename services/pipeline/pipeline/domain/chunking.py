@@ -639,18 +639,22 @@ def chunk_figma(
 
 
 def chunk_attachment(
-    payload: dict[str, Any], object_key: str, item_id: str, parent: str
+    payload: dict[str, Any], object_key: str, item_id: str, parent: str, source: str
 ) -> list[Chunk]:
-    """Chunks of an attachment's text, by segment. Context: file name and where in the file (page, moment)."""
+    """Chunks of an attachment's text, by segment. Context: file name and where in the file (page, moment).
+
+    The source type is the source the file came from (a Confluence attachment is `confluence`), so a source filter
+    finds it; the context says it is an attachment.
+    """
     name = payload.get("name") or "attachment"
     chunks: list[Chunk] = []
     for segment in payload.get("segments") or []:
         for piece in _pieces(segment.get("text") or ""):
             if piece.strip():
-                context = f"{name} / {segment.get('label', '')}"
+                context = f"attachment {name} / {segment.get('label', '')}"
                 chunks.append(
                     _make(
-                        "attachment",
+                        source,
                         item_id,
                         object_key,
                         parent,

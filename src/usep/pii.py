@@ -20,7 +20,9 @@ _PATTERNS: dict[str, re.Pattern[str]] = {
     "gitlab_token": re.compile(r"glpat-[A-Za-z0-9_-]{20,}"),
     "atlassian_token": re.compile(r"ATATT3[A-Za-z0-9+/_=-]{20,}"),
     "bearer_token": re.compile(r"Bearer\s+[A-Za-z0-9\-_.=]{20,}"),
-    "card_number": re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)"),
+    "card_number": re.compile(
+        r"(?<!\d)[2-6](?:[ -]?\d){12,18}(?!\d)"
+    ),  # cards start with 2-6
     "ssn": re.compile(r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)"),
     "pan": re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b"),
     # 12 digits starting 2-9, not part of a longer digit run (so a 16-digit number is not read as 12 digits + 4);

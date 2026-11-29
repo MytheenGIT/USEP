@@ -1,4 +1,4 @@
-"""POST with a few retries for the failures that pass by themselves: a busy or failing service, a dropped connection."""
+"""POST with a few retries for the failures that pass by themselves: a busy or failing service, a failed connection."""
 
 from __future__ import annotations
 
@@ -37,7 +37,10 @@ def post_with_retry(
         last = attempt == TRIES - 1
         try:
             response = client.post(url, **kwargs)
-        except httpx.TransportError:
+        except (
+            httpx.ConnectError,
+            httpx.ConnectTimeout,
+        ):  # never sent: safe to send again
             if last:
                 raise
             sleep(_wait(None, attempt))

@@ -213,7 +213,11 @@ def _chunk(
 ) -> list[Chunk]:
     if item.object_type == "attachment":
         return chunking.chunk_attachment(
-            item.payload, object_key, item.object_id, item.payload.get("parent", "")
+            item.payload,
+            object_key,
+            item.object_id,
+            item.payload.get("parent") or item.object_id,
+            source,
         )
     if source == "jira":
         return chunking.chunk_jira(item.payload, object_key)
