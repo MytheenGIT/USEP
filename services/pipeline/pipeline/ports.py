@@ -44,12 +44,21 @@ class ChunkStore(Protocol):
     """One instance per tenant. The chunk metadata rows; the text is in the chunk text store, never here."""
 
     def lock_origin(self, origin: str) -> None:
-        """Waits until no other instance holds this origin, then holds it until `close()`, across commits (in Postgres a
-        session advisory lock on the origin's hash, released in close; with a connection pool, close must release it
-        before the connection goes back). The worker takes it first, so writing texts, replacing rows and deleting the
-        texts no longer used happen for one version of an origin at a time: evidence refs are shared across versions,
-        and without it one version can delete a text another has just made live again.
+        """Waits until no other instance holds this origin, then holds it until `close()`, across commits. The worker
+        takes it first, so reading the raw object, writing texts, replacing rows, deleting the texts no longer used and
+        writing links and claims happen for one version of an origin at a time: evidence refs are shared across
+        versions, and without it one version can delete a text another has just made live again.
+
+        In Postgres: a session advisory lock on the origin's hash, released in close. The lock lives on one server
+        connection, so this store needs that connection for its whole life: a direct connection, or a pooler in
+        session mode. Behind a pooler in transaction mode (PgBouncer `pool_mode = transaction`), the connection goes
+        back to the pool at the first commit and the lock no longer protects anything, so do not use one here.
         """
+        ...
+
+    def live_version(self, origin: str) -> str | None:
+        """The version stored for this origin, or None when nothing is stored (never processed, or its last rows were
+        erased). Called under `lock_origin`, before claims are written, so only the live version writes them."""
         ...
 
     def replace_object_chunks(
@@ -71,7 +80,8 @@ class ChunkStore(Protocol):
     def delete_object_chunks(self, origin: str, object_key: str) -> list[str]:
         """Removes the chunk rows of this origin that come from this raw object (`source_object_key == object_key`;
         their vectors go with them) and returns their evidence refs. Chunks that come from another version of the same
-        origin stay: erasing an old version must not remove what a newer, readable version made.
+        origin stay: erasing an old version must not remove what a newer, readable version made. When it removes the
+        origin's last rows, the origin's stored version goes too (`live_version` returns None).
         """
         ...
 

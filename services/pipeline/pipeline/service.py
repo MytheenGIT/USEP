@@ -312,6 +312,7 @@ def _store_links(
 def _store_claims(
     event: RawObjectEvent,
     payload: dict[str, Any],
+    version: str,
     chunks: list[Chunk],
     trace_id: str,
     deps: PipelineDeps,
@@ -321,7 +322,8 @@ def _store_claims(
     A model that leaves our network sees only chunks marked as allowed to leave. A failure of the model never fails the
     message (the chunks are already stored): it is audited. On every path that does not derive claims from this
     version's text (nothing may leave, the model failed, the page is no longer a decision record), the earlier claims
-    are cleared, since they may quote text this version no longer has or no longer lets leave.
+    are cleared, since they may quote text this version no longer has or no longer lets leave. Every write is made only
+    while `version` is still the origin's live version (see _replace_claims).
     """
     llm = deps.llm
     if llm is None or deps.claim_store_factory is None:
@@ -329,13 +331,13 @@ def _store_claims(
     if not wants_claims(event.source, event.object_type, payload, deps.adr_title):
         if event.source == "confluence" and event.object_type == "page":
             _replace_claims(
-                event, [], "", deps
+                event, [], "", deps, version
             )  # it may have been a decision record before
         return
     audit = deps.audit_factory("pipeline", event.tenant_id)
     allowed = [c for c in chunks if c.external_model_allowed or not llm.external]
     if not allowed:
-        _replace_claims(event, [], "", deps)
+        _replace_claims(event, [], "", deps, version)
         audit.record(
             trace_id,
             "system:pipeline",
@@ -370,7 +372,7 @@ def _store_claims(
             llm, event.origin, str(title), [c.text for c in allowed]
         )
     except Exception as error:  # noqa: BLE001 - any model failure: audit it, keep the stored chunks
-        _replace_claims(event, [], "", deps)
+        _replace_claims(event, [], "", deps, version, unless_digest=digest)
         audit.record(
             trace_id,
             "system:pipeline",
@@ -381,7 +383,7 @@ def _store_claims(
         )
         return
     if extraction is None:
-        _replace_claims(event, [], "", deps)
+        _replace_claims(event, [], "", deps, version, unless_digest=digest)
         audit.record(
             trace_id,
             "system:pipeline",
@@ -391,7 +393,7 @@ def _store_claims(
             error="invalid reply",
         )
         return
-    _replace_claims(event, extraction.claims, digest, deps)
+    _replace_claims(event, extraction.claims, digest, deps, version)
     audit.record(
         trace_id,
         "system:pipeline",
@@ -406,17 +408,43 @@ def _store_claims(
 
 
 def _replace_claims(
-    event: RawObjectEvent, claims: list[Any], digest: str, deps: PipelineDeps
+    event: RawObjectEvent,
+    claims: list[Any],
+    digest: str,
+    deps: PipelineDeps,
+    version: str | None = None,
+    unless_digest: str = "",
 ) -> None:
-    """The empty digest never equals a real one, so after a clear a later version is extracted again."""
+    """The empty digest never equals a real one, so after a clear a later version is extracted again.
+
+    With `version`, the write is made under the origin's lock and only while that version is the live one, so an
+    older version whose model call finished last, or an extraction that outlived the object's erasure, writes nothing.
+    With `unless_digest`, claims already stored under that digest (by another delivery of the same version) are kept.
+    Without `version` the caller already holds the lock.
+    """
     if deps.claim_store_factory is None:
         return
-    store = deps.claim_store_factory(event.tenant_id)
+    lock = (
+        deps.chunk_store_factory(event.tenant_id)
+        if version is not None and deps.chunk_store_factory is not None
+        else None
+    )
     try:
-        store.replace_object_claims(event.origin, claims, digest)
-        store.commit()
+        if lock is not None:
+            lock.lock_origin(event.origin)
+            if lock.live_version(event.origin) != version:
+                return
+        store = deps.claim_store_factory(event.tenant_id)
+        try:
+            if unless_digest and store.claims_digest(event.origin) == unless_digest:
+                return
+            store.replace_object_claims(event.origin, claims, digest)
+            store.commit()
+        finally:
+            store.close()
     finally:
-        store.close()
+        if lock is not None:
+            lock.close()
 
 
 def _clear_derived(event: RawObjectEvent, deps: PipelineDeps) -> None:
@@ -431,82 +459,13 @@ def _clear_derived(event: RawObjectEvent, deps: PipelineDeps) -> None:
             links.close()
 
 
-def process_raw_event(
-    event: RawObjectEvent, trace_id: str, deps: PipelineDeps
-) -> RawResult:
-    """One message from the queue: read the raw object, normalize, redact, chunk, store.
-
-    Safe to run twice for the same message (SQS delivers at least once): chunk IDs are stable, the text store write is a
-    no-op for the same ID, and the store replaces by origin. An older version arriving after a newer one changes nothing.
-    Any failure raises, so the message goes back to the queue and, after enough tries, to the dead-letter queue.
-
-    Order: text first, rows second, stale texts last. A crash in between leaves at most an unused text, never a row that
-    points at missing text.
-
-    All of that runs under the chunk store's lock on the origin (`ChunkStore.lock_origin`), held until the store is
-    closed: evidence refs are shared across versions (same content, same chunk ID), so two versions of one origin
-    processed at once could otherwise delete a text that the other has just made live again. Links and claims are
-    stored after the lock is released, so a slow model call never holds it.
-    """
-    if (
-        deps.raw_reader_factory is None
-        or deps.chunk_store_factory is None
-        or deps.text_store_factory is None
-    ):
-        raise RuntimeError("no raw reader, chunk store or chunk text store configured")
-    tenant = event.tenant_id
-    audit = deps.audit_factory("pipeline", tenant)
-    text_store = deps.text_store_factory(tenant)
-    raw = deps.raw_reader_factory(tenant).read(event)
-
-    if (
-        raw is None
-    ):  # this raw object was erased: the chunks made from it, their texts and vectors go too, and no others
-        store = deps.chunk_store_factory(tenant)
-        try:
-            store.lock_origin(event.origin)
-            removed = store.delete_object_chunks(event.origin, event.object_key)
-            # texts and derived data go before the row delete commits: if either fails, the rows are still there
-            # for the retry, which then finds the same refs again
-            text_store.delete(removed)
-            if removed:  # the live version was erased; an older version's erasure leaves the live claims alone
-                _clear_derived(event, deps)
-            store.commit()
-        finally:
-            store.close()
-        audit.record(
-            trace_id,
-            "system:pipeline",
-            "raw_object_erased",
-            "raw_object",
-            event.object_key,
-            removed=len(removed),
-        )
-        return RawResult("erased", removed=len(removed))
-
-    _capture_review_events(event, raw.payload, deps)
-    items = (
-        attachment_items(
-            event.source, event.object_id, raw.payload, deps.attachment_tools
-        )
-        if event.object_type == "attachment"
-        else normalize(event.source, event.object_type, event.object_id, raw.payload)
-    )
-    if not items:  # a type nobody maps: leave what is stored alone, and say so
-        audit.record(
-            trace_id,
-            "system:pipeline",
-            "raw_object_skipped",
-            "raw_object",
-            event.object_key,
-            reason="no mapping for this source and object type",
-            source=event.source,
-            raw_object_type=event.object_type,
-        )  # not `object_type`: that is the writer's own argument
-        return RawResult("skipped")
-
+def _process_items(
+    items: list[SourceItem], event: RawObjectEvent, deps: PipelineDeps
+) -> tuple[list[Chunk], dict[str, int]]:
+    """Redact, chunk and resolve access for each item of one raw object. Returns the chunks and the redaction counts."""
     chunks: list[Chunk] = []
     redactions: dict[str, int] = {}
+    tenant = event.tenant_id
     resolver = (
         deps.access_resolver_factory(tenant) if deps.access_resolver_factory else None
     )
@@ -530,20 +489,135 @@ def process_raw_event(
             redactions[kind] = redactions.get(kind, 0) + n
     for chunk in chunks:
         chunk.origin = event.origin
-    if redactions:
-        audit.record(
-            trace_id,
-            "system:pipeline",
-            "pii_filtered",
-            "raw_object",
-            event.object_key,
-            counts=redactions,
-        )
-    tag_entities(chunks, tenant, deps)
+    return chunks, redactions
 
+
+def _fail_closed(
+    event: RawObjectEvent,
+    version: str,
+    store: ChunkStore,
+    text_store: ChunkTextStore,
+    trace_id: str,
+    deps: PipelineDeps,
+) -> None:
+    """Remove the origin's chunks (and their texts, claims and links) for a version that can never be processed. Runs
+    under the caller's lock. An older version than the stored one changes nothing."""
+    result = store.replace_object_chunks(event.origin, version, [])
+    if result.status == "stale":
+        return
+    _clear_derived(event, deps)
+    store.commit()
+    text_store.delete(result.removed_refs)
+    deps.audit_factory("pipeline", event.tenant_id).record(
+        trace_id,
+        "system:pipeline",
+        "raw_object_closed",
+        "raw_object",
+        event.object_key,
+        reason="the object cannot be processed",
+        removed=len(result.removed_refs),
+    )
+
+
+def process_raw_event(
+    event: RawObjectEvent, trace_id: str, deps: PipelineDeps
+) -> RawResult:
+    """One message from the queue: read the raw object, normalize, redact, chunk, store.
+
+    Safe to run twice for the same message (SQS delivers at least once): chunk IDs are stable, the text store write is a
+    no-op for the same ID, and the store replaces by origin. An older version arriving after a newer one changes nothing.
+    Any failure raises, so the message goes back to the queue and, after enough tries, to the dead-letter queue.
+
+    Order: text first, rows second, stale texts last. A crash in between leaves at most an unused text, never a row that
+    points at missing text.
+
+    All of that, from reading the raw object to storing links, runs under the chunk store's lock on the origin
+    (`ChunkStore.lock_origin`), held until the store is closed: evidence refs are shared across versions (same content,
+    same chunk ID), so two versions of one origin processed at once could otherwise delete a text that the other has
+    just made live again, and an erasure could run between an ingest's read and its write. Claims are extracted after
+    the lock is released, so a slow model call never holds it; they are written under the lock again, and only while
+    this version is still the live one.
+
+    A ValueError while normalizing or chunking (a malformed object, a page over a size limit) fails the same way on
+    every retry: the object's chunks are removed before it is raised, so the last version does not stay readable under
+    access its source may have tightened since.
+    """
+    if (
+        deps.raw_reader_factory is None
+        or deps.chunk_store_factory is None
+        or deps.text_store_factory is None
+    ):
+        raise RuntimeError("no raw reader, chunk store or chunk text store configured")
+    tenant = event.tenant_id
+    audit = deps.audit_factory("pipeline", tenant)
+    text_store = deps.text_store_factory(tenant)
     store = deps.chunk_store_factory(tenant)
     try:
+        # the lock comes before the read: an ingest that read the object just before its erasure would otherwise
+        # store it again after the erasure had found nothing to delete
         store.lock_origin(event.origin)
+        raw = deps.raw_reader_factory(tenant).read(event)
+
+        if (
+            raw is None
+        ):  # this raw object was erased: the chunks made from it, their texts and vectors go too, and no others
+            removed = store.delete_object_chunks(event.origin, event.object_key)
+            # claims and links, then texts, then the commit: a failure before the commit leaves the rows and their
+            # texts for the retry; a failed commit leaves rows without text, which embed_pending sets aside
+            if removed:  # the live version was erased; an older version's erasure leaves the live claims alone
+                _clear_derived(event, deps)
+            text_store.delete(removed)
+            store.commit()
+            audit.record(
+                trace_id,
+                "system:pipeline",
+                "raw_object_erased",
+                "raw_object",
+                event.object_key,
+                removed=len(removed),
+            )
+            return RawResult("erased", removed=len(removed))
+
+        _capture_review_events(event, raw.payload, deps)
+        try:
+            items = (
+                attachment_items(
+                    event.source, event.object_id, raw.payload, deps.attachment_tools
+                )
+                if event.object_type == "attachment"
+                else normalize(
+                    event.source, event.object_type, event.object_id, raw.payload
+                )
+            )
+            chunks, redactions = _process_items(items, event, deps)
+        except ValueError:
+            # the same input fails the same way on every retry: close the object instead of leaving the last
+            # version readable under access its source may have tightened since
+            _fail_closed(event, raw.version, store, text_store, trace_id, deps)
+            raise
+        if not items:  # a type nobody maps: leave what is stored alone, and say so
+            audit.record(
+                trace_id,
+                "system:pipeline",
+                "raw_object_skipped",
+                "raw_object",
+                event.object_key,
+                reason="no mapping for this source and object type",
+                source=event.source,
+                raw_object_type=event.object_type,
+            )  # not `object_type`: that is the writer's own argument
+            return RawResult("skipped")
+        if redactions:
+            audit.record(
+                trace_id,
+                "system:pipeline",
+                "pii_filtered",
+                "raw_object",
+                event.object_key,
+                counts=redactions,
+            )
+        tag_entities(chunks, tenant, deps)
+
         if chunks:
             write_chunk_text(chunks, tenant, trace_id, deps)
         result = store.replace_object_chunks(event.origin, raw.version, chunks)
@@ -559,6 +633,10 @@ def process_raw_event(
         text_store.delete(
             unused
         )  # still under the lock: no other version can make these live meanwhile
+        if result.status != "stale":
+            _store_links(
+                event, raw.payload, deps
+            )  # under the lock: only the live version writes links
     finally:
         store.close()
     if result.status == "stale":
@@ -571,8 +649,7 @@ def process_raw_event(
             version=raw.version,
         )
         return RawResult("stale")
-    _store_links(event, raw.payload, deps)
-    _store_claims(event, raw.payload, chunks, trace_id, deps)
+    _store_claims(event, raw.payload, raw.version, chunks, trace_id, deps)
     audit.record(
         trace_id,
         "system:pipeline",
@@ -626,7 +703,8 @@ def embed_pending(deps: PipelineDeps, tenant_id: str, trace_id: str) -> int:
     propagates, and batches already stored stay stored. The one exception is an input the embedding service rejects
     (`EmbeddingInputError`, for example a chunk that is too long): that chunk is set aside with an
     `embedding_skipped` audit event and the rest are embedded, so one bad chunk cannot stop the tenant's queue.
-    A network or server error is not that: it propagates and nothing is skipped.
+    A chunk whose text is missing is set aside the same way. A network or server error is not that: it propagates
+    and nothing is skipped.
     """
     profile = deps.active_profile
     if profile is None:
@@ -662,13 +740,22 @@ def embed_pending(deps: PipelineDeps, tenant_id: str, trace_id: str) -> int:
                 if not pending:
                     continue
             texts = text_store.read([c.evidence_ref for c in pending])
-            absent = [c.chunk_id for c in pending if c.evidence_ref not in texts]
-            if (
-                absent
-            ):  # never embed a chunk without its text, and never skip it silently
-                raise RuntimeError(
-                    f"chunk text missing for {len(absent)} chunk(s), first {absent[0]}"
-                )
+            # never embed a chunk without its text, and never skip it silently; but one such row (an erasure whose
+            # commit failed after its texts were deleted) must not stop the tenant's queue either
+            for chunk in pending:
+                if chunk.evidence_ref not in texts:
+                    skipped.append(chunk.chunk_id)
+                    audit.record(
+                        trace_id,
+                        "system:embedding",
+                        "embedding_skipped",
+                        "chunk",
+                        chunk.chunk_id,
+                        reason="chunk text missing",
+                    )
+            pending = [c for c in pending if c.evidence_ref in texts]
+            if not pending:
+                continue
             inputs = [f"{c.context}\n{texts[c.evidence_ref]}" for c in pending]
             try:
                 vectors = embedder.embed(inputs)

@@ -225,3 +225,39 @@ def test_the_default_embedding_is_text_embedding_3_small_at_512(monkeypatch):
     ) == ("openai", "text-embedding-3-small", 512)
     monkeypatch.setenv("USEP_EMBEDDING_PROVIDER", "voyage")
     assert load_settings().embedding_dimension == 1024
+
+
+def test_openai_cuts_long_inputs_and_splits_batches_by_size():
+    import json
+
+    import httpx
+
+    from usep.adapters.openai import MAX_INPUT_CHARS, MAX_REQUEST_CHARS, OpenAIEmbedder
+    from usep.embeddings import EmbeddingProfile
+
+    sent = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        sent.append(body["input"])
+        data = [{"index": i, "embedding": [0.0]} for i in range(len(body["input"]))]
+        return httpx.Response(200, json={"data": data})
+
+    embedder = OpenAIEmbedder(
+        "k",
+        EmbeddingProfile("p", "openai", "m", 1, batch_size=64),
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    texts = ["x" * 20_000] * 60
+    assert len(embedder.embed(texts)) == 60
+    assert all(len(t) <= MAX_INPUT_CHARS for batch in sent for t in batch)
+    assert len(sent) > 1 and all(sum(map(len, b)) <= MAX_REQUEST_CHARS for b in sent)
+
+
+def test_bedrock_waits_for_a_long_reply_and_does_not_resend_it(monkeypatch):
+    from context_engine.adapters.bedrock import BedrockLLM
+
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    config = BedrockLLM("test-model-id", region="us-east-1").client.meta.config
+    assert config.read_timeout == 300 and config.retries["total_max_attempts"] == 1

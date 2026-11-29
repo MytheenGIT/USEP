@@ -20,6 +20,30 @@ REJECTED_INPUT = {
     422,
 }  # not 429 (busy) or 5xx (down): those are retried later, never a reason to skip a chunk
 
+# text-embedding-3 takes at most 8,191 tokens per input and 300,000 per request. Tokens are estimated at 2 characters
+# each, which is safe for code, JSON and English. shortcut: text in scripts with fewer characters per token (CJK) can
+# still pass 8,191 in a long chunk; count with the model's tokenizer if such content is indexed.
+MAX_INPUT_CHARS = (
+    14_000  # longer inputs are cut: the vector stands for their first 14,000 characters
+)
+MAX_REQUEST_CHARS = 500_000  # about 250,000 tokens per request
+
+
+def _batches(texts: list[str], max_count: int) -> list[list[str]]:
+    batches: list[list[str]] = []
+    size = 0
+    for text in texts:
+        if (
+            not batches
+            or len(batches[-1]) >= max_count
+            or size + len(text) > MAX_REQUEST_CHARS
+        ):
+            batches.append([])
+            size = 0
+        batches[-1].append(text)
+        size += len(text)
+    return batches
+
 
 class OpenAIEmbedder:
     url = "https://api.openai.com/v1/embeddings"
@@ -38,8 +62,8 @@ class OpenAIEmbedder:
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         out: list[list[float]] = []
-        for start in range(0, len(texts), self.profile.batch_size):
-            batch = texts[start : start + self.profile.batch_size]
+        cut = [text[:MAX_INPUT_CHARS] for text in texts]
+        for batch in _batches(cut, self.profile.batch_size):
             response = post_with_retry(
                 self.client,
                 self.url,

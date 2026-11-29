@@ -432,3 +432,24 @@ def test_questions_are_embedded_with_the_configured_model_and_size():
         512,
     )
     assert type(deps.embedder_for(profile)).__name__ == "OpenAIEmbedder"
+
+
+def test_wrong_passwords_sent_at_the_same_time_still_get_only_five_checks():
+    from concurrent.futures import ThreadPoolExecutor
+
+    client, _, _ = make_client()
+    wrong = {"username": "alice", "password": "nope"}
+    with ThreadPoolExecutor(max_workers=20) as pool:
+        codes = list(
+            pool.map(lambda _: client.post("/login", json=wrong).status_code, range(20))
+        )
+    assert codes.count(401) == 5 and codes.count(429) == 15
+
+
+def test_the_app_does_not_start_without_the_selected_embedding_providers_key():
+    for provider in ("openai", "voyage"):
+        with pytest.raises(RuntimeError, match="API_KEY"):
+            make_client(dataclasses.replace(SETTINGS, embedding_provider=provider))
+    make_client(
+        dataclasses.replace(SETTINGS, embedding_provider="openai", openai_api_key="k")
+    )  # with the key it starts

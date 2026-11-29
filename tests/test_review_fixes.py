@@ -186,3 +186,70 @@ def test_a_source_too_large_is_skipped_and_smaller_ones_still_fit():
     small = PromptSource("small", "t", "jira", "y" * 400)
     _, included = build_prompt("q", [big, small], 1_000)
     assert included == ["small"]
+
+
+def _luhn_card(prefix, length=16):
+    for d in "0123456789":
+        number = (prefix + "0" * length)[: length - 1] + d
+        total = 0
+        for i, ch in enumerate(reversed(number)):
+            x = int(ch) * (2 if i % 2 else 1)
+            total += x - 9 if x > 9 else x
+        if total % 10 == 0:
+            return number
+    raise AssertionError
+
+
+def _grouped(number):
+    return " ".join(number[i : i + 4] for i in range(0, len(number), 4))
+
+
+def test_paths_and_shas_are_not_taken_for_card_numbers():
+    stamp = _luhn_card("2024", 14)  # a migration timestamp that passes Luhn
+    assert redact(f"db/migrate/{stamp}_add_index.rb\n+ add_index :t, :c").counts == {}
+    assert redact(f"V{stamp}__init.sql @ 0a{stamp}bc (lines 1-9)").counts == {}
+    assert redact(f"card {_grouped(_luhn_card('4'))}").counts == {"card_number": 1}
+
+
+def test_a_card_followed_by_its_code_or_expiry_and_other_schemes_are_redacted():
+    card = _luhn_card("4")
+    for text in (f"{_grouped(card)} 123", f"{_grouped(card)} 12 27"):
+        result = redact(text)
+        assert result.counts == {"card_number": 1} and card[
+            :8
+        ] not in result.text.replace(" ", "")
+    for prefix in ("81", "82"):  # RuPay
+        assert redact(_grouped(_luhn_card(prefix))).counts == {"card_number": 1}
+    assert redact("ts 1732704000123456789 ns").counts == {}  # still not a card
+
+
+def test_a_private_key_split_over_jira_paragraphs_is_redacted_whole():
+    import secrets
+
+    body = [
+        secrets.token_urlsafe(48).replace("-", "+").replace("_", "/") for _ in range(2)
+    ]
+    nodes = ["-----BEGIN RSA PRIVATE KEY-----", *body, "-----END RSA PRIVATE KEY-----"]
+    first = [
+        redact(node).text for node in nodes
+    ]  # the payload pass, one ADF text node at a time
+    joined = redact(
+        "\n".join(first)
+    ).text  # the chunk pass, after chunking joins the nodes
+    assert not any(line in joined for line in body) and "END RSA" not in joined
+    assert redact("[REDACTED:pem_private_key] please rotate it").text.endswith(
+        "please rotate it"
+    )
+
+
+def test_lower_case_bearer_tokens_and_pgp_private_keys_are_redacted():
+    import secrets
+
+    token = secrets.token_urlsafe(30)
+    assert redact(f"authorization: bearer {token}").counts == {"bearer_token": 1}
+    key = (
+        "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n"
+        + secrets.token_hex(32)
+        + "\n-----END PGP PRIVATE KEY BLOCK-----"
+    )
+    assert redact(key).counts == {"pem_private_key": 1}

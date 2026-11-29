@@ -88,6 +88,9 @@ class MemoryChunkStore:
         self.rows[origin] = (version, list(chunks))
         return ReplaceResult("replaced", sorted(old - {c.evidence_ref for c in chunks}))
 
+    def live_version(self, origin):
+        return self.rows.get(origin, (None, []))[0]
+
     def delete_object_chunks(self, origin, object_key):
         version, chunks = self.rows.get(origin, (None, []))
         gone = [
@@ -360,7 +363,8 @@ def test_a_failure_raises_so_the_message_is_retried_and_nothing_half_written_rem
     world = World({ev.object_key: ConnectionError("index not ready")})
     with pytest.raises(ConnectionError):
         run(world, ev)
-    assert world.stores == {} and world.opened == []
+    store = world.stores[TENANT_A]  # opened first, to lock the origin before the read
+    assert store.rows == {} and store.commits == 0 and store.closed == 1
     deps = World({}).deps()
     deps.raw_reader_factory = None
     with pytest.raises(RuntimeError, match="no raw reader"):
@@ -667,3 +671,165 @@ def test_two_versions_at_once_never_delete_a_text_the_other_made_live():
     second.join(5)
     rows = world.stores[TENANT_A].rows["jira/issue/PAY-1"]
     assert rows[0] == "v3" and all(c.evidence_ref in texts.objects for c in rows[1])
+
+
+def test_an_erasure_waits_for_an_ingest_that_already_read_the_object():
+    ev = event()
+    world = World({ev.object_key: RawObject(jira_raw(), "v1")})
+    read, inside, go = world.reader.read, threading.Event(), threading.Event()
+
+    def slow_read(e):
+        result = read(e)
+        if threading.current_thread().name == "ingest":
+            inside.set()
+            go.wait(5)
+        return result
+
+    world.reader.read = slow_read
+    ingest = threading.Thread(target=run, args=(world, ev), name="ingest")
+    ingest.start()
+    assert inside.wait(5)
+    world.reader.objects[ev.object_key] = None  # erased while the ingest works on it
+    erasure = threading.Thread(target=run, args=(world, ev), name="erasure")
+    erasure.start()
+    erasure.join(0.5)
+    assert erasure.is_alive()  # it waits for the ingest's lock on the origin
+    go.set()
+    ingest.join(5)
+    erasure.join(5)
+    assert "jira/issue/PAY-1" not in world.stores[TENANT_A].rows
+    assert world.texts[TENANT_A].objects == {}  # nothing of the erased object is left
+
+
+def _claims_world(*versions):
+    from tests.test_claims import MemoryClaimStore
+
+    events = [event(content_hash=f"h{i}") for i, _ in enumerate(versions)]
+    world = World(
+        {
+            e.object_key: RawObject(jira_raw(comments=(comment,)), f"v{i}")
+            for i, (e, comment) in enumerate(zip(events, versions, strict=True))
+        }
+    )
+    return events, world, MemoryClaimStore()
+
+
+def test_claims_of_an_older_version_or_an_erased_one_never_overwrite_the_live_state():
+    from dataclasses import replace as with_
+
+    from tests.test_claims import claim, reply
+
+    (old, new), world, store = _claims_world("old comment", "new comment")
+    started, gate = threading.Event(), threading.Event()
+
+    class ByVersion:
+        external, model = False, "m"
+
+        def complete(self, prompt, purpose):
+            if "new comment" in prompt:
+                return reply(claim(quote="Add retries.", statement="new"))
+            started.set()
+            gate.wait(5)
+            return reply(claim(quote="Add retries.", statement="old"))
+
+    deps = with_(world.deps(), llm=ByVersion(), claim_store_factory=lambda t: store)
+    slow = threading.Thread(target=process_raw_event, args=(old, "t1", deps))
+    slow.start()
+    assert started.wait(5)
+    process_raw_event(new, "t2", deps)
+    gate.set()
+    slow.join(5)
+    assert [c.statement for c in store.by_origin["jira/issue/PAY-1"]] == ["new"]
+
+    started.clear()
+    gate.clear()
+    slow = threading.Thread(target=process_raw_event, args=(old, "t3", deps))
+    world.stores[TENANT_A].rows.clear()  # the old version is live again for this part
+    slow.start()
+    assert started.wait(5)
+    world.reader.objects[old.object_key] = None
+    process_raw_event(old, "t4", deps)  # erased while its claims are extracted
+    gate.set()
+    slow.join(5)
+    assert store.by_origin["jira/issue/PAY-1"] == []  # cleared, and not written back
+
+
+def test_a_failed_duplicate_extraction_keeps_the_claims_the_other_delivery_stored():
+    from dataclasses import replace as with_
+
+    from pipeline.domain.claims import document_digest
+
+    from tests.test_claims import claim
+
+    (ev,), world, store = _claims_world("a comment")
+
+    class StoredMeanwhileThenFails:  # the other delivery stores good claims while this call runs
+        external, model = False, "m"
+
+        def complete(self, prompt, purpose):
+            rows = world.stores[TENANT_A].rows["jira/issue/PAY-1"][1]
+            digest = document_digest([c.text for c in rows])
+            store.replace_object_claims("jira/issue/PAY-1", [claim()], digest)
+            raise TimeoutError("busy")
+
+    deps = with_(
+        world.deps(),
+        llm=StoredMeanwhileThenFails(),
+        claim_store_factory=lambda t: store,
+    )
+    assert process_raw_event(ev, "t", deps).status == "processed"
+    assert len(store.by_origin["jira/issue/PAY-1"]) == 1  # the good claims stay
+
+
+def test_a_new_version_that_can_never_be_processed_closes_the_object():
+    from pipeline.adapters.beautifulsoup import MAX_HTML_CHARS
+
+    v1 = event(object_id="10", source="confluence", object_type="page", scope="ENG")
+    v2 = event(
+        object_id="10",
+        source="confluence",
+        object_type="page",
+        scope="ENG",
+        content_hash="h2",
+    )
+
+    def page(body):
+        return {"page": {"id": "10", "body": {"storage": {"value": body}}}}
+
+    world = World(
+        {
+            v1.object_key: RawObject(page("<p>Design notes.</p>"), "v1"),
+            v2.object_key: RawObject(page("x" * (MAX_HTML_CHARS + 1)), "v2"),
+        }
+    )
+    run(world, v1)
+    assert world.stores[TENANT_A].rows["confluence/page/10"][1]
+    with pytest.raises(ValueError):
+        run(world, v2)  # fails the same way on every retry
+    assert (
+        world.stores[TENANT_A].rows["confluence/page/10"][1] == []
+    )  # v1 is not left open
+    assert world.texts[TENANT_A].objects == {}
+    assert any(r["action"] == "raw_object_closed" for r in world.audit.rows)
+
+
+def test_an_erasure_whose_claim_store_fails_keeps_the_texts_for_the_retry():
+    from dataclasses import replace as with_
+
+    from tests.test_claims import MemoryClaimStore
+
+    class Down(MemoryClaimStore):
+        def commit(self):
+            raise RuntimeError("claim store down")
+
+    ev = event()
+    world = World({ev.object_key: RawObject(jira_raw(), "v1")})
+    run(world, ev)
+    texts = dict(world.texts[TENANT_A].objects)
+    world.reader.objects[ev.object_key] = None
+    deps = with_(world.deps(), claim_store_factory=lambda t: Down())
+    with pytest.raises(RuntimeError):
+        process_raw_event(ev, "t", deps)
+    assert (
+        world.texts[TENANT_A].objects == texts
+    )  # claims go first, so no text was deleted yet

@@ -19,8 +19,19 @@ class BedrockLLM:
             raise ValueError("a Bedrock model ID is required (USEP_LLM_MODEL)")
         if client is None:
             import boto3  # type: ignore[import-untyped]  # no stubs; imported here so tests and offline use need no AWS client
+            from botocore.config import Config  # type: ignore[import-untyped]
 
-            client = boto3.client("bedrock-runtime", region_name=region)
+            # the reply is not streamed: wait long enough for the largest max_tokens_for cap (as the Anthropic adapter
+            # does), and do not resend a generation that timed out, since each attempt is generated and billed again
+            client = boto3.client(
+                "bedrock-runtime",
+                region_name=region,
+                config=Config(
+                    read_timeout=300,
+                    connect_timeout=10,
+                    retries={"mode": "standard", "total_max_attempts": 1},
+                ),
+            )
         self.model = model_id
         self.external = True  # treated as external until an in-network endpoint is approved (ADR-022, O-02)
         self.client = client

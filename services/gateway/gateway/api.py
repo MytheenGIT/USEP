@@ -8,6 +8,7 @@ other owners and are injected; there is no default, so nothing here guesses a da
 from __future__ import annotations
 
 import secrets
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -69,6 +70,17 @@ def create_app(
         not settings.session_secret
     ):  # fail closed: a known default would let anyone forge a session and its tenant
         raise RuntimeError("USEP_SESSION_SECRET is not set")
+    provider_key = {
+        "openai": settings.openai_api_key,
+        "voyage": settings.voyage_api_key,
+    }.get(settings.embedding_provider)
+    if (
+        provider_key == ""
+    ):  # without it every question's embedding fails, so stop here instead
+        raise RuntimeError(
+            f"USEP_{settings.embedding_provider.upper()}_API_KEY is not set for the "
+            f"{settings.embedding_provider} embedding provider"
+        )
     signer = URLSafeTimedSerializer(settings.session_secret, salt="session")
     hasher = PasswordHasher()
     dummy_hash = hasher.hash(
@@ -77,6 +89,9 @@ def create_app(
     failures: dict[
         str, list[float]
     ] = {}  # shortcut: per process, so with several workers the limit multiplies; share it when OIDC replaces login
+    guard = (
+        threading.Lock()
+    )  # login runs on threadpool threads; every read and write of `failures` holds it
     deps = engine_deps(
         settings,
         search_store_factory,
@@ -129,8 +144,12 @@ def create_app(
     @app.post("/login")
     def login(body: Login, request: Request, response: Response) -> dict[str, str]:
         key = f"{request.client.host if request.client else ''}|{body.username.lower()}"
-        if recent_failures(key) >= LOGIN_MAX_FAILURES:
-            raise HTTPException(429, "too many failed attempts; try again later")
+        with guard:
+            if recent_failures(key) >= LOGIN_MAX_FAILURES:
+                raise HTTPException(429, "too many failed attempts; try again later")
+            # counted before the slow password check, so requests sent at the same time cannot all pass the check
+            # above; a successful login clears it below
+            note_failure(key)
         store = user_store_factory()
         try:
             row = store.user_by_username(
@@ -144,9 +163,9 @@ def create_app(
         except VerifyMismatchError:
             ok = False
         if not ok or row is None:
-            note_failure(key)
-            raise HTTPException(401, "bad credentials")
-        failures.pop(key, None)
+            raise HTTPException(401, "bad credentials")  # already counted
+        with guard:
+            failures.pop(key, None)
         tenant_id = check_tenant_id(
             row[0]
         )  # tenant IDs are UUID v7; anything else fails closed

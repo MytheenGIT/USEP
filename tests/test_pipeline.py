@@ -244,15 +244,18 @@ def test_embed_pending_reads_the_text_from_the_text_store_and_embeds_context_wit
     assert seen == ["Title\nbody text"]
 
 
-def test_embed_pending_fails_closed_when_the_text_is_missing_and_stores_nothing():
-    store = FakeStore([("c1", "ctx", "gone")])
-    extra, _ = with_text()
+def test_embed_pending_sets_aside_a_chunk_whose_text_is_missing_and_embeds_the_rest():
+    store, audit = FakeStore([("c1", "ctx", "gone"), ("c2", "ctx", "ref2")]), Audit()
+    extra, _ = with_text(ref2="body")
     deps = deps_with(
-        store, Audit(), active_profile=PROFILE, embedder_for=local_embedder, **extra
+        store, audit, active_profile=PROFILE, embedder_for=local_embedder, **extra
     )
-    with pytest.raises(RuntimeError, match="missing"):
-        embed_pending(deps, "tenant-1", "trace-1")
-    assert store.stored == [] and store.closed
+    assert embed_pending(deps, "tenant-1", "trace-1") == 1  # the queue is not stopped
+    assert [cid for cid, _ in store.stored] == ["c2"] and store.closed
+    assert any(
+        r["action"] == "embedding_skipped" and r.get("reason") == "chunk text missing"
+        for r in audit.rows
+    )  # never skipped silently
     with pytest.raises(
         RuntimeError, match="text store"
     ):  # no text store configured at all
