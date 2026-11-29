@@ -409,3 +409,26 @@ def test_a_flood_of_new_user_names_does_not_unlock_a_locked_user(monkeypatch):
     for name in ("x1", "x2", "x3", "x4", "x5"):  # the table fills up and must make room
         client.post("/login", json={"username": name, "password": "nope"})
     assert login(client, "alice").status_code == 429
+
+
+def test_questions_are_embedded_with_the_configured_model_and_size():
+    from gateway.api import engine_deps
+
+    deps = engine_deps(
+        dataclasses.replace(
+            SETTINGS,
+            embedding_provider="openai",
+            openai_api_key="k",
+            default_embedding_model="text-embedding-3-small",
+            embedding_dimension=512,
+        ),
+        lambda tenant: None,
+        Audit().factory,
+    )
+    profile = deps.active_profile
+    assert (profile.provider, profile.model, profile.dimension) == (
+        "openai",
+        "text-embedding-3-small",
+        512,
+    )
+    assert type(deps.embedder_for(profile)).__name__ == "OpenAIEmbedder"

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class Settings:
     session_secret: str
-    embedding_provider: str  # "voyage" or "local-hash"
+    embedding_provider: str  # "openai", "voyage" or "local-hash"
     voyage_api_key: str
     default_embedding_model: str
     llm_provider: str  # "anthropic", "bedrock" or "none"
@@ -23,6 +23,16 @@ class Settings:
         str | None
     )  # Bedrock; the credentials come from the standard AWS provider chain
     cookie_secure: bool = True  # the session cookie is sent over HTTPS only; USEP_COOKIE_SECURE=false for local HTTP
+    openai_api_key: str = ""
+    embedding_dimension: int = 512  # one value for chunks and questions; a change needs every chunk embedded again
+
+
+# Model and dimension used when USEP_EMBEDDING_MODEL / USEP_EMBEDDING_DIMENSION are not set, by provider.
+_EMBEDDING_DEFAULTS = {
+    "openai": ("text-embedding-3-small", 512),
+    "voyage": ("voyage-3", 1024),
+    "local-hash": ("local-hash", 512),
+}
 
 
 # The Anthropic API has a usable default model name. Bedrock model IDs depend on the approved endpoint (O-02), so for
@@ -35,11 +45,20 @@ def load_settings() -> Settings:
     model = os.environ.get(
         "USEP_LLM_MODEL", _DEFAULT_ANTHROPIC_MODEL if provider == "anthropic" else ""
     )
+    embedding_provider = os.environ.get("USEP_EMBEDDING_PROVIDER", "openai")
+    if embedding_provider not in _EMBEDDING_DEFAULTS:
+        raise ValueError(f"unknown USEP_EMBEDDING_PROVIDER: {embedding_provider}")
+    embedding_model, embedding_dimension = _EMBEDDING_DEFAULTS[embedding_provider]
     return Settings(
         session_secret=os.environ.get("USEP_SESSION_SECRET", ""),
-        embedding_provider=os.environ.get("USEP_EMBEDDING_PROVIDER", "voyage"),
+        embedding_provider=embedding_provider,
         voyage_api_key=os.environ.get("USEP_VOYAGE_API_KEY", ""),
-        default_embedding_model=os.environ.get("USEP_EMBEDDING_MODEL", "voyage-3"),
+        openai_api_key=os.environ.get("USEP_OPENAI_API_KEY", ""),
+        default_embedding_model=os.environ.get("USEP_EMBEDDING_MODEL")
+        or embedding_model,
+        embedding_dimension=int(
+            os.environ.get("USEP_EMBEDDING_DIMENSION") or embedding_dimension
+        ),
         llm_provider=provider,
         anthropic_api_key=os.environ.get("USEP_ANTHROPIC_API_KEY", ""),
         llm_model=model,

@@ -221,15 +221,15 @@ def engine_deps(
     from context_engine.domain.answer import Judge
 
     profile_id = new_profile_id(
-        "voyage" if settings.embedding_provider == "voyage" else "local-hash",
+        settings.embedding_provider,
         settings.default_embedding_model,
-        1024,
+        settings.embedding_dimension,
     )
     profile = EmbeddingProfile(
         profile_id=profile_id,
         provider=settings.embedding_provider,
         model=settings.default_embedding_model,
-        dimension=1024,
+        dimension=settings.embedding_dimension,
         active=True,
         external=settings.embedding_provider != "local-hash",
     )
@@ -263,7 +263,9 @@ def engine_deps(
         Embedder
     ):  # one embedder, and so one HTTP client, per profile for the life of the app
         if p.profile_id not in embedders:
-            embedders[p.profile_id] = embedder_for(p, settings.voyage_api_key)
+            embedders[p.profile_id] = embedder_for(
+                p, settings.voyage_api_key, settings.openai_api_key
+            )
         return embedders[p.profile_id]
 
     return engine.EngineDeps(

@@ -163,3 +163,65 @@ def test_voyage_separates_a_rejected_input_from_an_outage():
     for status in (429, 500, 503):  # busy or down: never a reason to skip a chunk
         with pytest.raises(httpx.HTTPStatusError):
             embedder(status).embed(["a"])
+
+
+def test_openai_embeds_with_the_profile_model_and_size_and_separates_rejects():
+    import json
+
+    import httpx
+    import pytest
+
+    from usep.adapters.openai import OpenAIEmbedder
+    from usep.adapters.voyage import embedder_for
+    from usep.embeddings import EmbeddingProfile
+    from usep.ports.models import EmbeddingInputError
+
+    profile = EmbeddingProfile("p", "openai", "text-embedding-3-small", 3, batch_size=2)
+    sent = []
+
+    def embedder(status):
+        def handler(request):
+            body = json.loads(request.content)
+            sent.append(body)
+            data = [
+                {"index": i, "embedding": [float(i), 0.0, 0.0]}
+                for i in reversed(range(len(body["input"])))
+            ]
+            return httpx.Response(status, json={"data": data} if status == 200 else {})
+
+        return OpenAIEmbedder(
+            "k",
+            profile,
+            client=httpx.Client(transport=httpx.MockTransport(handler)),
+            sleep=lambda seconds: None,
+        )
+
+    assert embedder(200).embed(["a", "b", "c"]) == [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+    ]  # in input order, in batches of two
+    assert sent[0] == {
+        "input": ["a", "b"],
+        "model": "text-embedding-3-small",
+        "dimensions": 3,
+        "encoding_format": "float",
+    }
+    with pytest.raises(EmbeddingInputError):
+        embedder(400).embed(["a"])
+    with pytest.raises(httpx.HTTPStatusError):
+        embedder(500).embed(["a"])
+    assert isinstance(embedder_for(profile, openai_api_key="k"), OpenAIEmbedder)
+
+
+def test_the_default_embedding_is_text_embedding_3_small_at_512(monkeypatch):
+    for name in ("PROVIDER", "MODEL", "DIMENSION"):
+        monkeypatch.delenv(f"USEP_EMBEDDING_{name}", raising=False)
+    settings = load_settings()
+    assert (
+        settings.embedding_provider,
+        settings.default_embedding_model,
+        settings.embedding_dimension,
+    ) == ("openai", "text-embedding-3-small", 512)
+    monkeypatch.setenv("USEP_EMBEDDING_PROVIDER", "voyage")
+    assert load_settings().embedding_dimension == 1024

@@ -18,7 +18,7 @@ from usep.ports.models import Embedder
 @dataclass(frozen=True)
 class EmbeddingProfile:
     profile_id: str  # hex, used in the table name
-    provider: str  # "voyage" or "local-hash"
+    provider: str  # "openai", "voyage" or "local-hash"
     model: str
     dimension: int
     normalize: bool = True

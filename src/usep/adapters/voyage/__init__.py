@@ -60,10 +60,16 @@ class VoyageEmbedder:
         return out
 
 
-def embedder_for(profile: EmbeddingProfile, voyage_api_key: str = "") -> Embedder:
+def embedder_for(
+    profile: EmbeddingProfile, voyage_api_key: str = "", openai_api_key: str = ""
+) -> Embedder:
     """Picks the adapter for a profile's provider. The only place that knows the provider names."""
     if profile.provider == "local-hash":
         return LocalHashEmbedder(profile.dimension)
     if profile.provider == "voyage":
         return VoyageEmbedder(voyage_api_key, profile)
+    if profile.provider == "openai":
+        from usep.adapters.openai import OpenAIEmbedder
+
+        return OpenAIEmbedder(openai_api_key, profile)
     raise ValueError(f"unknown embedding provider: {profile.provider}")

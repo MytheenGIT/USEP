@@ -10,7 +10,7 @@ them through interfaces (see `docs/poc-handoff-interfaces.md`).
 |---|---|
 | LLM port, embedding port | `src/usep/ports/models.py` |
 | Claude adapter; Bedrock adapter (ADR-022) | `services/context-engine/context_engine/adapters/anthropic`, `.../bedrock` |
-| Embedding adapter and profile | `src/usep/adapters/voyage`, `src/usep/embeddings.py` |
+| Embedding adapter and profile | `src/usep/adapters/openai` (default: `text-embedding-3-small`, 512), `src/usep/adapters/voyage`, `src/usep/embeddings.py` |
 | Sensitive-data filter | `src/usep/pii.py` (free-text fields of payloads, and chunk text) |
 | Chunker: heading-based text, hunk-based diffs, symbol-based code (one chunk per definition, short neighbours packed, fixed windows when there is no parse) | `services/pipeline/pipeline/domain/chunking.py`, `src/usep/chunk.py` |
 | Code parser: tree-sitter definitions with line ranges, constants and imports for 7 languages, plus dependency manifests (`pipeline/domain/manifests.py`) (Python, JavaScript, TypeScript, Java, Go, C#, Kotlin) | `services/pipeline/pipeline/adapters/treesitter`, `src/usep/code_model.py`, `src/usep/code_terms.py` |
@@ -29,7 +29,8 @@ because their endpoints belong to the connector and audit owners.
 src/usep/                          shared package (other teams also keep code here, for example ontology/)
   ids.py pii.py chunk.py code_terms.py embeddings.py          mine
   ports/models.py, ports/audit.py                             interfaces
-  adapters/voyage/                                            embedding adapter
+  adapters/openai/                                            embedding adapter (default)
+  adapters/voyage/                                            embedding adapter (alternative)
 services/pipeline/pipeline/        processing stages: domain/ (chunking, item), adapters/ (beautifulsoup, treesitter), service.py, ports.py
 services/context-engine/context_engine/   domain/ (retrieval, answer, validator), adapters/ (anthropic, bedrock), service.py, ports.py
 services/gateway/gateway/          api.py (composition root), settings.py, ports.py, ui/
@@ -52,10 +53,10 @@ All tests use fakes. No database, network or API key is needed.
 
 ## Known gaps
 
-- No real service has been called: Anthropic, Bedrock and Voyage are tested only against fakes or botocore's service model.
+- No real service has been called: Anthropic, Bedrock, OpenAI and Voyage are tested only against fakes or botocore's service model.
 - `create_app` has no default stores: another owner supplies the user store, the search store and the audit writer.
 - The package names inside each service folder (`pipeline`, `context_engine`, `gateway`) are a proposal, because service
   folder names contain hyphens.
 - `tests/conftest.py` also exists on the remote branch `ontology-ui-graphify`; the two will need merging.
-- Embeddings go to Voyage over the internet (ADR-024 is proposed); there is no evidence store, Vault reference or key
+- Embeddings go to OpenAI (`text-embedding-3-small`, 512 dimensions) over the internet (ADR-024 is proposed); there is no evidence store, Vault reference or key
   catalogue (`config/defaults.yaml` does not exist yet).

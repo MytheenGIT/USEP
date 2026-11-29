@@ -7,8 +7,11 @@ See `docs/poc-engineering-context-layer.md` and `docs/poc-handoff-interfaces.md`
 
 ## Settings (environment)
 
-`USEP_SESSION_SECRET` (required: the app does not start without it), `USEP_EMBEDDING_PROVIDER`, `USEP_VOYAGE_API_KEY`,
-`USEP_EMBEDDING_MODEL`, `USEP_LLM_PROVIDER` (`anthropic`, `bedrock` or `none`), `USEP_ANTHROPIC_API_KEY`, `USEP_LLM_MODEL`,
+`USEP_SESSION_SECRET` (required: the app does not start without it), `USEP_EMBEDDING_PROVIDER` (`openai`, the default,
+`voyage` or `local-hash`), `USEP_OPENAI_API_KEY`, `USEP_VOYAGE_API_KEY`, `USEP_EMBEDDING_MODEL` and
+`USEP_EMBEDDING_DIMENSION` (defaults by provider: `text-embedding-3-small` at 512 for `openai`, `voyage-3` at 1024 for
+`voyage`; the same model and size embed chunks and questions, and changing either means embedding every chunk again),
+`USEP_LLM_PROVIDER` (`anthropic`, `bedrock` or `none`), `USEP_ANTHROPIC_API_KEY`, `USEP_LLM_MODEL`,
 `USEP_LLM_JUDGE_MODEL`, `USEP_AWS_REGION`, and `USEP_COOKIE_SECURE` (default true: the session cookie is sent over HTTPS only;
 set `false` for local HTTP). `USEP_LLM_MODEL` has a default only for the `anthropic` provider; for `bedrock` it must be set,
 or the app stops at start.
