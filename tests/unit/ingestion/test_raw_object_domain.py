@@ -66,3 +66,9 @@ def test_empty_key_part_is_rejected(empty_part: int) -> None:
 
     with pytest.raises(ValueError, match="non-empty"):
         object_key(TENANT, parts[0], parts[1], parts[2], parts[3], "abc")
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_canonicalize_rejects_values_that_are_not_valid_json(value: float) -> None:
+    with pytest.raises(ValueError, match=r"JSON|nan|Infinity|Out of range"):
+        canonicalize({"score": value})

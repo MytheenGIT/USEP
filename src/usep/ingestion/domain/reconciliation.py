@@ -6,22 +6,25 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+type ObjectKey = tuple[str, str]
+"""`(object_type, object_id)`. An ID alone is not unique: issue 5 and merge request 5 can share a scope."""
+
 
 @dataclass(frozen=True, slots=True)
-class ReconciliationDiff:
-    """Object IDs that are missing from the store, extra in the store, or stale there."""
+class ReconciliationDiff[K]:
+    """Keys that are missing from the store, extra in the store, or stale there."""
 
-    missing: frozenset[str]  # object_ids in source, not stored
-    extra: frozenset[str]  # object_ids stored, not in source
-    stale: frozenset[str]  # object_ids whose stored version differs from the source's
+    missing: frozenset[K]  # in the source, not stored
+    extra: frozenset[K]  # stored, not in the source
+    stale: frozenset[K]  # stored version differs from the source's
 
 
-def diff(
-    source_ids: frozenset[str],
-    source_versions: Mapping[str, str],
-    stored_ids: frozenset[str],
-    stored_versions: Mapping[str, str | None],
-) -> ReconciliationDiff:
+def diff[K](
+    source_ids: frozenset[K],
+    source_versions: Mapping[K, str],
+    stored_ids: frozenset[K],
+    stored_versions: Mapping[K, str | None],
+) -> ReconciliationDiff[K]:
     """Missing, extra and stale sets (LLD §4.2).
 
     Staleness is a version *mismatch*, not an ordering comparison — the cursor/version encoding is
@@ -37,7 +40,8 @@ def diff(
     stale = frozenset(
         object_id
         for object_id in (source_ids & stored_ids)
-        if stored_versions.get(object_id) != source_versions.get(object_id)
+        if stored_versions.get(object_id) is None
+        or stored_versions.get(object_id) != source_versions.get(object_id)
     )
     return ReconciliationDiff(missing=missing, extra=extra, stale=stale)
 

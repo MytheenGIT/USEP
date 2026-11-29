@@ -12,8 +12,10 @@ from uuid import UUID
 
 
 def canonicalize(payload: Any) -> bytes:
-    """Sorted keys, UTF-8, no insignificant whitespace."""
-    return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    """Sorted keys, UTF-8, no insignificant whitespace; raises `ValueError` for NaN or Infinity."""
+    return json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    ).encode("utf-8")
 
 
 def content_hash(canonical_bytes: bytes) -> str:

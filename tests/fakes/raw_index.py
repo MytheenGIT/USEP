@@ -13,23 +13,54 @@ class InMemoryRawIndex:
         self._rows: dict[tuple[UUID, str, str, str, str], RawObjectRef] = {}
 
     @staticmethod
-    def _key(tenant_id: UUID, source: str, object_type: str, object_id: str, content_hash: str) -> tuple:
-        return (tenant_id, source, object_type, object_id, content_hash)
+    def _key(
+        tenant_id: UUID, source: str, scope_id: str, object_type: str, object_id: str, content_hash: str
+    ) -> tuple:
+        return (tenant_id, source, scope_id, object_type, object_id, content_hash)
 
     async def find(
-        self, tenant_id: UUID, source: str, object_type: str, object_id: str, content_hash: str
+        self,
+        tenant_id: UUID,
+        source: str,
+        scope_id: str,
+        object_type: str,
+        object_id: str,
+        content_hash: str,
     ) -> RawObjectRef | None:
-        return self._rows.get(self._key(tenant_id, source, object_type, object_id, content_hash))
+        return self._rows.get(self._key(tenant_id, source, scope_id, object_type, object_id, content_hash))
+
+    async def find_latest(
+        self, tenant_id: UUID, source: str, scope_id: str, object_type: str, object_id: str
+    ) -> RawObjectRef | None:
+        versions = [
+            ref
+            for ref in self._rows.values()
+            if (ref.tenant_id, ref.source, ref.scope_id, ref.object_type, ref.object_id)
+            == (tenant_id, source, scope_id, object_type, object_id)
+        ]
+        return max(versions, key=lambda r: (r.imported_at, r.event_id), default=None)
+
+    async def reassert(self, ref: RawObjectRef, *, event_id: UUID, at: datetime) -> RawObjectRef:
+        key = self._key(
+            ref.tenant_id, ref.source, ref.scope_id, ref.object_type, ref.object_id, ref.content_hash
+        )
+        updated = _replace(self._rows[key], event_id=event_id, imported_at=at, published_at=None)
+        self._rows[key] = updated
+        return updated
 
     async def insert_if_absent(self, ref: RawObjectRef) -> RawObjectRef:
-        key = self._key(ref.tenant_id, ref.source, ref.object_type, ref.object_id, ref.content_hash)
+        key = self._key(
+            ref.tenant_id, ref.source, ref.scope_id, ref.object_type, ref.object_id, ref.content_hash
+        )
         if key in self._rows:
             return self._rows[key]
         self._rows[key] = ref
         return ref
 
     async def revive(self, ref: RawObjectRef) -> RawObjectRef:
-        key = self._key(ref.tenant_id, ref.source, ref.object_type, ref.object_id, ref.content_hash)
+        key = self._key(
+            ref.tenant_id, ref.source, ref.scope_id, ref.object_type, ref.object_id, ref.content_hash
+        )
         existing = self._rows.get(key)
         if existing is not None and existing.tombstoned_at is None:
             return existing
@@ -37,13 +68,17 @@ class InMemoryRawIndex:
         return ref
 
     async def set_source_version(self, ref: RawObjectRef, source_version: str) -> None:
-        key = self._key(ref.tenant_id, ref.source, ref.object_type, ref.object_id, ref.content_hash)
+        key = self._key(
+            ref.tenant_id, ref.source, ref.scope_id, ref.object_type, ref.object_id, ref.content_hash
+        )
         existing = self._rows.get(key)
         if existing is not None:
             self._rows[key] = _replace(existing, source_version=source_version)
 
     async def mark_published(self, ref: RawObjectRef) -> None:
-        key = self._key(ref.tenant_id, ref.source, ref.object_type, ref.object_id, ref.content_hash)
+        key = self._key(
+            ref.tenant_id, ref.source, ref.scope_id, ref.object_type, ref.object_id, ref.content_hash
+        )
         existing = self._rows.get(key)
         if existing is not None and existing.published_at is None:
             self._rows[key] = _replace(existing, published_at=datetime.now(UTC))
@@ -59,19 +94,25 @@ class InMemoryRawIndex:
         ]
 
     async def mark_first_seen_extra(self, ref: RawObjectRef, *, at: datetime) -> None:
-        key = self._key(ref.tenant_id, ref.source, ref.object_type, ref.object_id, ref.content_hash)
+        key = self._key(
+            ref.tenant_id, ref.source, ref.scope_id, ref.object_type, ref.object_id, ref.content_hash
+        )
         existing = self._rows.get(key)
         if existing is not None and existing.first_seen_extra_at is None:
             self._rows[key] = _replace(existing, first_seen_extra_at=at)
 
     async def clear_first_seen_extra(self, ref: RawObjectRef) -> None:
-        key = self._key(ref.tenant_id, ref.source, ref.object_type, ref.object_id, ref.content_hash)
+        key = self._key(
+            ref.tenant_id, ref.source, ref.scope_id, ref.object_type, ref.object_id, ref.content_hash
+        )
         existing = self._rows.get(key)
         if existing is not None:
             self._rows[key] = _replace(existing, first_seen_extra_at=None)
 
     async def tombstone(self, ref: RawObjectRef, *, at: datetime) -> None:
-        key = self._key(ref.tenant_id, ref.source, ref.object_type, ref.object_id, ref.content_hash)
+        key = self._key(
+            ref.tenant_id, ref.source, ref.scope_id, ref.object_type, ref.object_id, ref.content_hash
+        )
         existing = self._rows.get(key)
         if existing is not None:
             self._rows[key] = _replace(existing, tombstoned_at=at, wrapped_dek=None)

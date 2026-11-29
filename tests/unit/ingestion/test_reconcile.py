@@ -21,13 +21,14 @@ def _ref(
     object_id: str,
     content_hash: str,
     *,
+    object_type: str = "issue",
     imported_at: dt.datetime = T0,
     source_version: str | None = None,
 ) -> RawObjectRef:
     return RawObjectRef(
         tenant_id=TENANT,
         source="jira",
-        object_type="issue",
+        object_type=object_type,
         object_id=object_id,
         content_hash=content_hash,
         scope_id="PROJ",
@@ -49,14 +50,23 @@ async def _index_with_keeper() -> InMemoryRawIndex:
     return index
 
 
-async def _reconcile(index: InMemoryRawIndex, now: dt.datetime, listed: dict[str, str]):
+def _key(object_id: str, object_type: str = "issue") -> tuple[str, str]:
+    return (object_type, object_id)
+
+
+async def _reconcile(
+    index: InMemoryRawIndex, now: dt.datetime, listed: dict[str, str], *, complete: bool = True
+):
+    versions = {_key(object_id): version for object_id, version in listed.items()}
     return await reconcile_scope(
         index,
         tenant_id=TENANT,
         source="jira",
         scope_id="PROJ",
-        source_ids=frozenset(listed),
-        source_versions=listed,
+        listed_object_types=frozenset({"issue"}),
+        source_ids=frozenset(versions),
+        source_versions=versions,
+        listing_complete=complete,
         now=now,
     )
 
@@ -72,8 +82,8 @@ async def test_missing_and_changed_objects_are_reported_for_refetch() -> None:
 
     result = await _reconcile(index, T0, {"PROJ-1": "2026-01-02T10:00:00Z", "PROJ-2": "x"})
 
-    assert result.missing == frozenset({"PROJ-2"})
-    assert result.stale == frozenset({"PROJ-1"})
+    assert result.missing == frozenset({_key("PROJ-2")})
+    assert result.stale == frozenset({_key("PROJ-1")})
 
 
 @pytest.mark.asyncio
@@ -93,7 +103,7 @@ async def test_object_with_no_recorded_source_version_counts_as_stale() -> None:
 
     result = await _reconcile(index, T0, {"PROJ-1": "v1"})
 
-    assert result.stale == frozenset({"PROJ-1"})
+    assert result.stale == frozenset({_key("PROJ-1")})
 
 
 @pytest.mark.asyncio
@@ -182,3 +192,136 @@ async def test_an_empty_listing_for_an_empty_scope_is_not_a_warning(caplog: pyte
 
     assert result.missing == result.extra == result.stale == frozenset()
     assert caplog.text == ""
+
+
+@pytest.mark.asyncio
+async def test_same_id_under_two_object_types_is_two_objects() -> None:
+    index = InMemoryRawIndex()
+    await index.insert_if_absent(_ref("5", "i5", object_type="issue", source_version="v1"))
+    await index.insert_if_absent(_ref("5", "m5", object_type="mr", source_version="v1"))
+    await index.insert_if_absent(_ref("keep", "ik", object_type="issue", source_version="v1"))
+
+    result = await reconcile_scope(
+        index,
+        tenant_id=TENANT,
+        source="jira",
+        scope_id="PROJ",
+        listed_object_types=frozenset({"issue", "mr"}),
+        source_ids=frozenset({_key("5", "mr"), _key("keep")}),
+        source_versions={_key("5", "mr"): "v1", _key("keep"): "v1"},
+        listing_complete=True,
+        now=T0,
+    )
+
+    assert result.extra == frozenset({_key("5", "issue")})
+    assert result.stale == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_losing_one_object_type_never_shreds_the_other_with_the_same_id() -> None:
+    index = InMemoryRawIndex()
+    await index.insert_if_absent(_ref("5", "i5", object_type="issue", source_version="v1"))
+    await index.insert_if_absent(_ref("5", "m5", object_type="mr", source_version="v1"))
+    await index.insert_if_absent(_ref("keep", "ik", object_type="issue", source_version="v1"))
+    listed = {_key("5", "mr"): "v1", _key("keep"): "v1"}
+    for now in (T0, T0 + dt.timedelta(hours=21)):
+        await reconcile_scope(
+            index,
+            tenant_id=TENANT,
+            source="jira",
+            scope_id="PROJ",
+            listed_object_types=frozenset({"issue", "mr"}),
+            source_ids=frozenset(listed),
+            source_versions=listed,
+            listing_complete=True,
+            now=now,
+        )
+
+    assert _by_hash(index, "i5").tombstoned_at is not None
+    assert _by_hash(index, "m5").tombstoned_at is None
+
+
+@pytest.mark.asyncio
+async def test_an_incomplete_listing_never_marks_or_tombstones_anything(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    index = await _index_with_keeper()
+    for i in range(3):
+        await index.insert_if_absent(_ref(f"PROJ-{i}", f"h{i}"))
+
+    with caplog.at_level(logging.WARNING, logger="usep.ingestion.cursor.reconcile"):
+        await _reconcile(index, T0, STILL_THERE, complete=False)
+        await _reconcile(index, T0 + dt.timedelta(days=2), STILL_THERE, complete=False)
+
+    assert all(r.tombstoned_at is None and r.first_seen_extra_at is None for r in index.all_refs())
+    assert "listing is incomplete" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_stored_object_with_no_known_version_is_stale_even_if_the_source_gives_none() -> None:
+    index = InMemoryRawIndex()
+    await index.insert_if_absent(_ref("PROJ-1", "h1"))
+
+    result = await reconcile_scope(
+        index,
+        tenant_id=TENANT,
+        source="jira",
+        scope_id="PROJ",
+        listed_object_types=frozenset({"issue"}),
+        source_ids=frozenset({_key("PROJ-1")}),
+        source_versions={},
+        listing_complete=True,
+        now=T0,
+    )
+
+    assert result.stale == frozenset({_key("PROJ-1")})
+
+
+@pytest.mark.asyncio
+async def test_a_skipped_run_reports_no_extra_objects() -> None:
+    index = await _index_with_keeper()
+    await index.insert_if_absent(_ref("PROJ-1", "h1"))
+
+    incomplete = await _reconcile(index, T0, STILL_THERE, complete=False)
+    empty = await _reconcile(await _index_with_keeper(), T0, {})
+
+    assert incomplete.extra == frozenset()
+    assert empty.extra == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_a_type_the_listing_did_not_cover_is_never_marked_or_shredded() -> None:
+    index = await _index_with_keeper()
+    await index.insert_if_absent(_ref("7", "m7", object_type="mr", source_version="v1"))
+
+    for now in (T0, T0 + HOURS_21):
+        await _reconcile(index, now, STILL_THERE)  # lists issues only
+
+    stored = _by_hash(index, "m7")
+    assert stored.first_seen_extra_at is None
+    assert stored.tombstoned_at is None
+
+
+@pytest.mark.asyncio
+async def test_a_listed_type_that_comes_back_empty_is_never_shredded_while_other_types_are_listed() -> None:
+    index = InMemoryRawIndex()
+    await index.insert_if_absent(_ref("1", "i1", object_type="issue", source_version="v1"))
+    await index.insert_if_absent(_ref("5", "m5", object_type="mr", source_version="v1"))
+    listed = {_key("5", "mr"): "v1"}  # the issues endpoint returned nothing
+
+    for now in (T0, T0 + HOURS_21):
+        result = await reconcile_scope(
+            index,
+            tenant_id=TENANT,
+            source="jira",
+            scope_id="PROJ",
+            listed_object_types=frozenset({"issue", "mr"}),
+            source_ids=frozenset(listed),
+            source_versions=listed,
+            listing_complete=True,
+            now=now,
+        )
+
+    assert result.extra == frozenset()
+    assert _by_hash(index, "i1").first_seen_extra_at is None
+    assert _by_hash(index, "i1").tombstoned_at is None

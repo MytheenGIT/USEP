@@ -11,6 +11,7 @@ Docstring per D4: pending security-architect ratification (ADR-22, Proposed).
 from __future__ import annotations
 
 import asyncio
+import threading
 from typing import Any
 
 import hvac
@@ -59,7 +60,18 @@ class VaultSecretResolver:
         # before its read has run.
         # shortcut: every resolve() logs in again and leaves a Vault token to expire by TTL;
         # upgrade to a token cache refreshed near lease expiry (after security review, ADR-22).
-        self._lock = asyncio.Lock()
+        # A thread lock, not an asyncio one: a cancelled caller leaves its worker thread running,
+        # and the next caller's login must not overlap it on the shared client.
+        self._lock = threading.Lock()
+
+    def _login_and_read(self, svid: str, path: str) -> Any:
+        """Log in and read in one worker thread, so no other login can land between the two."""
+        with self._lock:
+            self._client.auth.jwt.jwt_login(role=self._vault_role, jwt=svid, path=self._jwt_auth_mount)
+            response: dict[str, Any] = self._client.secrets.kv.v2.read_secret_version(
+                path=path, mount_point=self._kv_mount
+            )
+            return response["data"]["data"]
 
     async def resolve(self, ref: str) -> SecretValue:
         """Read one field of a Vault secret.
@@ -78,25 +90,18 @@ class VaultSecretResolver:
             raise ConfigError("secret reference is not a vault: reference")
         path, _, field = ref[len(VAULT_REF_PREFIX) :].partition(VAULT_FIELD_SEPARATOR)
 
-        async with self._lock:
+        try:
             svid = await self._svid_provider.fetch_jwt_svid(self._audience)
-            try:
-                await asyncio.to_thread(
-                    self._client.auth.jwt.jwt_login,
-                    role=self._vault_role,
-                    jwt=svid,
-                    path=self._jwt_auth_mount,
-                )
-                response: dict[str, Any] = await asyncio.to_thread(
-                    self._client.secrets.kv.v2.read_secret_version,
-                    path=path,
-                    mount_point=self._kv_mount,
-                )
-                secret_fields = response["data"]["data"]
-            except (hvac.exceptions.VaultError, OSError, KeyError, TypeError) as err:
-                # OSError covers connection failures raised by the HTTP layer under hvac. The
-                # message names the path and exception type only: vendor messages can echo URLs.
-                raise ConfigError(f"could not read vault secret at {path!r}: {type(err).__name__}") from err
+        except Exception as err:
+            # Re-raised as ConfigError with the cause kept; the message names the type only,
+            # because vendor messages can echo socket paths or tokens.
+            raise ConfigError(f"could not fetch a workload JWT: {type(err).__name__}") from err
+        try:
+            secret_fields = await asyncio.to_thread(self._login_and_read, svid, path)
+        except (hvac.exceptions.VaultError, OSError, KeyError, TypeError) as err:
+            # OSError covers connection failures raised by the HTTP layer under hvac. The
+            # message names the path and exception type only: vendor messages can echo URLs.
+            raise ConfigError(f"could not read vault secret at {path!r}: {type(err).__name__}") from err
         if not isinstance(secret_fields, dict) or field not in secret_fields:
             raise ConfigError(f"vault secret at {path!r} has no field named {field!r}")
         value = secret_fields[field]

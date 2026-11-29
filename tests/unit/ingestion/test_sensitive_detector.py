@@ -145,3 +145,72 @@ def test_card_number_written_with_non_ascii_digits_is_still_detected() -> None:
     )
 
     assert detect(f"card {arabic_indic_visa}").counts == {"Q-PII": 1}
+
+
+@pytest.mark.parametrize("written", ["2345 6789 0124", "2345-6789-0124", "234567890124"])
+def test_aadhaar_is_detected_however_it_is_grouped(written: str) -> None:
+    assert detect(f"Aadhaar {written}").counts == {"Q-PII": 1}
+
+
+def test_grouped_aadhaar_with_a_bad_checksum_is_not_a_match() -> None:
+    assert detect("ref 2345 6789 0125").matched is False
+
+
+@pytest.mark.parametrize(
+    "text", ["pan 4111111111111111 5 units", "qty 5 4111111111111111", "4111 1111 1111 1111 5"]
+)
+def test_card_number_next_to_another_digit_group_is_still_detected(text: str) -> None:
+    assert detect(text).counts == {"Q-PII": 1}
+
+
+def test_a_formatted_card_number_is_counted_once_not_also_as_an_aadhaar() -> None:
+    assert detect("card 4111 1111 1111 1111").counts == {"Q-PII": 1}
+
+
+def test_a_long_unbroken_number_is_not_searched_for_cards_inside_it() -> None:
+    nanosecond_timestamp = _first_luhn_valid("1", 19)
+
+    assert detect(f'{{"t": {nanosecond_timestamp}}}').matched is False
+
+
+@pytest.mark.parametrize("text", ["abcde1234f", "id_ABCDE1234F", "pan=ABCDE1234F;", '"pan":"AbCdE1234f"'])
+def test_pan_is_detected_in_any_case_and_next_to_punctuation(text: str) -> None:
+    assert detect(text).counts == {"Q-PII": 1}
+
+
+@pytest.mark.parametrize("text", ["xABCDE1234F", "ABCDE1234F9", "ABCDEF1234F"])
+def test_a_pan_shape_inside_a_longer_word_is_not_a_match(text: str) -> None:
+    assert detect(text).matched is False
+
+
+@pytest.mark.parametrize("text", ["ssn 123 45 6789", "ssn 123-45 6789", "ssn 123-45-6789"])
+def test_ssn_is_detected_with_hyphens_or_spaces(text: str) -> None:
+    assert detect(text).counts == {"Q-PII": 1}
+
+
+def test_a_plain_nine_digit_number_is_not_treated_as_an_ssn() -> None:
+    assert detect("build 123456789 finished").matched is False
+
+
+@pytest.mark.parametrize("scheme", ["Bearer", "bearer", "BEARER"])
+def test_a_bearer_token_is_detected_whatever_the_case_of_the_scheme(scheme: str) -> None:
+    assert detect(f"authorization: {scheme} {'b' * 24}").counts == {"Q-SECRET": 1}
+
+
+def test_an_armored_pgp_private_key_block_is_detected() -> None:
+    assert detect("-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOY").counts == {"Q-SECRET": 1}
+
+
+def test_bearer_token_with_base64_characters_is_a_secret() -> None:
+    from usep.ingestion.sensitive.detector import detect
+
+    assert detect("Authorization: Bearer abcd/efghijklmnopqrstuvwxyz0123").matched  # SYNTHETIC
+
+
+def test_an_invalid_ssn_area_is_rejected_in_any_digit_script() -> None:
+    from usep.ingestion.sensitive.detector import detect
+
+    assert not detect("000-12-3456").matched
+    assert not detect(
+        "\u0660\u0660\u0660-\u0661\u0662-\u0663\u0664\u0665\u0666"
+    ).matched  # Arabic-Indic digits

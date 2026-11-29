@@ -75,6 +75,8 @@ def _require_ids(source: str, source_object_id: str) -> None:
 
 
 def _extract_envelope(raw_payload: dict[str, Any]) -> tuple[dict[str, Any], Envelope]:
+    if not isinstance(raw_payload, dict):
+        raise EnvelopeError("raw_payload must be a mapping")
     envelope = raw_payload.get(_ENVELOPE_KEY)
     if not isinstance(envelope, dict):
         raise EnvelopeError(f"raw_payload is missing the {_ENVELOPE_KEY!r} envelope")
@@ -211,12 +213,16 @@ class RawPayloadWriter:
         return result.object_key or ""
 
     async def _audit_failure(self, event: AuditEvent) -> None:
-        """Audit a failure path. An audit outage must not replace the error being reported."""
+        """Audit after the outcome is decided. An audit outage must not change that outcome.
+
+        Used on failure paths (the error being reported must survive) and on success paths (the
+        object has already landed, so reporting it as failed would trigger a pointless retry).
+        """
         try:
             await self._audit.record(event)
-        except Exception as exc:  # noqa: BLE001 - the write already failed and the run must go on
+        except Exception as exc:  # noqa: BLE001 - the outcome is already decided and the run must go on
             logger.error(
-                "audit record failed while reporting a failure",
+                "audit record failed after the outcome was decided",
                 extra={
                     "action": event.action,
                     "exception_type": type(exc).__name__,
@@ -255,12 +261,18 @@ class RawPayloadWriter:
                 now, source, scope_id, object_type, object_id, reason, detection.counts
             )
 
-        # Step 4: dedupe on (tenant, source, object_type, object_id, content_hash).
-        ref = await self._raw_index.find(self._tenant_id, source, object_type, object_id, digest)
-        # shortcut: dedupe is per content hash, so content that reverts to an earlier version (A, B, A)
-        # is skipped and downstream keeps B; upgrade by comparing with the object's newest row instead.
-        if ref is not None and ref.tombstoned_at is None and ref.published_at is not None:
-            return await self._skip_unchanged(ref, now, source, object_id, source_version)
+        # Step 4: dedupe on (tenant, source, scope, object_type, object_id, content_hash).
+        ref = await self._raw_index.find(self._tenant_id, source, scope_id, object_type, object_id, digest)
+        if ref is not None and ref.tombstoned_at is None:
+            latest = await self._raw_index.find_latest(
+                self._tenant_id, source, scope_id, object_type, object_id
+            )
+            if latest is not None and latest.content_hash != digest:
+                # The content went back to an earlier version (published or not): announce that
+                # version again as the newest.
+                ref = await self._reassert(ref, now, source_version)
+            elif ref.published_at is not None:
+                return await self._skip_unchanged(ref, now, source, object_id, source_version)
 
         key = object_key(self._tenant_id, source, scope_id, object_type, object_id, digest)
         if ref is None or ref.tombstoned_at is not None:
@@ -315,7 +327,7 @@ class RawPayloadWriter:
         if counts:
             details[AuditDetail.COUNTS] = counts
             log_fields["counts"] = counts
-        await self._audit.record(
+        await self._audit_failure(
             AuditEvent(
                 source=source,
                 action=AuditAction.OBJECT_QUARANTINED,
@@ -327,13 +339,20 @@ class RawPayloadWriter:
         logger.warning("object quarantined", extra=log_fields)
         return WriteResult(Outcome.QUARANTINED, reason=reason)
 
+    async def _reassert(self, ref: RawObjectRef, now: datetime, source_version: str | None) -> RawObjectRef:
+        """Make an older version the newest again, and keep the source's version up to date."""
+        ref = await self._raw_index.reassert(ref, event_id=new_id(), at=now)
+        if source_version is not None and ref.source_version != source_version:
+            await self._raw_index.set_source_version(ref, source_version)
+        return ref
+
     async def _skip_unchanged(
         self, ref: RawObjectRef, now: datetime, source: str, object_id: str, source_version: str | None
     ) -> WriteResult:
         """Record that the content is already stored, keeping the source's version up to date."""
         if source_version is not None and ref.source_version != source_version:
             await self._raw_index.set_source_version(ref, source_version)
-        await self._audit.record(
+        await self._audit_failure(
             AuditEvent(
                 source=source,
                 action=AuditAction.OBJECT_SKIPPED_UNCHANGED,
@@ -387,6 +406,9 @@ class RawPayloadWriter:
         )
         store_row = self._raw_index.insert_if_absent if existing is None else self._raw_index.revive
         stored = await store_row(new_ref)
+        if stored.tombstoned_at is not None:
+            # The row was tombstoned between our lookup and our insert: create it again.
+            stored = await self._raw_index.revive(new_ref)
         if stored.wrapped_dek != wrapped_dek:
             # Lost an insert race. Our put may have overwritten the winner's ciphertext, but
             # the index holds the winner's wrapped key, so re-encrypt under that key.
@@ -430,7 +452,7 @@ class RawPayloadWriter:
         await self._raw_index.mark_published(ref)
 
         # Step 8: audit the import.
-        await self._audit.record(
+        await self._audit_failure(
             AuditEvent(
                 source=source,
                 action=AuditAction.OBJECT_IMPORTED,

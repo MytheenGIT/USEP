@@ -195,11 +195,14 @@ def _after_response[T](call: _Call, outcome: SendOutcome[T], attempt: int) -> Ca
     if outcome.classification is Classification.REJECTED:
         return CallResult(Outcome.REJECTED, attempts=attempt, reason=outcome.reason)
 
-    # RETRYABLE: 429 or 5xx. Penalize the whole key on any 429 (section 5.7).
-    retry_after = outcome.retry_after_s if outcome.is_429 else None
+    # RETRYABLE: 429 or 5xx. A Retry-After is honoured on any of them; only a 429 penalizes the whole
+    # key (section 5.7).
+    retry_after = outcome.retry_after_s
     if outcome.is_429:
-        penalty = min(outcome.retry_after_s or call.policy.base_delay_s, call.policy.max_delay_s)
-        call.rate_limiter.penalize(call.key, duration_seconds=penalty)
+        # Capped at `max_delay_s`: a longer ask is deferred below, and a multi-hour penalty would
+        # hold every other caller on the key inside `acquire` instead of letting them defer.
+        pause = retry_after if retry_after is not None else call.policy.base_delay_s
+        call.rate_limiter.penalize(call.key, duration_seconds=min(pause, call.policy.max_delay_s))
     if retry_after is not None and retry_after > call.policy.max_delay_s:
         return call.defer(retry_after, attempt)
 

@@ -21,7 +21,12 @@ class QuarantinePort(Protocol):
         object_id: str,
         record: QuarantineRecord,
     ) -> UUID:
-        """Record a quarantined object and return the ID of the new entry."""
+        """Record a quarantined object and return the ID of its entry.
+
+        An entry exists once per tenant, source, scope, type, object and reason code. Quarantining
+        the same object for the same reason again, as every re-fetch or reconciliation pass does,
+        returns the existing entry's ID and adds nothing.
+        """
 
 
 class DeadLetterPort(Protocol):

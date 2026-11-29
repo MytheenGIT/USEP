@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 
 from usep.core.config import Settings
 from usep.core.errors import ConfigError
@@ -37,13 +37,22 @@ def assert_no_leaked_secrets(values: Mapping[str, Any], *, path: str = "") -> No
     Raises `ConfigError` naming the field path and pattern name only — never the matched value.
     """
     for key, value in values.items():
-        field_path = f"{path}.{key}" if path else str(key)
-        if isinstance(value, str):
-            pattern_name = find_leaked_secret_pattern(value)
-            if pattern_name is not None:
-                raise ConfigError(f"{field_path}: value matches credential pattern {pattern_name!r}")
-        elif isinstance(value, Mapping):
-            assert_no_leaked_secrets(value, path=field_path)
+        _scan(value, f"{path}.{key}" if path else str(key))
+
+
+def _scan(value: Any, field_path: str) -> None:
+    """Scan one value: a string, a secret wrapper, or a mapping, list, tuple or set of them."""
+    if isinstance(value, SecretStr):
+        value = value.get_secret_value()
+    if isinstance(value, str):
+        pattern_name = find_leaked_secret_pattern(value)
+        if pattern_name is not None:
+            raise ConfigError(f"{field_path}: value matches credential pattern {pattern_name!r}")
+    elif isinstance(value, Mapping):
+        assert_no_leaked_secrets(value, path=field_path)
+    elif isinstance(value, (list, tuple, set, frozenset)):
+        for index, item in enumerate(value):
+            _scan(item, f"{field_path}[{index}]")
 
 
 def load_settings(**overrides: Any) -> Settings:

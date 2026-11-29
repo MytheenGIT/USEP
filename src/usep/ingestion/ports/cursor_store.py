@@ -5,10 +5,9 @@ It matches the connectors branch's `CursorManager` Protocol exactly: `get_cursor
 
 `tenant_id` is bound at adapter construction, not passed per call.
 
-No optimistic-version parameter: the exact Protocol has no room for one, so
-concurrent-writer conflict detection (sketched in an earlier pass of this work)
-is dropped rather than added back as an extra argument. See
-docs/plans/ASSUMPTIONS.md.
+No optimistic-version parameter: the exact Protocol has no room for one, so there is no
+conflict detection. `set_cursor` is unconditional; callers must run one writer per source at a
+time, or two overlapping runs can move the cursor backwards.
 """
 
 from __future__ import annotations

@@ -116,3 +116,32 @@ def test_is_valid_secret_ref(value: str, expected: bool) -> None:
 def test_retry_policy_needs_at_least_one_attempt() -> None:
     with pytest.raises(ValidationError):
         RetryRuntimeSettings(max_attempts=0)
+
+
+@pytest.mark.parametrize(
+    "connector",
+    [
+        {"raw": {"encrypts": False}},
+        {"runtime": {"retry": {"max_attempt": 1}}},
+        {"runtime": {"rate": {"x": 1}}},
+        {"bogus": 1},
+    ],
+)
+def test_a_misspelled_nested_setting_is_an_error_not_silently_ignored(connector: dict) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, environment="dev", tenant_id=UUID(DEV_PLACEHOLDER), connector=connector)  # type: ignore[call-arg]
+
+
+def test_a_misspelled_nested_setting_in_the_environment_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("USEP_CONNECTOR__RAW__ENCRYPTS", "false")
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, environment="dev", tenant_id=UUID(DEV_PLACEHOLDER))  # type: ignore[call-arg]
+
+
+def test_defer_cap_below_max_delay_is_rejected() -> None:
+    from usep.core.config import RetryRuntimeSettings
+    from usep.core.errors import ConfigError
+
+    with pytest.raises(ConfigError, match="defer_max_s"):
+        RetryRuntimeSettings(max_delay_s=600.0, defer_max_s=10.0)

@@ -38,10 +38,6 @@ class InvalidStateTransitionError(DomainError):
     """A connector state transition was attempted that the state machine does not allow."""
 
 
-class CursorConflictError(DomainError):
-    """An optimistic version check on a cursor save failed; the caller should retry the batch."""
-
-
 class RawStorageError(DomainError):
     """The stored state of a raw object contradicts what the writer needs.
 

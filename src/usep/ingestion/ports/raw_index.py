@@ -18,11 +18,34 @@ class RawIndexPort(Protocol):
     """The tenant-scoped index of stored raw objects."""
 
     async def find(
-        self, tenant_id: UUID, source: str, object_type: str, object_id: str, content_hash: str
+        self,
+        tenant_id: UUID,
+        source: str,
+        scope_id: str,
+        object_type: str,
+        object_id: str,
+        content_hash: str,
     ) -> RawObjectRef | None:
         """Return the row for this exact key, or `None` if there is none.
 
+        The scope is part of the key: the same object moved to another scope is a new row.
         A tombstoned row is returned too; `revive` and the writer rely on seeing it.
+        """
+
+    async def find_latest(
+        self, tenant_id: UUID, source: str, scope_id: str, object_type: str, object_id: str
+    ) -> RawObjectRef | None:
+        """Return the newest stored version of an object, tombstoned or not.
+
+        Newest means latest `imported_at`; a tie goes to the larger `event_id`, which is a UUID v7
+        and so ordered by creation time.
+        """
+
+    async def reassert(self, ref: RawObjectRef, *, event_id: UUID, at: datetime) -> RawObjectRef:
+        """Make an older stored version the newest again, for content that went back to it.
+
+        Sets a new event ID and `imported_at`, and clears `published_at` so the version is
+        announced again. Returns the updated row.
         """
 
     async def insert_if_absent(self, ref: RawObjectRef) -> RawObjectRef:

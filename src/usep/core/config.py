@@ -117,7 +117,7 @@ def is_valid_secret_ref(value: str) -> bool:
 class RetryRuntimeSettings(BaseModel):
     """Attempt cap and back-off bounds for connector HTTP calls."""
 
-    model_config = SettingsConfigDict(frozen=True)
+    model_config = SettingsConfigDict(frozen=True, extra="forbid")
 
     max_attempts: int = Field(default=DEFAULT_MAX_ATTEMPTS, ge=1, le=20)
     base_delay_s: float = Field(default=DEFAULT_BASE_DELAY_S, gt=0)
@@ -128,13 +128,15 @@ class RetryRuntimeSettings(BaseModel):
     def _max_at_least_base(self) -> RetryRuntimeSettings:
         if self.max_delay_s < self.base_delay_s:
             raise ConfigError("connector.runtime.retry.max_delay_s must be >= base_delay_s")
+        if self.defer_max_s < self.max_delay_s:
+            raise ConfigError("connector.runtime.retry.defer_max_s must be >= max_delay_s")
         return self
 
 
 class RateRuntimeSettings(BaseModel):
     """Rate-limit settings for connector HTTP calls."""
 
-    model_config = SettingsConfigDict(frozen=True)
+    model_config = SettingsConfigDict(frozen=True, extra="forbid")
 
     backfill_fraction: float = Field(default=0.5, gt=0, le=1)
 
@@ -142,7 +144,7 @@ class RateRuntimeSettings(BaseModel):
 class RuntimeSettings(BaseModel):
     """Connector runtime timing, paging and reconciliation settings."""
 
-    model_config = SettingsConfigDict(frozen=True)
+    model_config = SettingsConfigDict(frozen=True, extra="forbid")
 
     retry: RetryRuntimeSettings = RetryRuntimeSettings()
     rate: RateRuntimeSettings = RateRuntimeSettings()
@@ -157,7 +159,7 @@ class RuntimeSettings(BaseModel):
 class ConnectorRawSettings(BaseModel):
     """Settings for raw-payload storage."""
 
-    model_config = SettingsConfigDict(frozen=True)
+    model_config = SettingsConfigDict(frozen=True, extra="forbid")
 
     retention_days: int = Field(default=365, gt=0)
     encrypt: bool = True
@@ -166,7 +168,7 @@ class ConnectorRawSettings(BaseModel):
 class ConnectorSettings(BaseModel):
     """Connector settings: runtime behaviour and raw-payload storage."""
 
-    model_config = SettingsConfigDict(frozen=True)
+    model_config = SettingsConfigDict(frozen=True, extra="forbid")
 
     runtime: RuntimeSettings = RuntimeSettings()
     raw: ConnectorRawSettings = ConnectorRawSettings()

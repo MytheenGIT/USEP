@@ -19,7 +19,14 @@ from usep.ingestion.runtime.backoff import parse_retry_after
 TENANT_HEADER = "X-Tenant-Id"
 TRACE_HEADER = "X-Trace-Id"
 RETRY_AFTER_HEADER = "Retry-After"
-_SUCCESS_STATUSES = range(HTTPStatus.OK, HTTPStatus.BAD_REQUEST)  # 2xx and 3xx
+_SUCCESS_STATUSES = (
+    *range(HTTPStatus.OK, HTTPStatus.MULTIPLE_CHOICES),
+    HTTPStatus.NOT_MODIFIED,
+)
+_RETRY_AFTER_STATUSES = frozenset({HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.SERVICE_UNAVAILABLE})
+_RETRYABLE_CLIENT_STATUSES = frozenset(
+    {HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.TOO_EARLY}
+)
 _SERVER_ERROR_STATUSES = range(HTTPStatus.INTERNAL_SERVER_ERROR, HTTPStatus.INTERNAL_SERVER_ERROR + 100)
 
 
@@ -32,35 +39,45 @@ class Classification(StrEnum):
 
 
 def classify_status(status: int) -> Classification:
-    """2xx/3xx: OK. 429 or 5xx: RETRYABLE. Any other 4xx: REJECTED (section 5.7)."""
+    """Classify a status code (section 5.7).
+
+    2xx and 304 (unchanged) are OK. Any other 3xx is REJECTED: a redirect the caller did not follow
+    is not data. 408, 425, 429 and 5xx are RETRYABLE. Any other 4xx is REJECTED.
+    """
     if status in _SUCCESS_STATUSES:
         return Classification.OK
-    if status == HTTPStatus.TOO_MANY_REQUESTS or status in _SERVER_ERROR_STATUSES:
+    if status in _RETRYABLE_CLIENT_STATUSES or status in _SERVER_ERROR_STATUSES:
         return Classification.RETRYABLE
     return Classification.REJECTED
 
 
 def extract_retry_after_seconds(status: int, headers: Mapping[str, str], *, now: datetime) -> float | None:
-    """Return the seconds a 429 response's `Retry-After` header asks to wait.
+    """Return the seconds a 429 or 503 response's `Retry-After` header asks to wait.
 
-    Returns `None` if the response is not a 429 or the header is absent or unparseable.
+    Returns `None` for any other status, or if the header is absent or unparseable.
     """
-    if status != HTTPStatus.TOO_MANY_REQUESTS:
+    if status not in _RETRY_AFTER_STATUSES:
         return None
-    value = headers.get(RETRY_AFTER_HEADER) or headers.get(RETRY_AFTER_HEADER.lower())
+    wanted = RETRY_AFTER_HEADER.lower()
+    value = next((v for name, v in headers.items() if name.lower() == wanted), None)
     if value is None:
         return None
     return parse_retry_after(value, now=now)
 
 
+# Names of timeout and network failures in common HTTP clients (httpx, aiohttp). A subclass counts
+# too, so `ReadError` and `WriteTimeout` are found through `NetworkError` and `TimeoutException`.
 _TRANSIENT_EXCEPTION_TYPE_NAMES = frozenset(
     {
         "TimeoutError",
+        "TimeoutException",
         "ConnectTimeout",
         "ReadTimeout",
+        "NetworkError",
         "ConnectError",
-        "ConnectionError",
         "RemoteProtocolError",
+        "ServerDisconnectedError",
+        "ServerTimeoutError",
     }
 )
 
@@ -68,19 +85,21 @@ _TRANSIENT_EXCEPTION_TYPE_NAMES = frozenset(
 def is_transient_exception(exc: BaseException) -> bool:
     """Return whether an exception is a timeout or connection-level failure.
 
-    A timeout or connection failure is recognised by stdlib type or generically by exception type
-    name, so this module never imports the vendor client whose exception it is classifying.
+    A timeout or connection failure is recognised by stdlib type or generically by the name of its
+    class or any base class, so this module never imports the vendor client whose exception it is
+    classifying.
     """
-    if isinstance(exc, (TimeoutError, ConnectionError, OSError)):
+    if isinstance(exc, (TimeoutError, ConnectionError)):
         return True
-    return type(exc).__name__ in _TRANSIENT_EXCEPTION_TYPE_NAMES
+    return any(cls.__name__ in _TRANSIENT_EXCEPTION_TYPE_NAMES for cls in type(exc).__mro__)
 
 
 def inject_tenant_trace_headers(
     headers: Mapping[str, str], *, tenant_id: str, trace_id: str
 ) -> dict[str, str]:
     """A copy of `headers` with the tenant and trace propagation headers added."""
-    merged = dict(headers)
+    ours = {TENANT_HEADER.lower(), TRACE_HEADER.lower()}
+    merged = {name: value for name, value in headers.items() if name.lower() not in ours}
     merged[TENANT_HEADER] = tenant_id
     merged[TRACE_HEADER] = trace_id
     return merged

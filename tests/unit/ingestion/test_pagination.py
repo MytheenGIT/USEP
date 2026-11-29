@@ -122,3 +122,24 @@ async def test_pagination_offset_stops_at_max_pages_when_source_ignores_start() 
     with pytest.raises(PaginationError, match="max_pages"):
         async for _ in paginate_offset(fetch_offset, max_pages=3):
             pass
+
+
+@pytest.mark.asyncio
+async def test_a_cursor_that_points_back_to_the_start_is_a_loop_and_is_not_echoed() -> None:
+    async def fetch(cursor: str | None) -> tuple[list[int], str | None]:
+        return [1], "start"
+
+    with pytest.raises(PaginationError) as info:
+        async for _ in paginate_cursor(fetch, "start"):
+            pass
+    assert "start" not in str(info.value)
+
+
+@pytest.mark.asyncio
+async def test_a_listing_of_exactly_max_pages_full_pages_ends_cleanly_without_a_total() -> None:
+    async def fetch(start: int, size: int) -> tuple[list[int], int | None]:
+        return ([1] * size if start < 3 * size else []), None
+
+    pages = [page async for page in paginate_offset(fetch, page_size=2, max_pages=3)]
+
+    assert len(pages) == 3

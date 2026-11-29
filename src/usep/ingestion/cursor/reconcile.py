@@ -8,12 +8,13 @@ seen extra.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from datetime import datetime
 from uuid import UUID
 
 from usep.core.defaults import DEFAULT_TOMBSTONE_MIN_AGE_S
 from usep.ingestion.domain.raw_object import RawObjectRef
-from usep.ingestion.domain.reconciliation import ReconciliationDiff, diff, should_tombstone
+from usep.ingestion.domain.reconciliation import ObjectKey, ReconciliationDiff, diff, should_tombstone
 from usep.ingestion.ports.raw_index import RawIndexPort
 
 logger = logging.getLogger(__name__)
@@ -25,11 +26,13 @@ async def reconcile_scope(
     tenant_id: UUID,
     source: str,
     scope_id: str,
-    source_ids: frozenset[str],
-    source_versions: dict[str, str],
+    listed_object_types: frozenset[str],
+    source_ids: frozenset[ObjectKey],
+    source_versions: Mapping[ObjectKey, str],
+    listing_complete: bool,
     now: datetime,
     tombstone_min_age_seconds: int = DEFAULT_TOMBSTONE_MIN_AGE_S,
-) -> ReconciliationDiff:
+) -> ReconciliationDiff[ObjectKey]:
     """Compares the source's current object/version listing against what's stored for this scope.
 
     Missing and stale object_ids are returned for the caller to fetch immediately on the live lane
@@ -39,58 +42,80 @@ async def reconcile_scope(
     object is still absent on this run. An object that is back in the source has its earlier absence
     forgotten.
 
-    A listing with no objects at all, for a scope that has stored objects, is treated as lost
-    access or a source fault, not as a mass deletion: nothing is marked or tombstoned and a
-    warning is logged. Removing a whole scope belongs to the scope-removal workflow.
+    An incomplete listing, or one with no objects at all for a scope that has stored objects, is
+    treated as lost access or a source fault, not as a mass deletion: nothing is marked or
+    tombstoned and a warning is logged. Removing a whole scope belongs to the scope-removal
+    workflow.
 
     Args:
         raw_index: The raw-object index for this tenant.
         tenant_id: Tenant whose objects are compared.
         source: Source system name.
         scope_id: Scope within the source.
-        source_ids: Every object_id the source currently lists in this scope.
-        source_versions: The source's version for each object_id.
+        listed_object_types: The object types this listing covers. Stored objects of any other type
+            are left alone: a listing that skipped a type must not make that type look deleted.
+        source_ids: Every `(object_type, object_id)` the source currently lists in this scope.
+        source_versions: The source's version for each `(object_type, object_id)`.
+        listing_complete: Whether the listing covers the whole scope. Pass `False` when paging
+            stopped early or a page failed: a partial list would make every other object look gone.
         now: Current time, supplied by the caller's `Clock`.
         tombstone_min_age_seconds: Minimum time between first and confirming absence.
 
     Returns:
-        The missing, extra and stale object_id sets.
+        The missing, extra and stale `(object_type, object_id)` sets.
     """
-    versions_by_object = _group_by_object(await raw_index.list_extant_by_scope(tenant_id, source, scope_id))
+    stored = await raw_index.list_extant_by_scope(tenant_id, source, scope_id)
+    versions_by_object = _group_by_object([r for r in stored if r.object_type in listed_object_types])
 
     # The newest stored version is the one compared with the source; older ones are history.
     current = {
-        object_id: max(refs, key=lambda r: r.imported_at) for object_id, refs in versions_by_object.items()
+        key: max(refs, key=lambda r: (r.imported_at, r.event_id)) for key, refs in versions_by_object.items()
     }
-    stored_versions = {object_id: ref.source_version for object_id, ref in current.items()}
+    stored_versions = {key: ref.source_version for key, ref in current.items()}
     result = diff(source_ids, source_versions, frozenset(current), stored_versions)
 
-    if not source_ids and current:
-        # shortcut: a scope whose objects were all really deleted is never shredded here, because the
-        # scope-removal workflow does not exist yet; upgrade once it does (HLD 24-hour deletion rule).
+    if not listing_complete:
         logger.warning(
-            "reconcile skipped: source listed no objects for a scope with stored objects",
-            extra={"source": source, "scope_id": scope_id, "stored_objects": len(current)},
+            "reconcile skipped: the source listing is incomplete",
+            extra={"source": source, "scope_id": scope_id, "listed_objects": len(source_ids)},
         )
-        return result
+        return _without_extra(result)
 
-    for object_id in source_ids & current.keys():
-        if current[object_id].first_seen_extra_at is not None:
-            await raw_index.clear_first_seen_extra(current[object_id])
+    # shortcut: a type whose objects were all really deleted is never shredded here, because the
+    # scope-removal workflow does not exist yet; upgrade once it does (HLD 24-hour deletion rule).
+    silent = {
+        object_type
+        for object_type in listed_object_types
+        if any(k[0] == object_type for k in current) and not any(k[0] == object_type for k in source_ids)
+    }
+    for object_type in sorted(silent):
+        logger.warning(
+            "reconcile skipped: source listed no objects of a type with stored objects",
+            extra={"source": source, "scope_id": scope_id, "object_type": object_type},
+        )
+    result = ReconciliationDiff(
+        missing=result.missing,
+        extra=frozenset(k for k in result.extra if k[0] not in silent),
+        stale=result.stale,
+    )
 
-    for object_id in result.extra:
+    for key in source_ids & current.keys():
+        if current[key].first_seen_extra_at is not None:
+            await raw_index.clear_first_seen_extra(current[key])
+
+    for key in result.extra:
         await _mark_or_tombstone(
-            raw_index, current[object_id], versions_by_object[object_id], now, tombstone_min_age_seconds
+            raw_index, current[key], versions_by_object[key], now, tombstone_min_age_seconds
         )
 
     return result
 
 
-def _group_by_object(refs: list[RawObjectRef]) -> dict[str, list[RawObjectRef]]:
-    """Group index rows by object ID, so every stored version of an object is found together."""
-    grouped: dict[str, list[RawObjectRef]] = {}
+def _group_by_object(refs: list[RawObjectRef]) -> dict[ObjectKey, list[RawObjectRef]]:
+    """Group index rows by type and ID, so every stored version of one object is found together."""
+    grouped: dict[ObjectKey, list[RawObjectRef]] = {}
     for ref in refs:
-        grouped.setdefault(ref.object_id, []).append(ref)
+        grouped.setdefault((ref.object_type, ref.object_id), []).append(ref)
     return grouped
 
 
@@ -112,3 +137,8 @@ async def _mark_or_tombstone(
     ):
         for version in versions:
             await raw_index.tombstone(version, at=now)
+
+
+def _without_extra(result: ReconciliationDiff[ObjectKey]) -> ReconciliationDiff[ObjectKey]:
+    """A skipped run confirmed no absences, so its diff must not tell callers anything was removed."""
+    return ReconciliationDiff(missing=result.missing, extra=frozenset(), stale=result.stale)

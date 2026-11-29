@@ -15,8 +15,8 @@ import re
 GITLAB_PAT_RE = re.compile(r"glpat-[A-Za-z0-9_-]{20,}")
 ATLASSIAN_TOKEN_RE = re.compile(r"ATATT3[A-Za-z0-9+/_=-]{20,}")
 AWS_ACCESS_KEY_RE = re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")
-PEM_PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
-BEARER_TOKEN_RE = re.compile(r"Bearer\s+[A-Za-z0-9\-_.=]{20,}")
+PEM_PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
+BEARER_TOKEN_RE = re.compile(r"Bearer\s+[A-Za-z0-9\-_.=+/~]{20,}", re.IGNORECASE)
 
 SECRET_PATTERNS: dict[str, re.Pattern[str]] = {
     "gitlab_pat": GITLAB_PAT_RE,
@@ -31,9 +31,19 @@ CARD_MIN_DIGITS = 13
 CARD_MAX_DIGITS = 19
 UATP_DIGITS = 15
 CARD_CANDIDATE_RE = re.compile(rf"(?<!\d)(?:\d[ -]?){{{CARD_MIN_DIGITS},{CARD_MAX_DIGITS}}}(?!\d)")
-AADHAAR_CANDIDATE_RE = re.compile(r"(?<!\d)[2-9]\d{11}(?!\d)")
-PAN_RE = re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b")
-SSN_CANDIDATE_RE = re.compile(r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)")
+# 12 digits, written plain or in groups of four separated by one space or hyphen. The lookarounds keep
+# a match from starting or ending inside a longer digit group, such as a card number.
+# A plain 12-digit number is matched on purpose: about one in ten 12-digit IDs passes the checksum and
+# is quarantined. That is visible (quarantine record, audit event, warning log) and reviewable for 30
+# days, while a miss would store an Aadhaar number. The detection owner should confirm the trade-off.
+AADHAAR_CANDIDATE_RE = re.compile(r"(?<!\d)(?<!\d[ -])[2-9]\d{3}[ -]?\d{4}[ -]?\d{4}(?![ -]?\d)")
+CARD_GROUP_SEPARATORS = (" ", "-")
+# A PAN is five letters, four digits and a letter. Any case counts, and `_` or punctuation may touch it;
+# only a letter or digit next to it means it is part of a longer word.
+PAN_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{5}\d{4}[A-Za-z](?![A-Za-z0-9])")
+# An SSN is matched with hyphens or spaces. A plain 9-digit number is not: nearly any 9-digit ID passes
+# the plausibility checks, so matching it would quarantine ordinary numeric IDs.
+SSN_CANDIDATE_RE = re.compile(r"(?<!\d)\d{3}[ -]\d{2}[ -]\d{4}(?!\d)")
 
 
 def plausible_card_prefix(digits: str) -> bool:
@@ -100,12 +110,12 @@ SSN_RESERVED_AREA_FLOOR = 900
 
 
 def ssn_is_plausible(value: str) -> bool:
-    """Return whether an NNN-NN-NNNN string is in a valid SSN range.
+    """Return whether an NNN-NN-NNNN (or NNN NN NNNN) string is in a valid SSN range.
 
     Excludes the invalid ranges (area 000, 666 and 900-999; group 00; serial 0000), so an obviously
     invalid string does not match.
     """
-    area, group, serial = value.split("-")
+    area, group, serial = value[0:3], value[4:6], value[7:11]
     if area in SSN_INVALID_AREAS or int(area) >= SSN_RESERVED_AREA_FLOOR:
         return False
     if group == "00":

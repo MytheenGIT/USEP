@@ -171,3 +171,19 @@ async def test_concurrent_resolves_do_not_interleave_login_and_read() -> None:
     await asyncio.gather(resolver.resolve("vault:a/b#token"), resolver.resolve("vault:c/d#token"))
 
     assert events == ["login", "read", "login", "read"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure", [ConnectionRefusedError("socket /run/spire/agent.sock"), RuntimeError("agent down")]
+)
+async def test_workload_jwt_failure_becomes_a_config_error_with_the_cause_kept(failure: Exception) -> None:
+    resolver, _, svid_provider = _vault()
+    svid_provider.fetch_jwt_svid.side_effect = failure
+
+    with pytest.raises(ConfigError) as exc_info:
+        await resolver.resolve("vault:connectors/jira#token")
+
+    assert exc_info.value.__cause__ is failure
+    assert "spire" not in str(exc_info.value)
+    assert type(failure).__name__ in str(exc_info.value)

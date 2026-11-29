@@ -23,7 +23,7 @@ async def paginate_cursor[T](
     is seen twice (a source bug or an infinite loop) or `max_pages` is exceeded.
     """
     cursor = start_cursor
-    seen: set[str] = set()
+    seen: set[str] = set() if start_cursor is None else {start_cursor}
     pages = 0
     while True:
         pages += 1
@@ -34,7 +34,7 @@ async def paginate_cursor[T](
         if next_cursor is None:
             return
         if next_cursor in seen:
-            raise PaginationError(f"repeated cursor: {next_cursor!r}")
+            raise PaginationError("repeated cursor")
         seen.add(next_cursor)
         cursor = next_cursor
 
@@ -54,12 +54,12 @@ async def paginate_offset[T](
     start = 0
     pages = 0
     while True:
-        pages += 1
-        if pages > max_pages:
-            raise PaginationError(f"exceeded max_pages={max_pages}")
         items, total = await fetch_page(start, page_size)
         if not items:
             return
+        pages += 1
+        if pages > max_pages:  # a non-empty page past the budget; the empty end page is free
+            raise PaginationError(f"exceeded max_pages={max_pages}")
         yield items
         start += len(items)
         if total is not None and start >= total:
@@ -80,7 +80,7 @@ async def paginate_link_header[T](
     Raises `PaginationError` if the same URL is returned twice or `max_pages` is exceeded.
     """
     url = start_url
-    seen: set[str] = set()
+    seen: set[str] = set() if start_url is None else {start_url}
     pages = 0
     while True:
         pages += 1
@@ -91,6 +91,6 @@ async def paginate_link_header[T](
         if next_url is None:
             return
         if next_url in seen:
-            raise PaginationError(f"repeated link: {next_url!r}")
+            raise PaginationError("repeated link")
         seen.add(next_url)
         url = next_url

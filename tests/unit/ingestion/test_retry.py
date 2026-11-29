@@ -362,3 +362,101 @@ async def test_deferral_is_logged_as_a_warning(caplog: pytest.LogCaptureFixture)
     record = next(r for r in caplog.records if r.getMessage() == "call deferred")
     assert record.levelno == logging.WARNING
     assert record.reason == "retry_after_over_cap"  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_retry_after_zero_is_honoured_not_replaced_by_the_default_pause() -> None:
+    clock = FakeClock()
+    limiter = _limiter(clock)
+    observer = ListObserver()
+    send = _Scripted(
+        [
+            SendOutcome(Classification.RETRYABLE, is_429=True, retry_after_s=0.0, reason="429"),
+            SendOutcome(Classification.OK, value="ok"),
+        ]
+    )
+
+    result = await call_with_retry(
+        send,
+        key=_key(),
+        policy=RetryPolicy(base_delay_s=2.0),
+        rate_limiter=limiter,
+        clock=clock,
+        observer=observer,
+        endpoint="/issues",
+        source_system="jira",
+    )
+
+    assert result.outcome is Outcome.OK
+    assert [e.delay_s for e in observer.events if type(e).__name__ == "RetryEvent"] == [0.0]  # type: ignore[attr-defined]
+    assert limiter.wait_seconds(_key()) == 0.0
+
+
+@pytest.mark.asyncio
+async def test_a_deferred_call_pauses_the_key_only_up_to_max_delay() -> None:
+    clock = FakeClock()
+    limiter = _limiter(clock)
+    send = _Scripted([SendOutcome(Classification.RETRYABLE, is_429=True, retry_after_s=7200.0, reason="429")])
+
+    result = await call_with_retry(
+        send,
+        key=_key(),
+        policy=RetryPolicy(max_delay_s=600.0, defer_max_s=86400.0),
+        rate_limiter=limiter,
+        clock=clock,
+        observer=ListObserver(),
+        endpoint="/issues",
+        source_system="jira",
+    )
+
+    assert result.outcome is Outcome.DEFERRED
+    # Not the full 7200s: other callers must not sit inside acquire for hours; they defer themselves.
+    assert limiter.wait_seconds(_key()) == pytest.approx(600.0)
+
+
+@pytest.mark.asyncio
+async def test_a_503_with_retry_after_waits_that_long_but_does_not_pause_the_key() -> None:
+    clock = FakeClock()
+    limiter = _limiter(clock)
+    observer = ListObserver()
+    send = _Scripted(
+        [
+            SendOutcome(Classification.RETRYABLE, retry_after_s=0.001, reason="503"),
+            SendOutcome(Classification.OK, value="ok"),
+        ]
+    )
+
+    result = await call_with_retry(
+        send,
+        key=_key(),
+        policy=RetryPolicy(),
+        rate_limiter=limiter,
+        clock=clock,
+        observer=observer,
+        endpoint="/issues",
+        source_system="jira",
+    )
+
+    assert result.outcome is Outcome.OK
+    assert [e.reason for e in observer.events if type(e).__name__ == "RetryEvent"] == ["retry_after"]  # type: ignore[attr-defined]
+    assert limiter.wait_seconds(_key()) == 0.0
+
+
+@pytest.mark.asyncio
+async def test_a_503_that_asks_for_a_long_wait_is_deferred_not_hammered() -> None:
+    clock = FakeClock()
+    send = _Scripted([SendOutcome(Classification.RETRYABLE, retry_after_s=3600.0, reason="503")])
+
+    result = await call_with_retry(
+        send,
+        key=_key(),
+        policy=RetryPolicy(max_delay_s=600.0),
+        rate_limiter=_limiter(clock),
+        clock=clock,
+        observer=ListObserver(),
+        endpoint="/issues",
+        source_system="jira",
+    )
+
+    assert result.outcome is Outcome.DEFERRED
+    assert send.calls == 1

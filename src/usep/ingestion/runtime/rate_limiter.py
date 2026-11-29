@@ -34,25 +34,39 @@ class _Bucket:
     rate_per_second: float
     capacity: float
     tokens: float
-    updated_at: datetime
-    penalized_until: datetime | None = None
+    updated_at: datetime  # when `tokens` is valid; later than now during a penalty, so nothing refills
+    penalized_until: datetime | None = None  # the end of the longest penalty, kept for inspection
+    shifted: float = 0.0  # seconds all reserved slots have been pushed back by penalties so far
 
     def _refill(self, now: datetime) -> None:
-        elapsed = max((now - self.updated_at).total_seconds(), 0.0)
+        if now <= self.updated_at:
+            return
+        elapsed = (now - self.updated_at).total_seconds()
         self.tokens = min(self.capacity, self.tokens + elapsed * self.rate_per_second)
         self.updated_at = now
 
     def wait_seconds(self, now: datetime) -> float:
-        """Return how long a caller must wait for a token and any penalty."""
+        """Return how long a caller must wait: until any penalty ends, then until a token is free.
+
+        The two waits add up, so callers queued behind a penalty wake one token interval apart
+        instead of all at the moment the penalty ends.
+        """
         self._refill(now)
-        candidates = [0.0]
-        if self.tokens < 1:
-            candidates.append(
-                (1 - self.tokens) / self.rate_per_second if self.rate_per_second > 0 else float("inf")
-            )
-        if self.penalized_until is not None:
-            candidates.append(max((self.penalized_until - now).total_seconds(), 0.0))
-        return max(candidates)
+        token_wait = max(1 - self.tokens, 0.0) / self.rate_per_second
+        return self.pause_remaining(now) + token_wait
+
+    def pause_remaining(self, now: datetime) -> float:
+        """Return how long a penalty still has to run."""
+        return max((self.updated_at - now).total_seconds(), 0.0)
+
+    def pause_until(self, until: datetime, now: datetime) -> None:
+        """Stop refilling until `until`; a shorter pause never cuts a longer one short."""
+        self._refill(now)
+        self.penalized_until = until if self.penalized_until is None else max(until, self.penalized_until)
+        before = self.updated_at
+        self.updated_at = max(self.updated_at, self.penalized_until)
+        # Every slot already reserved sits after `before` on the timeline, so each moves by this much.
+        self.shifted += (self.updated_at - before).total_seconds()
 
     def reserve(self, now: datetime) -> float:
         """Take one token now and return how long the caller must wait before using it.
@@ -74,7 +88,12 @@ class RateLimiter:
         Args:
             clock: Time source.
             backfill_fraction: The backfill lane's rate as a fraction of the live lane's.
+
+        Raises:
+            ValueError: If `backfill_fraction` is not above 0 and at most 1.
         """
+        if not 0 < backfill_fraction <= 1:
+            raise ValueError("backfill_fraction must be above 0 and at most 1")
         self._clock = clock
         self._backfill_fraction = backfill_fraction
         self._buckets: dict[RateLimitKey, _Bucket] = {}
@@ -97,16 +116,28 @@ class RateLimiter:
         """
         if rate_per_second <= 0:
             raise ValueError("rate_per_second must be positive")
-        now = self._clock.now()
         live_capacity = capacity if capacity is not None else max(rate_per_second, 1.0)
-        self._buckets[RateLimitKey(tenant_id, source_system, account, Lane.LIVE)] = _Bucket(
-            rate_per_second, live_capacity, live_capacity, now
-        )
         backfill_rate = rate_per_second * self._backfill_fraction
-        backfill_capacity = max(backfill_rate, 1.0)
-        self._buckets[RateLimitKey(tenant_id, source_system, account, Lane.BACKFILL)] = _Bucket(
-            backfill_rate, backfill_capacity, backfill_capacity, now
+        lanes = (
+            (Lane.LIVE, rate_per_second, live_capacity),
+            (Lane.BACKFILL, backfill_rate, max(backfill_rate, 1.0)),
         )
+        for lane, rate, lane_capacity in lanes:
+            self._set_lane(RateLimitKey(tenant_id, source_system, account, lane), rate, lane_capacity)
+
+    def _set_lane(self, key: RateLimitKey, rate: float, capacity: float) -> None:
+        """Create a lane's bucket, or change the rate of an existing one without resetting it.
+
+        A repeat call, for example on a configuration reload, must not wipe an active penalty or
+        the debt of callers already waiting.
+        """
+        bucket = self._buckets.get(key)
+        if bucket is None:
+            self._buckets[key] = _Bucket(rate, capacity, capacity, self._clock.now())
+            return
+        bucket.rate_per_second = rate
+        bucket.capacity = capacity
+        bucket.tokens = min(bucket.tokens, capacity)
 
     def _bucket(self, key: RateLimitKey) -> _Bucket:
         if key not in self._buckets:
@@ -118,7 +149,7 @@ class RateLimiter:
         return self._buckets[key]
 
     def wait_seconds(self, key: RateLimitKey) -> float:
-        """Return how long a caller must wait for a token and any penalty."""
+        """Return how long a caller must wait for a token and any penalty (a read-only estimate)."""
         return self._bucket(key).wait_seconds(self._clock.now())
 
     async def acquire(self, key: RateLimitKey) -> float:
@@ -129,19 +160,24 @@ class RateLimiter:
         The reservation happens before the first `await`, so concurrent callers on one key
         cannot all see the same free token.
         """
-        wait = self._bucket(key).reserve(self._clock.now())
-        if wait > 0:
-            await asyncio.sleep(wait)
-        return wait
+        bucket = self._bucket(key)
+        shifted_at_reserve = bucket.shifted
+        waited = bucket.reserve(self._clock.now())
+        if waited > 0:
+            await asyncio.sleep(waited)
+        # A 429 may have penalized the key while this caller slept. A penalty pushes every reserved
+        # slot back by the same amount, so waiting out that amount keeps callers one token interval
+        # apart instead of releasing them together when the penalty ends.
+        while (extra := bucket.shifted - shifted_at_reserve) > 0:
+            shifted_at_reserve += extra
+            await asyncio.sleep(extra)
+            waited += extra
+        return waited
 
     def penalize(self, key: RateLimitKey, duration_seconds: float) -> None:
         """Pause every caller on this key for `duration_seconds`.
 
         Section 5.7: a penalty pauses every caller on a key after a 429.
         """
-        bucket = self._bucket(key)
-        until = self._clock.now() + timedelta(seconds=duration_seconds)
-        # Keep the longer pause: a later 429 with a short Retry-After must not cut a long one short.
-        bucket.penalized_until = (
-            until if bucket.penalized_until is None else max(until, bucket.penalized_until)
-        )
+        now = self._clock.now()
+        self._bucket(key).pause_until(now + timedelta(seconds=duration_seconds), now)

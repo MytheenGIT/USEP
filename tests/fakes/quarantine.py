@@ -22,6 +22,7 @@ class InMemoryQuarantine:
 
     def __init__(self) -> None:
         self.entries: list[QuarantineEntry] = []
+        self._ids: dict[tuple, UUID] = {}
 
     async def quarantine(
         self,
@@ -32,5 +33,9 @@ class InMemoryQuarantine:
         object_id: str,
         record: QuarantineRecord,
     ) -> UUID:
+        key = (tenant_id, source, scope_id, object_type, object_id, record.reason_code)
+        if key in self._ids:
+            return self._ids[key]
         self.entries.append(QuarantineEntry(tenant_id, source, scope_id, object_type, object_id, record))
-        return new_id()
+        self._ids[key] = new_id()
+        return self._ids[key]

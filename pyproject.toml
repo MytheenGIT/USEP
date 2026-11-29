@@ -16,6 +16,7 @@ dependencies = [
   "structlog>=24.4",
   "opentelemetry-api>=1.27",
   "cryptography>=43.0",
+  "pyyaml>=6.0",  # imported by usep.ontology
 ]
 
 [project.optional-dependencies]
@@ -47,7 +48,7 @@ packages = ["src/usep"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-pythonpath = ["."]
+pythonpath = [".", "src"]
 markers = [
   "integration: needs Postgres / S3-fake / event-bus-fake services (docker compose)",
 ]

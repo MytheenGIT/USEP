@@ -195,12 +195,18 @@ class _FindMissesOnce(InMemoryRawIndex):
         self._find_called = False
 
     async def find(
-        self, tenant_id: UUID, source: str, object_type: str, object_id: str, content_hash: str
+        self,
+        tenant_id: UUID,
+        source: str,
+        scope_id: str,
+        object_type: str,
+        object_id: str,
+        content_hash: str,
     ) -> RawObjectRef | None:
         if not self._find_called:
             self._find_called = True
             return None
-        return await super().find(tenant_id, source, object_type, object_id, content_hash)
+        return await super().find(tenant_id, source, scope_id, object_type, object_id, content_hash)
 
 
 async def _lost_race() -> tuple[
@@ -249,7 +255,7 @@ async def _lost_race() -> tuple[
         kek_id=kek_id,
         event_id=new_id(),
     )
-    raw_index._rows[(TENANT, "jira", object_type, "PROJ-1", digest)] = winner_row
+    raw_index._rows[(TENANT, "jira", scope_id, object_type, "PROJ-1", digest)] = winner_row
     return writer, object_store, event_bus, winner_row, winner_key, aad
 
 
@@ -314,12 +320,18 @@ class _FirstFindSeesStaleRow(InMemoryRawIndex):
         self.stale_row: RawObjectRef | None = None
 
     async def find(
-        self, tenant_id: UUID, source: str, object_type: str, object_id: str, content_hash: str
+        self,
+        tenant_id: UUID,
+        source: str,
+        scope_id: str,
+        object_type: str,
+        object_id: str,
+        content_hash: str,
     ) -> RawObjectRef | None:
         if self.stale_row is not None:
             row, self.stale_row = self.stale_row, None
             return row
-        return await super().find(tenant_id, source, object_type, object_id, content_hash)
+        return await super().find(tenant_id, source, scope_id, object_type, object_id, content_hash)
 
 
 @pytest.mark.asyncio
@@ -365,12 +377,32 @@ async def test_restore_race_loser_leaves_ciphertext_readable_with_the_stored_key
     assert decrypt(blob, winner_key, aad=aad) == canonicalize({"summary": "v1"})
 
 
+def _row_key(row: RawObjectRef) -> tuple:
+    return (row.tenant_id, row.source, row.scope_id, row.object_type, row.object_id, row.content_hash)
+
+
 @pytest.mark.asyncio
-async def test_race_against_a_tombstoned_row_fails_instead_of_unwrapping_nothing() -> None:
+async def test_a_row_tombstoned_between_lookup_and_insert_is_created_again() -> None:
+    writer, object_store, event_bus, winner_row, _, _ = await _lost_race()
+    raw_index = writer._raw_index  # type: ignore[attr-defined]
+    raw_index._rows[_row_key(winner_row)] = replace(
+        winner_row, wrapped_dek=None, tombstoned_at=dt.datetime.now(dt.UTC)
+    )
+
+    result = await writer.write("jira", "PROJ-1", {"summary": "v1", **_envelope()})
+
+    stored = raw_index.all_refs()[0]
+    assert result.startswith("raw/")
+    assert stored.tombstoned_at is None
+    assert stored.wrapped_dek is not None
+    assert len(event_bus.published) == 1
+    assert object_store.objects[stored.object_key]
+
+
+@pytest.mark.asyncio
+async def test_a_live_row_with_no_wrapped_key_is_a_storage_error_not_a_crash() -> None:
     writer, _, event_bus, winner_row, _, _ = await _lost_race()
-    writer._raw_index._rows[  # type: ignore[attr-defined]
-        (TENANT, "jira", winner_row.object_type, "PROJ-1", winner_row.content_hash)
-    ] = replace(winner_row, wrapped_dek=None, tombstoned_at=dt.datetime.now(dt.UTC))
+    writer._raw_index._rows[_row_key(winner_row)] = replace(winner_row, wrapped_dek=None)  # type: ignore[attr-defined]
 
     result = await writer.write("jira", "PROJ-1", {"summary": "v1", **_envelope()})
 
@@ -447,7 +479,7 @@ async def test_audit_outage_does_not_turn_a_failed_write_into_a_raised_error(
         result = await writer.write("jira", "PROJ-1", {"summary": "v1", **_envelope()})
 
     assert result == "failed://RuntimeError"
-    assert "audit record failed while reporting a failure" in caplog.text
+    assert "audit record failed after the outcome was decided" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -513,3 +545,198 @@ async def test_quarantine_is_logged_with_reason_and_counts_but_never_the_matched
     assert record.reason_code == "Q-PII"  # type: ignore[attr-defined]
     assert record.counts == {"Q-PII": 1}  # type: ignore[attr-defined]
     assert "4111" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [None, ["a"], "text", 5])
+async def test_payload_that_is_not_a_mapping_is_rejected_and_audited(payload: object) -> None:
+    writer, _, _, _, _, audit = _writer()
+
+    with pytest.raises(EnvelopeError, match="mapping"):
+        await writer.write("jira", "PROJ-1", payload)  # type: ignore[arg-type]
+
+    assert [entry.action for entry in audit.entries] == ["object.rejected"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+async def test_payload_with_nan_or_infinity_is_quarantined_as_a_schema_error(value: float) -> None:
+    writer, raw_index, object_store, event_bus, quarantine, _ = _writer()
+
+    result = await writer.write("jira", "PROJ-1", {"score": value, **_envelope()})
+
+    assert result == "quarantined://Q-SCHEMA"
+    assert [entry.record.reason_code for entry in quarantine.entries] == ["Q-SCHEMA"]
+    assert raw_index.all_refs() == []
+    assert object_store.objects == {}
+    assert event_bus.published == []
+
+
+def _envelope_in(scope_id: str) -> dict:
+    return _envelope(scope_id=scope_id)
+
+
+@pytest.mark.asyncio
+async def test_the_same_content_in_another_scope_is_stored_there_too() -> None:
+    writer, raw_index, object_store, event_bus, *_ = _writer()
+    await writer.write("gitlab", "issue-5", {"summary": "same", **_envelope_in("group/a")})
+
+    result = await writer.write("gitlab", "issue-5", {"summary": "same", **_envelope_in("group/b")})
+
+    assert result.startswith("raw/")
+    assert {row.scope_id for row in raw_index.all_refs()} == {"group/a", "group/b"}
+    assert len(object_store.objects) == 2
+    assert len(event_bus.published) == 2
+
+
+@pytest.mark.asyncio
+async def test_content_that_goes_back_to_an_earlier_version_is_announced_again() -> None:
+    clock = FakeClock()
+    raw_index, event_bus = InMemoryRawIndex(), InMemoryEventBus()
+    writer = RawPayloadWriter(
+        raw_index,
+        InMemoryObjectStore(),
+        InMemoryKeyEncryption(),
+        event_bus,
+        InMemoryQuarantine(),
+        InMemoryAudit(),
+        clock,
+        TENANT,
+        RUN,
+    )
+    version_a = {"summary": "A", **_envelope()}
+    version_b = {"summary": "B", **_envelope()}
+    for payload in (version_a, version_b, version_a):
+        await writer.write("jira", "PROJ-1", payload)
+        clock.advance(1.0)
+
+    latest = await raw_index.find_latest(TENANT, "jira", "PROJ", "issue", "PROJ-1")
+
+    assert len(event_bus.published) == 3
+    assert event_bus.published[0].content_hash == event_bus.published[2].content_hash
+    assert event_bus.published[0].event_id != event_bus.published[2].event_id
+    assert latest is not None
+    assert latest.content_hash == event_bus.published[2].content_hash
+
+
+@pytest.mark.asyncio
+async def test_writing_the_newest_version_again_is_still_skipped() -> None:
+    writer, raw_index, _, event_bus, *_ = _writer()
+    payload = {"summary": "A", **_envelope()}
+    await writer.write("jira", "PROJ-1", payload)
+    await writer.write("jira", "PROJ-1", {"summary": "B", **_envelope()})
+
+    await writer.write("jira", "PROJ-1", {"summary": "B", **_envelope()})
+
+    assert len(event_bus.published) == 2
+    assert len(raw_index.all_refs()) == 2
+
+
+@pytest.mark.asyncio
+async def test_reverted_content_also_takes_the_sources_new_version() -> None:
+    clock = FakeClock()
+    raw_index = InMemoryRawIndex()
+    writer = RawPayloadWriter(
+        raw_index,
+        InMemoryObjectStore(),
+        InMemoryKeyEncryption(),
+        InMemoryEventBus(),
+        InMemoryQuarantine(),
+        InMemoryAudit(),
+        clock,
+        TENANT,
+        RUN,
+    )
+    for summary, version in (("A", "v1"), ("B", "v2"), ("A", "v3")):
+        payload = {"summary": summary, "_usep": {**_envelope()["_usep"], "source_version": version}}
+        await writer.write("jira", "PROJ-1", payload)
+        clock.advance(1.0)
+
+    latest = await raw_index.find_latest(TENANT, "jira", "PROJ", "issue", "PROJ-1")
+
+    assert latest is not None
+    assert latest.source_version == "v3"
+
+
+@pytest.mark.asyncio
+async def test_the_same_bad_object_quarantined_again_adds_no_second_entry() -> None:
+    writer, _, _, _, quarantine, audit = _writer()
+    payload = {"note": f"token glpat-{'a' * 20}", **_envelope()}  # SYNTHETIC
+
+    for _ in range(3):
+        await writer.write("jira", "PROJ-1", payload)
+
+    assert len(quarantine.entries) == 1
+    assert [entry.action for entry in audit.entries] == ["object.quarantined"] * 3
+
+
+class _AuditAlwaysDown(InMemoryAudit):
+    async def record(self, event: AuditEvent) -> None:
+        raise ConnectionError("audit store unreachable")
+
+
+@pytest.mark.asyncio
+async def test_audit_outage_after_a_successful_write_does_not_turn_it_into_a_failure() -> None:
+    event_bus = InMemoryEventBus()
+    writer = RawPayloadWriter(
+        InMemoryRawIndex(),
+        InMemoryObjectStore(),
+        InMemoryKeyEncryption(),
+        event_bus,
+        InMemoryQuarantine(),
+        _AuditAlwaysDown(),
+        FakeClock(),
+        TENANT,
+        RUN,
+    )
+
+    written = await writer.write("jira", "PROJ-1", {"summary": "v1", **_envelope()})
+    quarantined = await writer.write(
+        "jira", "PROJ-2", {"note": f"glpat-{'a' * 20}", **_envelope()}
+    )  # SYNTHETIC
+
+    assert not written.startswith("failed://")
+    assert quarantined.startswith("quarantined://")
+    assert len(event_bus.published) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_unpublished_older_version_is_made_newest_again_when_content_reverts() -> None:
+    clock = FakeClock()
+    raw_index = InMemoryRawIndex()
+    event_bus = InMemoryEventBus()
+    writer = RawPayloadWriter(
+        raw_index,
+        InMemoryObjectStore(),
+        InMemoryKeyEncryption(),
+        event_bus,
+        InMemoryQuarantine(),
+        InMemoryAudit(),
+        clock,
+        TENANT,
+        RUN,
+    )
+    await writer.write("jira", "PROJ-1", {"summary": "A", **_envelope()})
+    clock.advance(1.0)
+    await writer.write("jira", "PROJ-1", {"summary": "B", **_envelope()})
+    clock.advance(1.0)
+    older = next(
+        r for r in raw_index.all_refs() if r.imported_at == min(x.imported_at for x in raw_index.all_refs())
+    )
+    raw_index._rows[  # type: ignore[attr-defined]
+        raw_index._key(  # type: ignore[attr-defined]
+            older.tenant_id,
+            older.source,
+            older.scope_id,
+            older.object_type,
+            older.object_id,
+            older.content_hash,
+        )
+    ] = replace(older, published_at=None)
+
+    await writer.write("jira", "PROJ-1", {"summary": "A", **_envelope()})
+
+    latest = await raw_index.find_latest(TENANT, "jira", "PROJ", "issue", "PROJ-1")
+    assert latest is not None
+    assert latest.content_hash == older.content_hash
+    assert latest.published_at is not None

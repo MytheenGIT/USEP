@@ -16,6 +16,9 @@ SEEDED_SECRET_CORPUS: list[tuple[str, str]] = [
     (f"Authorization: Bearer {'b' * 24}", "Q-SECRET"),
     ("card on file: 4111 1111 1111 1111", "Q-PII"),  # industry-standard test Visa number
     ("applicant id 234567890124 submitted the form", "Q-PII"),  # Verhoeff-valid, sequential, synthetic
+    ("applicant id 2345 6789 0124 submitted", "Q-PII"),  # the same number written in groups of four
+    ("applicant id 2345-6789-0124 submitted", "Q-PII"),
+    ("order ref 4111111111111111 5 units", "Q-PII"),  # a card number next to another digit group
     ("pan: ABCDE1234F", "Q-PII"),
     ("ssn: 123-45-6789", "Q-PII"),  # the canonical example SSN used in public specimens
 ]
