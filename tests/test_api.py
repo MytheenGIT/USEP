@@ -1,0 +1,411 @@
+"""The gateway with fakes: login, the Ask endpoint, and the tenant reaching every store and audit writer."""
+
+import dataclasses
+
+import pytest
+from argon2 import PasswordHasher
+from fastapi.testclient import TestClient
+from gateway.api import create_app
+from gateway.settings import Settings
+
+TENANT_A = "0192f3a0-0000-7000-8000-00000000000a"
+TENANT_B = "0192f3a0-0000-7000-8000-00000000000b"
+SETTINGS = Settings(
+    session_secret="test-secret",
+    embedding_provider="local-hash",
+    voyage_api_key="",
+    default_embedding_model="m",
+    llm_provider="none",
+    anthropic_api_key="",
+    llm_model="m",
+    llm_judge_model="m",
+    aws_region=None,
+    cookie_secure=False,
+)  # the test client speaks plain HTTP
+HASH = PasswordHasher().hash("pw")
+
+
+class Users:
+    def __init__(self):
+        self.rows = {
+            "alice": (TENANT_A, "user-a", HASH, ["team-a"]),
+            "bob": (TENANT_B, "user-b", HASH, ["team-b"]),
+            "mallory": ("not-a-uuid", "user-m", HASH, ["team-m"]),
+        }
+
+    def user_by_username(self, username):
+        return self.rows.get(username)
+
+    def close(self):
+        pass
+
+
+class SearchStore:
+    """Only what a refusal needs: the engine logs the query and commits."""
+
+    def log_query(self, *args, **kwargs):
+        pass
+
+    def commit(self):
+        pass
+
+    def close(self):
+        pass
+
+
+class Audit:
+    """Stands in for the audit writer, which another team owns."""
+
+    def __init__(self):
+        self.rows = []
+
+    def factory(self, component, tenant_id):
+        rows = self.rows
+
+        class Writer:
+            def record(self, trace_id, actor, action, object_type, object_id, **fields):
+                row = {
+                    "actor": actor,
+                    "action": action,
+                    "component": component,
+                    "tenant_id": tenant_id,
+                    **fields,
+                }
+                rows.append(row)
+                return row
+
+        return Writer()
+
+
+def make_client(settings=SETTINGS):
+    audit, tenants = Audit(), []
+
+    def search_store(tenant_id):
+        tenants.append(tenant_id)
+        return SearchStore()
+
+    app = create_app(
+        settings,
+        user_store_factory=Users,
+        search_store_factory=search_store,
+        audit_factory=audit.factory,
+    )
+    return TestClient(app), audit, tenants
+
+
+def login(client, username):
+    return client.post("/login", json={"username": username, "password": "pw"})
+
+
+def test_session_tenant_reaches_the_search_store_and_every_audit_event():
+    client, audit, tenants = make_client()
+    assert login(client, "alice").status_code == 200
+    answer = client.post("/query", json={"question": "who owns billing?"})
+    assert (
+        answer.status_code == 200 and answer.json()["refused"] is True
+    )  # no LLM configured: a refusal, not a 500
+    assert tenants and set(tenants) == {TENANT_A}
+    assert all(row["tenant_id"] == TENANT_A for row in audit.rows)
+    actions = [row["action"] for row in audit.rows]
+    for expected in ("login", "question_asked", "refused"):
+        assert expected in actions
+    assert {row["component"] for row in audit.rows} == {"gateway", "context_engine"}
+
+
+def test_each_user_gets_their_own_tenant():
+    client, audit, tenants = make_client()
+    login(client, "bob")
+    client.post("/query", json={"question": "q"})
+    assert set(tenants) == {TENANT_B} and all(
+        row["tenant_id"] == TENANT_B for row in audit.rows
+    )
+
+
+def test_no_session_secret_means_no_app():
+    with pytest.raises(RuntimeError):
+        make_client(dataclasses.replace(SETTINGS, session_secret=""))
+
+
+def test_requests_without_a_valid_session_are_refused_and_nothing_is_opened():
+    client, audit, tenants = make_client()
+    assert client.post("/query", json={"question": "q"}).status_code == 401
+    client.cookies.set("ctx_session", "tampered")
+    assert client.post("/query", json={"question": "q"}).status_code == 401
+    assert login(client, "alice").status_code == 200
+    client.cookies.clear()
+    client.cookies.set("ctx_session", "tampered")
+    assert client.post("/query", json={"question": "q"}).status_code == 401
+    assert tenants == []
+    assert (
+        login(client, "alice").status_code == 200
+        and client.post(
+            "/login", json={"username": "alice", "password": "wrong"}
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post("/login", json={"username": "nobody", "password": "pw"}).status_code
+        == 401
+    )
+
+
+def test_a_tenant_that_is_not_uuid_v7_fails_closed_at_login():
+    client, audit, tenants = make_client()
+    with pytest.raises(ValueError):
+        login(client, "mallory")
+    assert audit.rows == []
+
+
+def test_an_expired_session_is_refused_even_when_the_cookie_is_still_sent(monkeypatch):
+    import time
+
+    from gateway.api import SESSION_MAX_AGE_SECONDS
+    from itsdangerous import URLSafeTimedSerializer
+
+    client, _, tenants = make_client()
+    signer = URLSafeTimedSerializer(SETTINGS.session_secret, salt="session")
+    payload = {
+        "tenant_id": TENANT_A,
+        "id": "user-a",
+        "username": "alice",
+        "principals": ["team-a"],
+    }
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now - 2 * SESSION_MAX_AGE_SECONDS)
+    old = signer.dumps(payload)
+    monkeypatch.undo()
+    client.cookies.set("ctx_session", old)
+    assert (
+        client.post("/query", json={"question": "q"}).status_code == 401
+        and tenants == []
+    )  # nothing was opened
+    client.cookies.set("ctx_session", signer.dumps(payload))
+    assert client.post("/query", json={"question": "q"}).status_code == 200
+
+
+def test_the_session_cookie_is_http_only_strict_limited_in_time_and_secure_by_default():
+    client, _, _ = make_client(dataclasses.replace(SETTINGS, cookie_secure=True))
+    header = login(client, "alice").headers["set-cookie"].lower()
+    assert (
+        "httponly" in header
+        and "samesite=strict" in header
+        and "secure" in header
+        and "max-age=3600" in header
+    )
+
+
+def test_repeated_wrong_passwords_lock_that_user_and_address_for_a_while_and_a_success_resets_the_count(
+    monkeypatch,
+):
+    import time
+
+    client, _, _ = make_client()
+    wrong = {"username": "alice", "password": "nope"}
+    for _ in range(4):
+        assert client.post("/login", json=wrong).status_code == 401
+    assert login(client, "alice").status_code == 200  # a success clears the count
+    for _ in range(5):
+        assert client.post("/login", json=wrong).status_code == 401
+    assert client.post("/login", json=wrong).status_code == 429
+    assert (
+        login(client, "alice").status_code == 429
+    )  # locked, even with the right password
+    assert login(client, "bob").status_code == 200  # another user is not affected
+    now = time.time()
+    monkeypatch.setattr(time, "time", lambda: now + 1000)  # after the window
+    assert login(client, "alice").status_code == 200
+
+
+def test_an_unknown_user_costs_the_same_password_check_as_a_known_one(monkeypatch):
+    calls = []
+    original = PasswordHasher.verify
+    monkeypatch.setattr(
+        PasswordHasher, "verify", lambda self, *a: calls.append(a) or original(self, *a)
+    )
+    client, _, _ = make_client()
+    calls.clear()
+    assert (
+        client.post("/login", json={"username": "nobody", "password": "pw"}).status_code
+        == 401
+    )
+    assert (
+        len(calls) == 1
+    )  # verified against a dummy hash, so the answer does not come back faster
+
+
+def test_a_question_over_the_length_limit_is_rejected_before_anything_runs(monkeypatch):
+    import gateway.api as gateway_api
+
+    called = []
+    monkeypatch.setattr(
+        gateway_api.engine, "answer_question", lambda *a, **k: called.append(1)
+    )
+    client, _, _ = make_client()
+    login(client, "alice")
+    assert (
+        client.post(
+            "/query", json={"question": "x" * (gateway_api.MAX_QUESTION_CHARS + 1)}
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/login", json={"username": "alice", "password": "p" * 1001}
+        ).status_code
+        == 422
+    )
+    assert called == []
+
+
+def test_a_failed_search_or_model_service_is_a_503_not_a_refusal(monkeypatch):
+    import gateway.api as gateway_api
+    from context_engine.service import Answer
+
+    monkeypatch.setattr(
+        gateway_api.engine,
+        "answer_question",
+        lambda *a, **k: Answer(
+            trace_id="t-1",
+            answer=[],
+            refused=True,
+            partially_supported=False,
+            unsupported=[],
+            sources=[],
+            failed=True,
+        ),
+    )
+    client, _, _ = make_client()
+    login(client, "alice")
+    response = client.post("/query", json={"question": "q"})
+    assert response.status_code == 503 and "t-1" in response.json()["detail"]
+
+
+def test_one_embedder_per_profile_is_reused_across_questions():
+    from gateway.api import engine_deps
+
+    deps = engine_deps(
+        dataclasses.replace(SETTINGS, embedding_provider="voyage", voyage_api_key="k"),
+        lambda tenant: None,
+        Audit().factory,
+    )
+    assert deps.embedder_for(deps.active_profile) is deps.embedder_for(
+        deps.active_profile
+    )  # one HTTP client, not one per question
+
+
+def test_settings_have_no_model_default_for_bedrock_and_fail_at_start_without_one(
+    monkeypatch,
+):
+    from gateway.api import engine_deps
+    from gateway.settings import load_settings
+
+    for name in ("USEP_LLM_MODEL", "USEP_LLM_JUDGE_MODEL", "USEP_COOKIE_SECURE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("USEP_LLM_PROVIDER", "anthropic")
+    assert (
+        load_settings().llm_model == "claude-sonnet-5-5"
+        and load_settings().cookie_secure is True
+    )
+    monkeypatch.setenv("USEP_LLM_PROVIDER", "bedrock")
+    settings = load_settings()
+    assert settings.llm_model == "" and settings.llm_judge_model == ""
+    with pytest.raises(ValueError, match="Bedrock model ID"):
+        engine_deps(settings, lambda tenant: None, Audit().factory)
+    monkeypatch.setenv("USEP_COOKIE_SECURE", "false")
+    assert load_settings().cookie_secure is False
+
+
+def test_query_filters_are_validated_and_passed_to_the_engine(monkeypatch):
+    import gateway.api as gateway_api
+    from context_engine.service import Answer
+
+    from usep.search_filter import build_filter
+
+    seen = {}
+
+    def fake_answer(question, requester, principals, tenant_id, deps, flt=None):
+        seen["flt"] = flt
+        return Answer(
+            trace_id="t",
+            answer=[],
+            refused=True,
+            partially_supported=False,
+            unsupported=[],
+            sources=[],
+        )
+
+    monkeypatch.setattr(gateway_api.engine, "answer_question", fake_answer)
+    client, _, _ = make_client()
+    login(client, "alice")
+    body = {
+        "question": "q",
+        "sources": ["git", "jira"],
+        "repos": ["https://h/g/r.git"],
+        "stories": ["PAY-1"],
+    }
+    assert client.post("/query", json=body).status_code == 200
+    assert seen["flt"] == build_filter(
+        sources=["gitlab", "jira"], repos=["g/r"], stories=["PAY-1"]
+    )
+    assert client.post("/query", json={"question": "q"}).status_code == 200
+    assert seen["flt"].is_empty()  # nothing sent: no restriction
+
+
+def test_unknown_or_malformed_filter_values_are_rejected_not_ignored(monkeypatch):
+    import gateway.api as gateway_api
+
+    called = []
+    monkeypatch.setattr(
+        gateway_api.engine, "answer_question", lambda *a, **k: called.append(1)
+    )
+    client, _, _ = make_client()
+    login(client, "alice")
+    for body in (
+        {"question": "q", "sources": ["sharepoint"]},
+        {"question": "q", "stories": ["pay-1"]},
+        {"question": "q", "repos": ["a b"]},
+        {"question": "q", "stories": [f"PAY-{i}" for i in range(21)]},
+        {"question": "q", "repos": ["x" * 400]},
+    ):
+        response = client.post("/query", json=body)
+        assert response.status_code == 422, body
+    assert (
+        client.post("/query", json={"question": "q", "sources": "jira"}).status_code
+        == 422
+    )  # a string, not a list
+    assert called == []  # a rejected request never reaches the engine
+
+
+def test_the_response_says_how_many_matches_were_withheld_from_the_model(monkeypatch):
+    import gateway.api as gateway_api
+    from context_engine.service import Answer
+
+    monkeypatch.setattr(
+        gateway_api.engine,
+        "answer_question",
+        lambda *a, **k: Answer(
+            trace_id="t",
+            answer=[],
+            refused=True,
+            partially_supported=False,
+            unsupported=[],
+            sources=[],
+            withheld=2,
+        ),
+    )
+    client, _, _ = make_client()
+    login(client, "alice")
+    body = client.post("/query", json={"question": "q"}).json()
+    assert body["withheld"] == 2 and body["refused"] is True
+
+
+def test_a_flood_of_new_user_names_does_not_unlock_a_locked_user(monkeypatch):
+    import gateway.api
+
+    monkeypatch.setattr(gateway.api, "MAX_TRACKED_LOGINS", 3)
+    client, _, _ = make_client()
+    for _ in range(5):
+        client.post("/login", json={"username": "alice", "password": "nope"})
+    for name in ("x1", "x2", "x3", "x4", "x5"):  # the table fills up and must make room
+        client.post("/login", json={"username": name, "password": "nope"})
+    assert login(client, "alice").status_code == 429

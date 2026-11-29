@@ -1,0 +1,165 @@
+"""Model mixing: a cheap model checks claims first; only its rejections go to the main model."""
+
+from context_engine.domain.answer import Judge
+from context_engine.domain.validator import Claim, RetrievedChunk, validate
+from gateway.settings import load_settings
+
+
+class Scripted:
+    def __init__(self, model, reply):
+        self.model, self.reply, self.calls = model, reply, []
+
+    def complete(self, prompt, purpose):
+        self.calls.append(purpose)
+        return self.reply
+
+
+def test_cheap_yes_never_calls_the_main_model():
+    fast, strong = Scripted("haiku", "YES"), Scripted("sonnet", "YES")
+    assert Judge(fast, strong)("claim", "source") is True
+    assert fast.calls == ["judge"] and strong.calls == []
+
+
+def test_cheap_no_is_confirmed_by_the_main_model():
+    fast, strong = Scripted("haiku", "NO"), Scripted("sonnet", "yes, it does")
+    assert Judge(fast, strong)("claim", "source") is True
+    assert strong.calls == ["judge_escalation"]
+    assert (
+        Judge(Scripted("haiku", "NO"), Scripted("sonnet", "NO"))("claim", "source")
+        is False
+    )
+
+
+def test_without_a_main_model_a_cheap_no_stands():
+    assert Judge(Scripted("haiku", "NO"))("claim", "source") is False
+
+
+def test_judge_makes_a_numeric_claim_supported_instead_of_needs_judge():
+    claim = Claim("The timeout is 30 seconds", ["c1"])
+    chunk = {
+        "c1": RetrievedChunk("c1", "The request timeout is 30 seconds.", {"team-a"})
+    }
+    assert validate([claim], chunk, {"team-a"})[0].status == "needs_judge"
+    assert (
+        validate([claim], chunk, {"team-a"}, judge=Judge(Scripted("haiku", "YES")))[
+            0
+        ].status
+        == "supported"
+    )
+
+
+def test_judge_defaults_to_the_main_model_and_a_cheaper_one_is_opt_in(monkeypatch):
+    monkeypatch.delenv("USEP_LLM_MODEL", raising=False)
+    monkeypatch.delenv("USEP_LLM_JUDGE_MODEL", raising=False)
+    settings = load_settings()
+    assert (
+        settings.llm_model == "claude-sonnet-5-5"
+        and settings.llm_judge_model == "claude-sonnet-5-5"
+    )
+    monkeypatch.setenv("USEP_LLM_JUDGE_MODEL", "claude-haiku-5-5")
+    assert load_settings().llm_judge_model == "claude-haiku-5-5"
+
+
+def bedrock_client():
+    import boto3
+
+    return boto3.client(
+        "bedrock-runtime",
+        region_name="us-east-1",
+        aws_access_key_id="test",
+        aws_secret_access_key="test",
+    )  # dummy values; no call leaves the machine
+
+
+def test_bedrock_adapter_matches_the_converse_api_shape():
+    """Checked offline against botocore's own service model, so a wrong parameter or response shape fails."""
+    from botocore.stub import Stubber
+    from context_engine.adapters.bedrock import BedrockLLM
+
+    client = bedrock_client()
+    reply = {
+        "output": {
+            "message": {"role": "assistant", "content": [{"text": '{"claims": []}'}]}
+        },
+        "stopReason": "end_turn",
+        "usage": {"inputTokens": 3, "outputTokens": 2, "totalTokens": 5},
+        "metrics": {"latencyMs": 1},
+    }
+    with Stubber(client) as stub:
+        stub.add_response(
+            "converse",
+            reply,
+            expected_params={
+                "modelId": "test-model-id",
+                "messages": [{"role": "user", "content": [{"text": "hello"}]}],
+                "inferenceConfig": {"maxTokens": 1024, "temperature": 0},
+            },
+        )
+        assert (
+            BedrockLLM("test-model-id", client=client).complete("hello", "answer")
+            == '{"claims": []}'
+        )
+        stub.assert_no_pending_responses()
+
+
+def test_bedrock_needs_a_model_id_and_the_provider_is_selectable(monkeypatch):
+    import dataclasses
+
+    import pytest
+    from context_engine.adapters.bedrock import BedrockLLM
+    from gateway.api import engine_deps
+
+    from tests.test_api import SETTINGS
+
+    with pytest.raises(ValueError):
+        BedrockLLM("", client=object())
+    settings = dataclasses.replace(
+        SETTINGS,
+        llm_provider="bedrock",
+        llm_model="test-model-id",
+        llm_judge_model="test-model-id",
+        aws_region="us-east-1",
+    )
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    deps = engine_deps(
+        settings, lambda tenant=None: None, lambda component, tenant: None
+    )
+    assert deps.llm.model == "test-model-id" and deps.judge is not None
+
+
+def test_voyage_separates_a_rejected_input_from_an_outage():
+    import httpx
+    import pytest
+
+    from usep.adapters.voyage import VoyageEmbedder
+    from usep.embeddings import EmbeddingProfile
+    from usep.ports.models import EmbeddingInputError
+
+    profile = EmbeddingProfile("p", "voyage", "m", 3)
+
+    def embedder(status):
+        def handler(request):
+            body = {"data": [{"index": 0, "embedding": [1.0, 0.0, 0.0]}]}
+            return httpx.Response(
+                status, json=body if status == 200 else {"detail": "x"}
+            )
+
+        return VoyageEmbedder(
+            "k",
+            profile,
+            client=httpx.Client(transport=httpx.MockTransport(handler)),
+            sleep=lambda seconds: None,
+        )
+
+    assert embedder(200).embed(["a"]) == [[1.0, 0.0, 0.0]]
+    for status in (
+        400,
+        413,
+        422,
+    ):  # the input is the problem: the worker may set this chunk aside
+        with pytest.raises(EmbeddingInputError):
+            embedder(status).embed(["a"])
+    for status in (429, 500, 503):  # busy or down: never a reason to skip a chunk
+        with pytest.raises(httpx.HTTPStatusError):
+            embedder(status).embed(["a"])

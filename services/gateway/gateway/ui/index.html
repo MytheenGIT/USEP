@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Context Layer (PoC)</title>
+<style>
+  :root { --fg: #1b1f24; --muted: #5b6470; --line: #d9dee5; --bg: #ffffff; --accent: #0b5f6b; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --fg: #e8ecf1; --muted: #9aa4b2; --line: #2d3540; --bg: #13171c; --accent: #5fc7d3; }
+  }
+  :root[data-theme="dark"] { --fg: #e8ecf1; --muted: #9aa4b2; --line: #2d3540; --bg: #13171c; --accent: #5fc7d3; }
+  body { margin: 0; padding: 16px; font: 15px/1.5 system-ui, sans-serif; color: var(--fg); background: var(--bg); }
+  main { max-width: 760px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 8px 0 16px; }
+  h2 { font-size: 16px; margin: 24px 0 8px; }
+  section { border-top: 1px solid var(--line); padding-top: 8px; }
+  input, textarea, button { font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); max-width: 100%; box-sizing: border-box; }
+  textarea { width: 100%; min-height: 72px; }
+  button { background: var(--accent); color: #fff; border: none; cursor: pointer; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin: 6px 0; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin: 8px 0; }
+  details pre { white-space: pre-wrap; word-break: break-word; font-size: 13px; background: transparent; }
+  pre { white-space: pre-wrap; word-break: break-word; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Context Layer (PoC)</h1>
+
+  <section id="login">
+    <h2>Sign in</h2>
+    <div class="row">
+      <input id="user" placeholder="username" autocomplete="username">
+      <input id="pass" type="password" placeholder="password" autocomplete="current-password">
+      <button id="loginBtn">Sign in</button>
+    </div>
+    <div id="loginMsg" class="muted"></div>
+  </section>
+
+  <section>
+    <h2>Ask a question</h2>
+    <textarea id="question" placeholder="Ask about Jira, Confluence, GitLab or Figma content"></textarea>
+    <div class="row muted" id="sources">
+      <span>Only in:</span>
+      <label><input type="checkbox" value="jira"> Jira</label>
+      <label><input type="checkbox" value="confluence"> Confluence</label>
+      <label><input type="checkbox" value="git"> Git</label>
+      <label><input type="checkbox" value="figma"> Figma</label>
+    </div>
+    <div class="row">
+      <input id="repos" placeholder="repositories, e.g. group/repo (optional)">
+      <input id="stories" placeholder="story keys, e.g. PAY-123 (optional)">
+    </div>
+    <div class="muted">Nothing ticked or typed means no restriction. A repository restricts the search to that Git repository's chunks; a story key to that Jira issue's own chunks.</div>
+    <div class="row"><button id="askBtn">Ask</button></div>
+    <div id="answer"></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: body === undefined ? {} : {"Content-Type": "application/json"},
+    body: body === undefined ? undefined : JSON.stringify(body),
+    credentials: "same-origin",
+  });
+  const text = await res.text();
+  let data; try { data = JSON.parse(text); } catch { data = { detail: text }; }
+  if (!res.ok) {
+    // FastAPI sends a list of problems when the request itself is invalid (a question that is too long, say).
+    const detail = typeof data.detail === "string" ? data.detail
+      : Array.isArray(data.detail) ? data.detail.map(d => d.msg || JSON.stringify(d)).join("; ")
+      : "";
+    throw new Error(detail || res.statusText);
+  }
+  return data;
+}
+
+$("loginBtn").onclick = async () => {
+  try {
+    await api("/login", { username: $("user").value, password: $("pass").value });
+    $("loginMsg").textContent = "Signed in.";
+  } catch (e) { $("loginMsg").textContent = e.message; }
+};
+
+$("askBtn").onclick = async () => {
+  $("answer").innerHTML = "<p class='muted'>Working…</p>";
+  try {
+    const list = (id) => $(id).value.split(",").map(s => s.trim()).filter(Boolean);
+    const sources = [...document.querySelectorAll("#sources input:checked")].map(e => e.value);
+    const r = await api("/query", { question: $("question").value, sources, repos: list("repos"), stories: list("stories") });
+    let html = "";
+    if (r.refused) html += "<p><b>Refused.</b> No claim could be supported by the visible sources.</p>";
+    else if (r.partially_supported) html += "<p class='muted'>Partially supported: some claims were dropped.</p>";
+    if (r.withheld) html += `<p class='muted'>${Number(r.withheld)} matching source(s) were not used: they may not be sent to an external model.</p>`;
+    for (const c of r.answer) {
+      html += `<div class="card"><div>${esc(c.text)}</div><div class="muted">cites: ${c.chunk_ids.map(esc).join(", ")}</div></div>`;
+    }
+    if (r.sources.length) {
+      html += "<h2>Sources</h2>";
+      for (const s of r.sources) {
+        html += `<div class="card"><div><b>${esc(s.title)}</b> <span class="muted">${esc(s.source_type)} · retrieval relevance ${Number(s.score).toFixed(2)}</span></div>
+                 <details><summary class="muted">show evidence</summary><pre>${esc(s.text)}</pre></details></div>`;
+      }
+    }
+    html += `<p class="muted">trace: ${esc(r.trace_id)}</p>`;
+    $("answer").innerHTML = html;
+  } catch (e) { $("answer").innerHTML = `<p>${esc(e.message)}</p>`; }
+};
+</script>
+</body>
+</html>
