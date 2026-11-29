@@ -56,7 +56,8 @@ def engine_deps(store, directory, **extra):
 
 
 def entity_ids_for(question, directory=..., flt=None):
-    if directory is ...:  # not given: the usual directory; None means no directory at all
+    # not given: the usual directory; None means no directory at all
+    if directory is ...:
         directory = Directory()
     store = MemoryStore()
     _, scope = normalize_query(question)
