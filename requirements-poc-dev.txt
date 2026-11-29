@@ -1,0 +1,4 @@
+# Tools for developing and testing the PoC services, on top of the runtime list.
+-r requirements-poc.txt
+pytest>=8
+pyflakes
