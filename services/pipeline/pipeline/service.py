@@ -496,18 +496,16 @@ def _fail_closed(
     event: RawObjectEvent,
     version: str,
     store: ChunkStore,
-    text_store: ChunkTextStore,
     trace_id: str,
     deps: PipelineDeps,
 ) -> None:
-    """Remove the origin's chunks (and their texts, claims and links) for a version that can never be processed. Runs
-    under the caller's lock. An older version than the stored one changes nothing."""
-    result = store.replace_object_chunks(event.origin, version, [])
-    if result.status == "stale":
+    """Close the origin's chunks (no readers, not for external models) and clear its claims and links, for a version
+    that can never be processed. The rows, texts and vectors stay, so the next version that can be processed opens
+    them again without embedding anything twice. Runs under the caller's lock. An older version changes nothing."""
+    if store.close_object_chunks(event.origin, version) == "stale":
         return
     _clear_derived(event, deps)
     store.commit()
-    text_store.delete(result.removed_refs)
     deps.audit_factory("pipeline", event.tenant_id).record(
         trace_id,
         "system:pipeline",
@@ -515,7 +513,6 @@ def _fail_closed(
         "raw_object",
         event.object_key,
         reason="the object cannot be processed",
-        removed=len(result.removed_refs),
     )
 
 
@@ -539,8 +536,9 @@ def process_raw_event(
     this version is still the live one.
 
     A ValueError while normalizing or chunking (a malformed object, a page over a size limit) fails the same way on
-    every retry: the object's chunks are removed before it is raised, so the last version does not stay readable under
-    access its source may have tightened since.
+    every retry: the object's chunks are closed (no readers, not for external models) before it is raised, so the last
+    version does not stay readable under access its source may have tightened since. They are kept, not deleted, so a
+    connector bug that sends malformed objects hides them until a good version arrives instead of erasing them.
     """
     if (
         deps.raw_reader_factory is None
@@ -593,7 +591,7 @@ def process_raw_event(
         except ValueError:
             # the same input fails the same way on every retry: close the object instead of leaving the last
             # version readable under access its source may have tightened since
-            _fail_closed(event, raw.version, store, text_store, trace_id, deps)
+            _fail_closed(event, raw.version, store, trace_id, deps)
             raise
         if not items:  # a type nobody maps: leave what is stored alone, and say so
             audit.record(

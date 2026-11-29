@@ -110,7 +110,7 @@ def create_app(
             failures.pop(key, None)
         return len(kept)
 
-    def note_failure(key: str) -> None:
+    def note_failure(key: str) -> float:
         if key not in failures and len(failures) >= MAX_TRACKED_LOGINS:
             # Keeps memory bounded when someone sprays user names. Forget the entry with the fewest recent failures
             # (a sprayed name), never the whole table, so a user who is locked out stays locked out.
@@ -122,7 +122,9 @@ def create_app(
                 failures.pop(
                     min(failures, key=lambda k: (len(failures[k]), failures[k][-1]))
                 )
-        failures.setdefault(key, []).append(time.time())
+        now = time.time()
+        failures.setdefault(key, []).append(now)
+        return now
 
     def current_user(
         session: str | None = Cookie(default=None, alias="ctx_session"),
@@ -149,19 +151,30 @@ def create_app(
                 raise HTTPException(429, "too many failed attempts; try again later")
             # counted before the slow password check, so requests sent at the same time cannot all pass the check
             # above; a successful login clears it below
-            note_failure(key)
-        store = user_store_factory()
+            attempt = note_failure(key)
         try:
-            row = store.user_by_username(
-                body.username
-            )  # (tenant_id, id, password_hash, principals)
-        finally:
-            store.close()
-        try:
-            hasher.verify(row[2] if row else dummy_hash, body.password)
-            ok = row is not None
-        except VerifyMismatchError:
-            ok = False
+            store = user_store_factory()
+            try:
+                row = store.user_by_username(
+                    body.username
+                )  # (tenant_id, id, password_hash, principals)
+            finally:
+                store.close()
+            try:
+                hasher.verify(row[2] if row else dummy_hash, body.password)
+                ok = row is not None
+            except VerifyMismatchError:
+                ok = False
+        except Exception:
+            # not a wrong password: the user store (or the hasher) failed, so this attempt does not count, or an
+            # outage would lock out the users who retried during it
+            with guard:
+                attempts = failures.get(key, [])
+                if attempt in attempts:
+                    attempts.remove(attempt)
+                if not attempts:
+                    failures.pop(key, None)
+            raise
         if not ok or row is None:
             raise HTTPException(401, "bad credentials")  # already counted
         with guard:

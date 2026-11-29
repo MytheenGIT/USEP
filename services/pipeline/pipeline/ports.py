@@ -77,6 +77,14 @@ class ChunkStore(Protocol):
         """
         ...
 
+    def close_object_chunks(self, origin: str, version: str) -> str:
+        """In one transaction: if `version` is not older than the version stored for this origin, give every row of the
+        origin no readers (`visible_principals` empty) and `external_model_allowed` false, keep the rows, texts and
+        vectors, store `version` as the origin's version, and return "closed"; otherwise change nothing and return
+        "stale". Used when a version can never be processed; the next version's `replace_object_chunks` sets the
+        access again."""
+        ...
+
     def delete_object_chunks(self, origin: str, object_key: str) -> list[str]:
         """Removes the chunk rows of this origin that come from this raw object (`source_object_key == object_key`;
         their vectors go with them) and returns their evidence refs. Chunks that come from another version of the same

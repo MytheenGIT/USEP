@@ -166,8 +166,10 @@ _PEM_START = re.compile(f"{_PEM_BEGIN.pattern}|{re.escape(_PEM_PLACEHOLDER)}")
 # A key pasted over several Jira ADF paragraphs is redacted field by field first (the BEGIN line becomes the
 # placeholder); once chunking joins the fields, the body lines after the placeholder are caught here.
 _PEM_BODY = re.compile(
-    r"(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/=]{4,}[ \t]*(?=\r?\n|$))*"
-    rf"(?:\s*{_PEM_END.pattern})?"
+    # key lines are long (64 characters); a short line counts only as the key's last line, right before its END, so
+    # a short word on the line after a redacted key ("Done") is kept
+    r"(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/=]{16,}[ \t]*(?=\r?\n|$))*"
+    rf"(?:(?:[ \t]*\r?\n[ \t]*[A-Za-z0-9+/=]{{1,15}}[ \t]*)?\s*{_PEM_END.pattern})?"
 )
 
 

@@ -453,3 +453,26 @@ def test_the_app_does_not_start_without_the_selected_embedding_providers_key():
     make_client(
         dataclasses.replace(SETTINGS, embedding_provider="openai", openai_api_key="k")
     )  # with the key it starts
+
+
+def test_attempts_that_fail_on_the_user_store_do_not_lock_the_user_out():
+    down = {"on": True}
+
+    def users():
+        if down["on"]:
+            raise ConnectionError("user store down")
+        return Users()
+
+    app = create_app(
+        SETTINGS,
+        user_store_factory=users,
+        search_store_factory=lambda tenant: SearchStore(),
+        audit_factory=Audit().factory,
+    )
+    client = TestClient(app, raise_server_exceptions=False)
+    for _ in range(6):
+        assert login(client, "alice").status_code == 500
+    down["on"] = False
+    assert (
+        login(client, "alice").status_code == 200
+    )  # the outage did not count against alice

@@ -261,3 +261,38 @@ def test_bedrock_waits_for_a_long_reply_and_does_not_resend_it(monkeypatch):
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
     config = BedrockLLM("test-model-id", region="us-east-1").client.meta.config
     assert config.read_timeout == 300 and config.retries["total_max_attempts"] == 1
+
+
+def test_bedrock_retries_a_throttled_request_but_not_other_errors():
+    import pytest
+    from botocore.exceptions import ClientError
+    from context_engine.adapters.bedrock import BedrockLLM
+
+    def error(code):
+        return ClientError({"Error": {"Code": code, "Message": "x"}}, "Converse")
+
+    class Client:
+        def __init__(self, *outcomes):
+            self.outcomes, self.calls = list(outcomes), 0
+
+        def converse(self, **kwargs):
+            self.calls += 1
+            outcome = self.outcomes.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+    ok = {
+        "output": {"message": {"content": [{"text": "hi"}]}},
+        "stopReason": "end_turn",
+    }
+    busy = Client(error("ThrottlingException"), error("ThrottlingException"), ok)
+    waits = []
+    llm = BedrockLLM("m", client=busy, sleep=waits.append)
+    assert (
+        llm.complete("p", "answer") == "hi" and busy.calls == 3 and waits == [1.0, 2.0]
+    )
+    denied = Client(error("AccessDeniedException"))
+    with pytest.raises(ClientError):
+        BedrockLLM("m", client=denied, sleep=waits.append).complete("p", "answer")
+    assert denied.calls == 1

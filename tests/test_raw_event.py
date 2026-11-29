@@ -88,6 +88,16 @@ class MemoryChunkStore:
         self.rows[origin] = (version, list(chunks))
         return ReplaceResult("replaced", sorted(old - {c.evidence_ref for c in chunks}))
 
+    def close_object_chunks(self, origin, version):
+        current = self.rows.get(origin)
+        if current and current[0] > version:
+            return "stale"
+        chunks = current[1] if current else []
+        for chunk in chunks:
+            chunk.visible_principals, chunk.external_model_allowed = [], False
+        self.rows[origin] = (version, chunks)
+        return "closed"
+
     def live_version(self, origin):
         return self.rows.get(origin, (None, []))[0]
 
@@ -796,20 +806,31 @@ def test_a_new_version_that_can_never_be_processed_closes_the_object():
     def page(body):
         return {"page": {"id": "10", "body": {"storage": {"value": body}}}}
 
+    class Open:
+        def resolve(self, item, redactions):
+            return Access(("space:ENG:group:all",), ("space:ENG",), True, 1, True)
+
     world = World(
         {
             v1.object_key: RawObject(page("<p>Design notes.</p>"), "v1"),
             v2.object_key: RawObject(page("x" * (MAX_HTML_CHARS + 1)), "v2"),
-        }
+        },
+        resolver=Open(),
     )
     run(world, v1)
-    assert world.stores[TENANT_A].rows["confluence/page/10"][1]
+    rows = world.stores[TENANT_A].rows["confluence/page/10"][1]
+    texts = dict(world.texts[TENANT_A].objects)
+    assert rows and all(c.visible_principals and c.external_model_allowed for c in rows)
     with pytest.raises(ValueError):
         run(world, v2)  # fails the same way on every retry
+    version, rows = world.stores[TENANT_A].rows["confluence/page/10"]
+    assert version == "v2" and rows  # kept, not deleted ...
+    assert all(
+        not c.visible_principals and not c.external_model_allowed for c in rows
+    )  # ... but nobody can read v1 any more
     assert (
-        world.stores[TENANT_A].rows["confluence/page/10"][1] == []
-    )  # v1 is not left open
-    assert world.texts[TENANT_A].objects == {}
+        world.texts[TENANT_A].objects == texts
+    )  # texts and vectors stay for the next version
     assert any(r["action"] == "raw_object_closed" for r in world.audit.rows)
 
 

@@ -253,3 +253,24 @@ def test_lower_case_bearer_tokens_and_pgp_private_keys_are_redacted():
         + "\n-----END PGP PRIVATE KEY BLOCK-----"
     )
     assert redact(key).counts == {"pem_private_key": 1}
+
+
+def test_a_short_line_after_a_redacted_key_is_kept_but_a_short_last_key_line_is_not():
+    import secrets
+
+    kept = redact("[REDACTED:pem_private_key]\nDone\nNext steps: rotate it").text
+    assert kept == "[REDACTED:pem_private_key]\nDone\nNext steps: rotate it"
+    long_line, short_line = secrets.token_hex(32), secrets.token_hex(5)
+    first = [
+        redact(n).text
+        for n in (
+            "-----BEGIN RSA PRIVATE KEY-----",
+            long_line,
+            short_line,
+            "-----END RSA PRIVATE KEY-----",
+        )
+    ]
+    joined = redact("\n".join(first)).text
+    assert (
+        long_line not in joined and short_line not in joined and "END RSA" not in joined
+    )
