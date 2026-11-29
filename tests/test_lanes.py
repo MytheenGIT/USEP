@@ -7,9 +7,7 @@ from context_engine.service import EngineDeps, search_lanes
 
 from usep.embeddings import EmbeddingProfile, LocalHashEmbedder, new_profile_id
 
-PROFILE = EmbeddingProfile(
-    new_profile_id("local-hash", "t", 8), "local-hash", "t", 8, active=True
-)
+PROFILE = EmbeddingProfile(new_profile_id("local-hash", "t", 8), "local-hash", "t", 8, active=True)
 
 
 class LaneRepo:
@@ -48,9 +46,7 @@ def test_lanes_run_concurrently_and_each_connection_is_closed():
         embedder_for=lambda p: LocalHashEmbedder(p.dimension),
     )
     _, scope = normalize_query("where is fetch_items defined")
-    result = search_lanes(
-        deps, "tenant1", PROFILE, ["team-a"], "where is fetch_items defined", scope
-    )
+    result = search_lanes(deps, "tenant1", PROFILE, ["team-a"], "where is fetch_items defined", scope)
     assert result == (
         ["s1"],
         ["k1"],

@@ -62,17 +62,11 @@ class BedrockLLM:
             except Exception as error:
                 # a refused request (busy) or one that never connected is retried here, since the client itself makes
                 # one attempt only; nothing was generated, so nothing is billed twice. A read timeout is not retried.
-                code = (
-                    (getattr(error, "response", None) or {})
-                    .get("Error", {})
-                    .get("Code")
-                )
+                code = (getattr(error, "response", None) or {}).get("Error", {}).get("Code")
                 retry = code in RETRY_CODES or type(error).__name__ in RETRY_ERRORS
                 if not retry or attempt == len(THROTTLE_WAITS):
                     raise
                 self.sleep(THROTTLE_WAITS[attempt])
         if response.get("stopReason") in ("max_tokens", "content_filtered"):
             raise IncompleteReply(f"{purpose}: stopReason {response['stopReason']}")
-        return "".join(
-            block.get("text", "") for block in response["output"]["message"]["content"]
-        )
+        return "".join(block.get("text", "") for block in response["output"]["message"]["content"])

@@ -69,9 +69,7 @@ class Verdict:
 
 
 def _terms(text: str) -> set[str]:
-    return {
-        w for w in re.findall(r"[a-z0-9][a-z0-9_-]{2,}", text.lower()) if w not in _STOP
-    }
+    return {w for w in re.findall(r"[a-z0-9][a-z0-9_-]{2,}", text.lower()) if w not in _STOP}
 
 
 def _numbers(text: str) -> set[str]:
@@ -126,9 +124,7 @@ def _check(
         if chunk is None:
             return Verdict(claim, "invalid_id", f"{cid} was not in the retrieved set")
         if not (chunk.visible_principals & principals):
-            return Verdict(
-                claim, "not_visible", f"{cid} is not visible to the requester"
-            )
+            return Verdict(claim, "not_visible", f"{cid} is not visible to the requester")
     texts = [retrieved[cid].text for cid in claim.chunk_ids]
     combined = "\n".join(texts)
     if not term_support(claim.text, combined):
@@ -144,15 +140,9 @@ def _check(
             "unsupported",
             f"numbers not in cited chunks: {sorted(numbers_missing)}",
         )
-    if (
-        _NEGATION.search(claim.text)
-        or _NUMBER.search(claim.text)
-        or _negated_in_source(claim.text, combined)
-    ):
+    if _NEGATION.search(claim.text) or _NUMBER.search(claim.text) or _negated_in_source(claim.text, combined):
         if judge is None:
-            return Verdict(
-                claim, "needs_judge", "negation or number present; no judge configured"
-            )
+            return Verdict(claim, "needs_judge", "negation or number present; no judge configured")
         if judge(claim.text, combined):
             return Verdict(claim, "supported", "judge confirmed")
         return Verdict(claim, "unsupported", "judge did not confirm")

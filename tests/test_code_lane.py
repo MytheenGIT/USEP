@@ -44,9 +44,7 @@ def test_python_added_lines_only():
 
 def test_java_class_and_method():
     hunk = "@@ -0,0 +1,3 @@\n+public class OrderService {\n+  public void placeOrder(int id) {}\n+}"
-    assert {"OrderService", "placeOrder"} <= set(
-        extract_symbols("src/OrderService.java", hunk)
-    )
+    assert {"OrderService", "placeOrder"} <= set(extract_symbols("src/OrderService.java", hunk))
 
 
 def test_go_function():
@@ -115,9 +113,7 @@ def test_each_grammar_reports_a_definition_with_a_line_range(suffix):
     total = len(source.split("\n"))
     hits = [d for d in parsed.definitions if "etch" in d.name.lower()]
     assert hits, parsed
-    assert all(1 <= d.start_line <= d.end_line <= total for d in parsed.definitions), (
-        parsed
-    )
+    assert all(1 <= d.start_line <= d.end_line <= total for d in parsed.definitions), parsed
 
 
 def test_python_decorator_is_part_of_the_definition_and_members_are_nested():
@@ -243,9 +239,7 @@ def test_only_real_constants_are_reported():
         "API_URL"
     ]  # not let, not functions, not local
     java = "class A {\n  static final int ONE = 1;\n  final int two = 2;\n  static int three = 3;\n}\n"
-    assert [c.name for c in parse_source("A.java", java).constants] == [
-        "ONE"
-    ]  # static and final only
+    assert [c.name for c in parse_source("A.java", java).constants] == ["ONE"]  # static and final only
     go = "package p\nconst (\n  A = 1\n  B = 2\n)\nvar notConst = 3\n"
     assert [c.name for c in parse_source("a.go", go).constants] == ["A", "B"]
     kt = "const val MAX = 3\nval timeout = 5\n"
@@ -253,14 +247,12 @@ def test_only_real_constants_are_reported():
 
 
 def test_grouped_go_imports_and_kotlin_wildcards():
-    go = parse_source(
-        "a.go", 'package p\nimport (\n  "fmt"\n  "os"\n)\nimport "strings"\n'
-    )
+    go = parse_source("a.go", 'package p\nimport (\n  "fmt"\n  "os"\n)\nimport "strings"\n')
     assert [i.module for i in go.imports] == ["fmt", "os", "strings"]
-    assert [
-        i.module
-        for i in parse_source("a.kt", "import x.y.*\nimport a.b.C as D\n").imports
-    ] == ["x.y.*", "a.b.C"]
+    assert [i.module for i in parse_source("a.kt", "import x.y.*\nimport a.b.C as D\n").imports] == [
+        "x.y.*",
+        "a.b.C",
+    ]
 
 
 def test_kotlin_class_members_are_found_in_a_multi_line_class():

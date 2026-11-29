@@ -21,9 +21,7 @@ def chunks_of(items, key="raw/x.json"):
         html=Bs4Sections(),
         symbols=TreeSitterSymbols(),
     )
-    return [
-        c for item in items for c in process_item(item, item.source, key, deps).chunks
-    ]
+    return [c for item in items for c in process_item(item, item.source, key, deps).chunks]
 
 
 def jira_raw(comments=("first comment", "second comment"), embedded=1):
@@ -46,9 +44,7 @@ def jira_raw(comments=("first comment", "second comment"), embedded=1):
                 "total": len(comments),
             },
         },
-        "comments_all": [
-            {"id": str(i), "body": adf(t)} for i, t in enumerate(comments)
-        ],
+        "comments_all": [{"id": str(i), "body": adf(t)} for i, t in enumerate(comments)],
         "changelog_all": [],
     }
 
@@ -66,15 +62,11 @@ def test_jira_uses_the_complete_comment_list_and_keeps_the_issue_facts():
     ]  # the second one was only in comments_all
     assert item.acl_hints == {"project_key": "PAY", "security_level": "Internal"}
     old = jira_raw()
-    del old[
-        "comments_all"
-    ]  # a writer without comments_all: fall back to the embedded comments
-    assert [c.text for c in chunks_of(normalize("jira", "issue", "PAY-1", old))][
-        1:
-    ] == ["first comment"]
-    assert normalize("jira", "issue", "PAY-1", jira_raw(comments=()))[0].payload[
-        "fields"
-    ]["comment"] == {"comments": []}
+    del old["comments_all"]  # a writer without comments_all: fall back to the embedded comments
+    assert [c.text for c in chunks_of(normalize("jira", "issue", "PAY-1", old))][1:] == ["first comment"]
+    assert normalize("jira", "issue", "PAY-1", jira_raw(comments=()))[0].payload["fields"]["comment"] == {
+        "comments": []
+    }
 
 
 def test_jira_does_not_modify_the_payload_it_was_given():
@@ -92,11 +84,7 @@ def confluence_raw(extra_page=None):
         "space": {"key": "ENG"},
         "body": {"storage": {"value": "<h1>Setup</h1><p>Install.</p>"}},
         "restrictions": {
-            "read": {
-                "restrictions": {
-                    "group": {"results": [{"name": "team-b"}, {"name": "team-a"}]}
-                }
-            }
+            "read": {"restrictions": {"group": {"results": [{"name": "team-b"}, {"name": "team-a"}]}}}
         },
         **(extra_page or {}),
     }
@@ -106,23 +94,14 @@ def confluence_raw(extra_page=None):
 def test_confluence_page_is_unwrapped_and_its_read_restrictions_become_hints():
     (item,) = normalize("confluence", "page", "9", confluence_raw())
     chunks = chunks_of([item])
-    assert (
-        chunks
-        and chunks[0].text.startswith("Setup")
-        and chunks[0].context == "Runbook (v4)"
-    )
+    assert chunks and chunks[0].text.startswith("Setup") and chunks[0].context == "Runbook (v4)"
     assert item.object_id == "9" and item.acl_hints == {
         "space_key": "ENG",
         "read_restriction_groups": ["team-a", "team-b"],
     }
     bare = confluence_raw()["page"]  # an unwrapped page is accepted too
     assert normalize("confluence", "page", "9", bare)[0].payload is bare
-    assert (
-        normalize("confluence", "page", "9", {"page": {"id": 9, "title": "t"}})[
-            0
-        ].object_id
-        == "9"
-    )
+    assert normalize("confluence", "page", "9", {"page": {"id": 9, "title": "t"}})[0].object_id == "9"
 
 
 def gitlab_raw():
@@ -164,15 +143,11 @@ def test_gitlab_merge_request_gives_the_request_and_one_item_per_commit():
     chunks = chunks_of(items)
     mr = [c for c in chunks if c.parent_entity_id == "https://gitlab.example/g/r!45"]
     assert (
-        mr[0].text == "Adds retry. See PAY-1."
-        and mr[1].paths == ["svc/a.py"]
-        and mr[1].symbols == ["retry"]
+        mr[0].text == "Adds retry. See PAY-1." and mr[1].paths == ["svc/a.py"] and mr[1].symbols == ["retry"]
     )
     assert all(c.repo == "g/r" for c in chunks)
     commit = next(c for c in chunks if c.parent_entity_id.endswith("@" + "a" * 40))
-    assert commit.text.startswith("Retry on timeout") and commit.refs == sorted(
-        {"a" * 40, "a" * 8}
-    )
+    assert commit.text.startswith("Retry on timeout") and commit.refs == sorted({"a" * 40, "a" * 8})
     other = next(c for c in chunks if c.parent_entity_id.endswith("@" + "b" * 40))
     assert other.parent_entity_id.startswith(
         "https://gitlab.example/g/r@"

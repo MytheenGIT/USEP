@@ -66,11 +66,7 @@ def test_each_changed_file_is_linked_once_and_to_its_longest_matching_module_roo
         "gitlab/file/g/r:svc/other/b.py",
         "gitlab/file/g/r:README.md",
     ]
-    modules = {
-        link.from_ref.split(":", 1)[1]: link.to_ref
-        for link in got
-        if link.rel == "belongs_to"
-    }
+    modules = {link.from_ref.split(":", 1)[1]: link.to_ref for link in got if link.rel == "belongs_to"}
     assert modules == {
         "svc/pay/a.py": "module:payments",
         "svc/other/b.py": "module:services",
@@ -141,37 +137,25 @@ def test_the_worker_replaces_an_objects_links_with_each_version_and_a_stale_vers
     world = World({ev.object_key: first})
     deps = replace(world.deps(), link_store_factory=lambda t: store, module_roots=ROOTS)
     process_raw_event(ev, "t", deps)
-    assert any(
-        link.to_ref == "PAY-3" for link in store.by_origin["gitlab/merge_request/7!1"]
-    )
+    assert any(link.to_ref == "PAY-3" for link in store.by_origin["gitlab/merge_request/7!1"])
 
     edited = mr()
     edited["merge_request"]["description"] = ""
     world.reader.objects[ev.object_key] = RawObject(edited, "v3")
     process_raw_event(ev, "t", deps)
-    assert not any(
-        link.to_ref == "PAY-3" for link in store.by_origin["gitlab/merge_request/7!1"]
-    )
+    assert not any(link.to_ref == "PAY-3" for link in store.by_origin["gitlab/merge_request/7!1"])
 
-    world.reader.objects[ev.object_key] = RawObject(
-        mr(), "v1"
-    )  # an older version arrives late
+    world.reader.objects[ev.object_key] = RawObject(mr(), "v1")  # an older version arrives late
     process_raw_event(ev, "t", deps)
-    assert not any(
-        link.to_ref == "PAY-3" for link in store.by_origin["gitlab/merge_request/7!1"]
-    )
+    assert not any(link.to_ref == "PAY-3" for link in store.by_origin["gitlab/merge_request/7!1"])
     assert TENANT_A and store.closed == 2
 
 
 def test_version_numbers_and_standards_are_not_story_keys_and_configured_projects_decide_when_given():
     payload = mr()
-    payload["merge_request"]["description"] = (
-        "Use UTF-8 and SHA-256 (see ISO-8601), also OPS-5."
-    )
+    payload["merge_request"]["description"] = "Use UTF-8 and SHA-256 (see ISO-8601), also OPS-5."
     keys = {
-        link.to_ref
-        for link in links(payload)
-        if link.rel == "references" and link.method == "description"
+        link.to_ref for link in links(payload) if link.rel == "references" and link.method == "description"
     }
     assert keys == {"OPS-5"}
     only_pay = resolve_links("gitlab", "merge_request", "7!1", payload, ROOTS, ("PAY",))
@@ -186,9 +170,7 @@ def test_an_object_type_with_no_link_rules_does_not_touch_the_link_store():
     ev = event()  # a Jira issue
     store = MemoryLinkStore()
     world = World({ev.object_key: RawObject(jira_raw(), "v1")})
-    process_raw_event(
-        ev, "t", replace(world.deps(), link_store_factory=lambda t: store)
-    )
+    process_raw_event(ev, "t", replace(world.deps(), link_store_factory=lambda t: store))
     assert store.by_origin == {} and store.closed == 0
 
 

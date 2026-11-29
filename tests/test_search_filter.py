@@ -25,9 +25,7 @@ def test_build_filter_normalises_dedupes_and_maps_git_to_gitlab():
         repos=["https://h/g/r.git", "g/r"],
         stories=["PAY-1", "PAY-1"],
     )
-    assert flt == SearchFilter(
-        sources=("jira", "gitlab", "confluence"), repos=("g/r",), stories=("PAY-1",)
-    )
+    assert flt == SearchFilter(sources=("jira", "gitlab", "confluence"), repos=("g/r",), stories=("PAY-1",))
     assert flt.as_dict() == {
         "sources": ["jira", "gitlab", "confluence"],
         "repos": ["g/r"],
@@ -43,9 +41,7 @@ def test_nothing_given_means_no_restriction():
 @pytest.mark.parametrize(
     "kwargs",
     [
-        {
-            "sources": ["jira", "sharepoint"]
-        },  # a typo or unknown system must not silently widen the search
+        {"sources": ["jira", "sharepoint"]},  # a typo or unknown system must not silently widen the search
         {"stories": ["pay-1"]},
         {"stories": ["PAY"]},
         {"stories": ["PAY-1; drop table chunk"]},

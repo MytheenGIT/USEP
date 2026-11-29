@@ -68,9 +68,7 @@ def build_filter(
     )  # read once: a generator is used up
     if any(len(str(v)) > MAX_VALUE_CHARS for v in (*sources, *repos, *stories)):
         raise ValueError(f"a filter value is longer than {MAX_VALUE_CHARS} characters")
-    cleaned_sources = _unique(
-        _ALIASES.get(s, s) for s in (str(v).strip().lower() for v in sources)
-    )
+    cleaned_sources = _unique(_ALIASES.get(s, s) for s in (str(v).strip().lower() for v in sources))
     cleaned_repos = _unique(repo_path(str(r)) for r in repos)
     cleaned_stories = _unique(str(s).strip() for s in stories)
     for name, values in (
@@ -82,15 +80,11 @@ def build_filter(
             raise ValueError(f"at most {MAX_VALUES} {name}")
     for source in cleaned_sources:
         if source not in SOURCES:
-            raise ValueError(
-                f"unknown source {source[:40]!r}; expected one of {', '.join(SOURCES)}"
-            )
+            raise ValueError(f"unknown source {source[:40]!r}; expected one of {', '.join(SOURCES)}")
     for repo in cleaned_repos:
         if not _REPO.match(repo):
             raise ValueError(f"not a repository path: {repo[:40]!r}")
     for story in cleaned_stories:
         if not STORY_KEY.fullmatch(story):
             raise ValueError(f"not a story key like PROJ-123: {story[:40]!r}")
-    return SearchFilter(
-        tuple(cleaned_sources), tuple(cleaned_repos), tuple(cleaned_stories)
-    )
+    return SearchFilter(tuple(cleaned_sources), tuple(cleaned_repos), tuple(cleaned_stories))

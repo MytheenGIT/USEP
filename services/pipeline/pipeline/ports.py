@@ -19,7 +19,8 @@ from usep.embeddings import EmbeddingProfile
 @dataclass(frozen=True)
 class RawObject:
     payload: dict[str, Any]  # the decrypted raw payload, as the connector wrote it
-    version: str  # sortable and comparable as text: the raw index's import time (UTC ISO 8601 with milliseconds)
+    # sortable and comparable as text: the raw index's import time (UTC ISO 8601 with milliseconds)
+    version: str
 
 
 class RawObjectReader(Protocol):
@@ -61,9 +62,7 @@ class ChunkStore(Protocol):
         erased). Called under `lock_origin`, before claims are written, so only the live version writes them."""
         ...
 
-    def replace_object_chunks(
-        self, origin: str, version: str, chunks: list[Chunk]
-    ) -> ReplaceResult:
+    def replace_object_chunks(self, origin: str, version: str, chunks: list[Chunk]) -> ReplaceResult:
         """In one transaction: if `version` is not older than the version stored for this origin, make `chunks` the
         origin's chunks (insert new IDs, delete the rest; a row whose ID is unchanged keeps its vector but takes the new
         chunk's metadata, above all `source_object_key`, so the row always names the raw version it now comes from) and
@@ -119,9 +118,7 @@ class ClaimStore(Protocol):
         """The digest stored with the claims of `origin` by the last `replace_object_claims`, or None."""
         ...
 
-    def replace_object_claims(
-        self, origin: str, claims: Sequence[Claim], digest: str
-    ) -> None:
+    def replace_object_claims(self, origin: str, claims: Sequence[Claim], digest: str) -> None:
         """Make `claims` the complete set of claims for the source object `origin` (empty: remove them all), and
         remember `digest` with them so the same text is not sent to the model again.
         """
@@ -196,9 +193,7 @@ class EmbeddingStore(Protocol):
         """
         ...
 
-    def store_embeddings(
-        self, profile: EmbeddingProfile, pairs: list[tuple[str, list[float]]]
-    ) -> None: ...
+    def store_embeddings(self, profile: EmbeddingProfile, pairs: list[tuple[str, list[float]]]) -> None: ...
 
     def commit(self) -> None: ...
 

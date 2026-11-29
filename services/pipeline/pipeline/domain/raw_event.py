@@ -25,7 +25,8 @@ class RawObjectEvent:
     content_hash: str
     run_id: str
     checkpoint: str | None = None
-    acl_ref: str = OWNERS_ONLY  # anything but OWNERS_ONLY says the source permission is mapped; missing = not mapped
+    # anything but OWNERS_ONLY says the source permission is mapped; missing = not mapped
+    acl_ref: str = OWNERS_ONLY
     source_acl: Mapping[str, Any] = field(
         default_factory=dict
     )  # what the connector harvested about who may read: project_key, security_level, space_key, visibility...

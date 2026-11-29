@@ -11,9 +11,7 @@ from usep.embeddings import EmbeddingProfile, LocalHashEmbedder, new_profile_id
 from usep.ports.models import EmbeddingInputError
 
 CARD = "4111 1111 1111 1111"  # a Luhn-valid test card number
-PROFILE = EmbeddingProfile(
-    new_profile_id("local-hash", "t", 8), "local-hash", "t", 8, active=True
-)
+PROFILE = EmbeddingProfile(new_profile_id("local-hash", "t", 8), "local-hash", "t", 8, active=True)
 
 
 def local_embedder(profile):
@@ -48,21 +46,12 @@ class Audit:
 class FakeStore:
     def __init__(self, pending):
         # a 3-tuple is a chunk that may go to an external model; pass a PendingChunk for any other case
-        self.chunks = [
-            c if isinstance(c, PendingChunk) else PendingChunk(*c, True)
-            for c in pending
-        ]
+        self.chunks = [c if isinstance(c, PendingChunk) else PendingChunk(*c, True) for c in pending]
         self.stored, self.closed = [], False
 
     def pending_chunks(self, profile, limit=500, exclude=()):
-        done = {
-            cid for cid, _ in self.stored
-        }  # like the real query: no vector yet, minus the excluded
-        return [
-            c
-            for c in self.chunks
-            if c.chunk_id not in done and c.chunk_id not in exclude
-        ][:limit]
+        done = {cid for cid, _ in self.stored}  # like the real query: no vector yet, minus the excluded
+        return [c for c in self.chunks if c.chunk_id not in done and c.chunk_id not in exclude][:limit]
 
     def store_embeddings(self, profile, pairs):
         self.stored.extend(pairs)
@@ -96,9 +85,7 @@ class MemoryTextStore:
 
 
 def deps_with(store, audit, **extra):
-    return PipelineDeps(
-        repo_factory=lambda tenant: store, audit_factory=audit.factory, **extra
-    )
+    return PipelineDeps(repo_factory=lambda tenant: store, audit_factory=audit.factory, **extra)
 
 
 def with_text(store=None, **objects):
@@ -122,12 +109,8 @@ def test_the_filter_runs_before_chunking_so_no_chunk_holds_the_card_number():
         deps_with(None, Audit()),
     )
     assert result.redactions == {"card_number": 1}
-    assert result.chunks and all(
-        CARD not in c.text and CARD not in c.context for c in result.chunks
-    )
-    assert issue["fields"]["summary"].startswith(
-        "Card 4111"
-    )  # the input item is not modified
+    assert result.chunks and all(CARD not in c.text and CARD not in c.context for c in result.chunks)
+    assert issue["fields"]["summary"].startswith("Card 4111")  # the input item is not modified
 
 
 def test_confluence_needs_a_configured_html_parser_and_fails_closed_without_one():
@@ -140,9 +123,7 @@ def test_confluence_needs_a_configured_html_parser_and_fails_closed_without_one(
     item = SourceItem("confluence", "page", "9", page)
     with pytest.raises(RuntimeError):
         process_item(item, "confluence", "raw/c/9.json", deps_with(None, Audit()))
-    result = process_item(
-        item, "confluence", "raw/c/9.json", deps_with(None, Audit(), html=Bs4Sections())
-    )
+    result = process_item(item, "confluence", "raw/c/9.json", deps_with(None, Audit(), html=Bs4Sections()))
     assert result.chunks
 
 
@@ -167,9 +148,7 @@ def test_gitlab_chunks_get_symbols_from_the_configured_extractor():
         "raw/g/3.json",
         deps_with(None, Audit(), symbols=TreeSitterSymbols()),
     )
-    assert all(
-        not c.symbols for c in plain.chunks
-    )  # no parser configured: no symbols, chunks still produced
+    assert all(not c.symbols for c in plain.chunks)  # no parser configured: no symbols, chunks still produced
     assert any(c.symbols == ["fetch_items"] for c in with_symbols.chunks)
 
 
@@ -182,12 +161,8 @@ def test_write_chunk_text_sets_the_reference_audits_and_keeps_the_tenant():
     issue = {"key": "P-1", "fields": {"summary": "Rounding", "description": None}}
     audit, tenants = Audit(), []
     text_store = MemoryTextStore("tenant-1")
-    deps = deps_with(
-        None, audit, text_store_factory=lambda t: tenants.append(t) or text_store
-    )
-    chunks = process_item(
-        SourceItem("jira", "issue", "P-1", issue), "jira", "raw/p1.json", deps
-    ).chunks
+    deps = deps_with(None, audit, text_store_factory=lambda t: tenants.append(t) or text_store)
+    chunks = process_item(SourceItem("jira", "issue", "P-1", issue), "jira", "raw/p1.json", deps).chunks
     write_chunk_text(chunks, "tenant-1", "trace-1", deps)
     assert tenants == ["tenant-1"]
     assert all(c.evidence_ref == f"evidence/tenant-1/{c.chunk_id}" for c in chunks)
@@ -247,18 +222,13 @@ def test_embed_pending_reads_the_text_from_the_text_store_and_embeds_context_wit
 def test_embed_pending_sets_aside_a_chunk_whose_text_is_missing_and_embeds_the_rest():
     store, audit = FakeStore([("c1", "ctx", "gone"), ("c2", "ctx", "ref2")]), Audit()
     extra, _ = with_text(ref2="body")
-    deps = deps_with(
-        store, audit, active_profile=PROFILE, embedder_for=local_embedder, **extra
-    )
+    deps = deps_with(store, audit, active_profile=PROFILE, embedder_for=local_embedder, **extra)
     assert embed_pending(deps, "tenant-1", "trace-1") == 1  # the queue is not stopped
     assert [cid for cid, _ in store.stored] == ["c2"] and store.closed
     assert any(
-        r["action"] == "embedding_skipped" and r.get("reason") == "chunk text missing"
-        for r in audit.rows
+        r["action"] == "embedding_skipped" and r.get("reason") == "chunk text missing" for r in audit.rows
     )  # never skipped silently
-    with pytest.raises(
-        RuntimeError, match="text store"
-    ):  # no text store configured at all
+    with pytest.raises(RuntimeError, match="text store"):  # no text store configured at all
         embed_pending(
             deps_with(
                 FakeStore([("c1", "ctx", "r")]),
@@ -274,17 +244,12 @@ def test_embed_pending_sets_aside_a_chunk_whose_text_is_missing_and_embeds_the_r
 def test_embed_pending_stores_vectors_audits_each_batch_and_closes_the_store():
     store, audit = FakeStore([("c1", "ctx", "r1"), ("c2", "ctx", "r2")]), Audit()
     extra, _ = with_text(r1="text one", r2="text two")
-    deps = deps_with(
-        store, audit, active_profile=PROFILE, embedder_for=local_embedder, **extra
-    )
+    deps = deps_with(store, audit, active_profile=PROFILE, embedder_for=local_embedder, **extra)
     assert embed_pending(deps, "tenant-1", "trace-1") == 2
     assert [cid for cid, _ in store.stored] == ["c1", "c2"] and store.closed
     assert len(audit.rows) == 1  # every model call is audited
     assert audit.rows[0]["action"] == "model_called" and audit.rows[0]["texts"] == 2
-    assert (
-        audit.rows[0]["component"] == "pipeline"
-        and audit.rows[0]["tenant_id"] == "tenant-1"
-    )
+    assert audit.rows[0]["component"] == "pipeline" and audit.rows[0]["tenant_id"] == "tenant-1"
 
 
 def test_embed_pending_does_nothing_without_a_profile():
@@ -310,9 +275,7 @@ def test_embed_pending_fails_closed_without_an_embedder_and_when_the_embedder_fa
     store = FakeStore([("c1", "ctx", "r1")])
     with pytest.raises(ConnectionError):
         embed_pending(
-            deps_with(
-                store, Audit(), active_profile=PROFILE, embedder_for=broken, **extra
-            ),
+            deps_with(store, Audit(), active_profile=PROFILE, embedder_for=broken, **extra),
             "tenant-1",
             "trace-1",
         )
@@ -410,19 +373,13 @@ def test_a_chunk_not_allowed_for_external_models_is_not_sent_to_an_external_embe
         ]
     )
     extra, texts = with_text(r1="public text", r2="restricted text")
-    deps = deps_with(
-        store, audit, active_profile=PROFILE, embedder_for=lambda p: spy, **extra
-    )
+    deps = deps_with(store, audit, active_profile=PROFILE, embedder_for=lambda p: spy, **extra)
     assert PROFILE.external  # a hosted service
     assert (
         embed_pending(deps, "tenant-1", "t") == 1
     )  # the store returned the blocked chunk anyway: the worker still holds it back
-    assert [cid for cid, _ in store.stored] == ["ok"] and all(
-        "restricted" not in t for t in spy.seen
-    )
-    assert "r2" not in [
-        ref for reads in texts.reads for ref in reads
-    ]  # its text was never read
+    assert [cid for cid, _ in store.stored] == ["ok"] and all("restricted" not in t for t in spy.seen)
+    assert "r2" not in [ref for reads in texts.reads for ref in reads]  # its text was never read
     skipped = [r for r in audit.rows if r["action"] == "embedding_skipped"]
     assert [(r["reason"]) for r in skipped] == ["not allowed for an external model"]
     assert "restricted" not in str(audit.rows)
@@ -432,14 +389,8 @@ def test_an_in_network_embedding_profile_may_embed_chunks_blocked_for_external_s
     from dataclasses import replace
 
     spy = Spy(8)
-    store = FakeStore(
-        [PendingChunk("a", "ctx", "r1", True), PendingChunk("b", "ctx", "r2", False)]
-    )
+    store = FakeStore([PendingChunk("a", "ctx", "r1", True), PendingChunk("b", "ctx", "r2", False)])
     extra, _ = with_text(r1="one", r2="two")
     profile = replace(PROFILE, external=False)
-    deps = deps_with(
-        store, Audit(), active_profile=profile, embedder_for=lambda p: spy, **extra
-    )
-    assert embed_pending(deps, "tenant-1", "t") == 2 and {
-        cid for cid, _ in store.stored
-    } == {"a", "b"}
+    deps = deps_with(store, Audit(), active_profile=profile, embedder_for=lambda p: spy, **extra)
+    assert embed_pending(deps, "tenant-1", "t") == 2 and {cid for cid, _ in store.stored} == {"a", "b"}

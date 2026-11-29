@@ -49,9 +49,7 @@ def test_jira_chunks_split_description_acceptance_criteria_and_comments():
                             "content": [
                                 {
                                     "type": "paragraph",
-                                    "content": [
-                                        {"type": "text", "text": "Looks good."}
-                                    ],
+                                    "content": [{"type": "text", "text": "Looks good."}],
                                 }
                             ],
                         }
@@ -124,9 +122,7 @@ def test_confluence_headings_carry_their_path_and_tables_keep_their_rows():
     )
     sections = dict(Bs4Sections().sections(html))
     assert list(sections) == ["", "A", "A > B", "A > C", "A > C > D", "E", "E > F"]
-    assert sections["A > B"] == [
-        "Name | Role\nx | y"
-    ]  # header and row stay together, cells side by side
+    assert sections["A > B"] == ["Name | Role\nx | y"]  # header and row stay together, cells side by side
 
 
 def test_merged_table_cells_are_repeated_in_every_row_and_column_they_cover():
@@ -134,9 +130,7 @@ def test_merged_table_cells_are_repeated_in_every_row_and_column_they_cover():
         '<table><tr><th rowspan="2">Env</th><th colspan="2">Limits</th></tr>'
         "<tr><td>soft</td><td>hard</td></tr><tr><td>prod</td><td>1</td><td>2</td></tr></table>"
     )
-    assert Bs4Sections().sections(html)[0][1] == [
-        "Env | Limits | Limits\nEnv | soft | hard\nprod | 1 | 2"
-    ]
+    assert Bs4Sections().sections(html)[0][1] == ["Env | Limits | Limits\nEnv | soft | hard\nprod | 1 | 2"]
 
 
 def test_junk_or_huge_spans_are_capped_and_never_blow_up():
@@ -162,13 +156,9 @@ def test_small_confluence_sections_are_packed_together_with_their_headings_and_b
         "body": {"storage": {"value": f"<h1>Top</h1>{small}"}},
     }
     chunks = chunk_confluence(page, "raw/c/9.json", Bs4Sections())
-    assert (
-        len(chunks) == 1 and chunks[0].text.count("Top > Part") == 6
-    )  # one chunk, every heading path kept
+    assert len(chunks) == 1 and chunks[0].text.count("Top > Part") == 6  # one chunk, every heading path kept
     big = (
-        "<h2>Big</h2>"
-        + "".join(f"<p>{'w' * 900}</p>" for _ in range(6))
-        + "<h2>Tail</h2><p>tail</p>"
+        "<h2>Big</h2>" + "".join(f"<p>{'w' * 900}</p>" for _ in range(6)) + "<h2>Tail</h2><p>tail</p>"
     )  # over the cap
     page["body"]["storage"]["value"] = f"<h2>Intro</h2><p>hi</p>{big}"
     texts = [c.text for c in chunk_confluence(page, "raw/c/9.json", Bs4Sections())]
@@ -180,9 +170,7 @@ def test_small_confluence_sections_are_packed_together_with_their_headings_and_b
 
 
 def test_a_long_confluence_section_is_cut_at_line_breaks_and_every_piece_repeats_the_heading():
-    body = "".join(
-        f"<p>line {i} " + "x" * 90 + "</p>" for i in range(120)
-    )  # about 12,000 characters
+    body = "".join(f"<p>line {i} " + "x" * 90 + "</p>" for i in range(120))  # about 12,000 characters
     page = {
         "id": "9",
         "title": "T",
@@ -195,9 +183,7 @@ def test_a_long_confluence_section_is_cut_at_line_breaks_and_every_piece_repeats
     )
     assert [c.position for c in chunks] == list(range(len(chunks)))
     kept = [line for c in chunks for line in c.text.split("\n")[1:]]
-    assert kept == [
-        f"line {i} " + "x" * 90 for i in range(120)
-    ]  # every line, once, in order
+    assert kept == [f"line {i} " + "x" * 90 for i in range(120)]  # every line, once, in order
 
 
 def test_pieces_never_exceed_the_limit_and_lose_nothing():
@@ -207,9 +193,9 @@ def test_pieces_never_exceed_the_limit_and_lose_nothing():
     parts = _pieces(huge, 10)
     assert parts == ["y" * 10, "y" * 10, "y" * 5]
     mixed = "\n".join(["ab"] * 7 + [huge])
-    assert all(len(p) <= 10 for p in _pieces(mixed, 10)) and "".join(
-        _pieces(mixed, 10)
-    ).replace("\n", "") == mixed.replace("\n", "")
+    assert all(len(p) <= 10 for p in _pieces(mixed, 10)) and "".join(_pieces(mixed, 10)).replace(
+        "\n", ""
+    ) == mixed.replace("\n", "")
 
 
 def test_jira_head_chunk_carries_the_issue_facts_but_no_people():
@@ -234,9 +220,7 @@ def test_jira_head_chunk_carries_the_issue_facts_but_no_people():
         "Components: billing\nAdd retries."
     )
     assert "Person" not in head.text
-    bare = chunk_jira(
-        {"key": "P-2", "fields": {"summary": "s", "description": None}}, "raw/j"
-    )[0]
+    bare = chunk_jira({"key": "P-2", "fields": {"summary": "s", "description": None}}, "raw/j")[0]
     assert bare.text == "s"  # no facts: no empty facts line
 
 
@@ -251,13 +235,9 @@ def test_jira_text_keeps_code_links_and_line_breaks_and_leaves_out_mentions():
         {"type": "codeBlock", "content": [text("x = 1")]},
         para(text("one"), {"type": "hardBreak"}, text("two")),
     )
-    body = chunk_jira(
-        {"key": "P-1", "fields": {"summary": "s", "description": description}}, "raw/j"
-    )[0].text
+    body = chunk_jira({"key": "P-1", "fields": {"summary": "s", "description": description}}, "raw/j")[0].text
     assert "https://jira.example/browse/P-9" in body and "Some Person" not in body
-    assert (
-        "\nx = 1\n" in f"\n{body}\n" and "one\ntwo" in body
-    )  # code on its own line, the break kept
+    assert "\nx = 1\n" in f"\n{body}\n" and "one\ntwo" in body  # code on its own line, the break kept
 
 
 def heading(value):
@@ -286,10 +266,7 @@ def test_the_acceptance_criteria_block_ends_at_the_next_heading():
         para(text("more criteria")),
     )
     texts = [
-        c.text
-        for c in chunk_jira(
-            {"key": "P-2", "fields": {"summary": "s", "description": inline}}, "raw/j"
-        )
+        c.text for c in chunk_jira({"key": "P-2", "fields": {"summary": "s", "description": inline}}, "raw/j")
     ]
     assert texts == [
         "s\nAdd retries.",
@@ -297,10 +274,7 @@ def test_the_acceptance_criteria_block_ends_at_the_next_heading():
     ]  # no heading after it: the rest belongs to it
     plain = "Add retries.\nh2. Acceptance Criteria\nretry 3 times\nh2. Notes\nsee the runbook"  # a non-ADF description
     texts = [
-        c.text
-        for c in chunk_jira(
-            {"key": "P-3", "fields": {"summary": "s", "description": plain}}, "raw/j"
-        )
+        c.text for c in chunk_jira({"key": "P-3", "fields": {"summary": "s", "description": plain}}, "raw/j")
     ]
     assert texts == [
         "s\nAdd retries.",
@@ -323,10 +297,7 @@ def test_the_acceptance_criteria_block_ends_at_the_next_heading():
 def test_numbered_list_lines_in_a_plain_text_description_do_not_end_the_criteria():
     plain = "Intro\nh2. Acceptance Criteria\n# retry 3 times\n# back off\nh2. Notes\nsee runbook"  # '#' is a list item in Jira markup
     texts = [
-        c.text
-        for c in chunk_jira(
-            {"key": "P-1", "fields": {"summary": "s", "description": plain}}, "raw/j"
-        )
+        c.text for c in chunk_jira({"key": "P-1", "fields": {"summary": "s", "description": plain}}, "raw/j")
     ]
     assert texts == [
         "s\nIntro",
@@ -400,16 +371,12 @@ def test_jira_tables_keep_each_row_on_one_line():
             {"type": "tableRow", "content": [cell("prod"), cell("100")]},
         ],
     }
-    body = chunk_jira(
-        {"key": "P-1", "fields": {"summary": "s", "description": adf(table)}}, "raw/j"
-    )[0].text
+    body = chunk_jira({"key": "P-1", "fields": {"summary": "s", "description": adf(table)}}, "raw/j")[0].text
     assert body == "s\nEnv | Limit\nprod | 100"
 
 
 def test_a_long_jira_description_and_a_long_comment_are_split():
-    long = "\n".join(
-        f"line {i} " + "z" * 90 for i in range(100)
-    )  # about 10,000 characters
+    long = "\n".join(f"line {i} " + "z" * 90 for i in range(100))  # about 10,000 characters
     issue = {
         "key": "P-1",
         "fields": {
@@ -431,9 +398,7 @@ def test_gitlab_mr_chunks_description_and_each_hunk():
         "iid": 12,
         "title": "Add retry",
         "description": "Adds retry.",
-        "changes": [
-            {"new_path": "a.py", "diff": "@@ -1 +1 @@\n-x\n+y\n@@ -9 +9 @@\n-p\n+q\n"}
-        ],
+        "changes": [{"new_path": "a.py", "diff": "@@ -1 +1 @@\n-x\n+y\n@@ -9 +9 @@\n-p\n+q\n"}],
     }
     chunks = chunk_gitlab(
         mr,
@@ -479,9 +444,7 @@ def test_chunk_ids_are_deterministic():
 
 
 def test_gitlab_chunks_use_the_full_file_so_untouched_symbols_are_found():
-    file_text = (
-        "def fetch_items(x):\n    return x\n\ndef untouched_helper():\n    return 1\n"
-    )
+    file_text = "def fetch_items(x):\n    return x\n\ndef untouched_helper():\n    return 1\n"
     payload = {
         "iid": 3,
         "sha": "abc1234",
@@ -495,9 +458,7 @@ def test_gitlab_chunks_use_the_full_file_so_untouched_symbols_are_found():
         ],
         "files": {"svc/items.py": file_text},
     }
-    chunks = chunk_gitlab(
-        payload, "merge_request", "raw/gitlab/mr.json", "g/r", TreeSitterSymbols()
-    )
+    chunks = chunk_gitlab(payload, "merge_request", "raw/gitlab/mr.json", "g/r", TreeSitterSymbols())
     hunk = next(c for c in chunks if c.paths)
     assert {"fetch_items", "untouched_helper"} <= set(hunk.symbols)
 
@@ -541,29 +502,19 @@ def test_each_definition_is_its_own_chunk_with_only_its_own_symbols():
         ["alpha"],
         ["beta"],
     ]  # six import lines are a chunk of their own
-    assert "function alpha" in chunks[1].context and chunks[1].context.endswith(
-        "lines 8-32)"
-    )
+    assert "function alpha" in chunks[1].context and chunks[1].context.endswith("lines 8-32)")
     assert all(c.paths == ["svc/mod.py"] for c in chunks)
 
 
 def test_a_fragment_of_a_few_lines_joins_its_neighbour_instead_of_being_a_chunk():
-    text = "\n".join(
-        ["import os", "import sys", ""]
-        + func("alpha", 24)
-        + [""]
-        + func("beta", 24)
-        + [""]
-    )
+    text = "\n".join(["import os", "import sys", ""] + func("alpha", 24) + [""] + func("beta", 24) + [""])
     chunks = chunks_of(text)
     assert [c.symbols for c in chunks] == [["alpha"], ["beta"]]
     assert "import os" in chunks[0].text and chunks[0].context.endswith("lines 1-28)")
 
 
 def test_a_fragment_that_would_push_a_chunk_past_the_limit_stays_a_chunk_of_its_own():
-    text = "\n".join(
-        ["print('start')", ""] + func("long_one", 199) + [""] + func("tail", 24)
-    )
+    text = "\n".join(["print('start')", ""] + func("long_one", 199) + [""] + func("tail", 24))
     chunks = chunks_of(text)
     assert all(len(c.text.split("\n")) <= FILE_WINDOW_LINES for c in chunks)
     assert [line for c in chunks for line in nonblank(c.text)] == nonblank(text)
@@ -587,19 +538,12 @@ def test_a_long_java_class_splits_into_members_and_its_closing_brace_is_not_a_ch
         text
     )  # none lost, none doubled, in order
     assert all(len(c.text.split("\n")) <= FILE_WINDOW_LINES for c in chunks)
-    assert all(
-        len(nonblank(c.text)) > 1 for c in chunks
-    )  # no one-line chunk such as a lone closing brace
-    assert (
-        chunks[0].symbols == ["Big", "SIZE"]
-        and "import java.util.List;" in chunks[0].text
-    )
+    assert all(len(nonblank(c.text)) > 1 for c in chunks)  # no one-line chunk such as a lone closing brace
+    assert chunks[0].symbols == ["Big", "SIZE"] and "import java.util.List;" in chunks[0].text
     assert chunks[-1].text.rstrip().endswith("}") and {"m8", "Big"} <= set(
         chunks[-1].symbols
     )  # the trailer joins the last member
-    assert [[s for s in c.symbols if s.startswith("m")] for c in chunks[1:]] == [
-        [f"m{i}"] for i in range(9)
-    ]
+    assert [[s for s in c.symbols if s.startswith("m")] for c in chunks[1:]] == [[f"m{i}"] for i in range(9)]
 
 
 def test_a_long_typescript_class_keeps_every_line_exactly_once():
@@ -612,10 +556,7 @@ def test_a_long_typescript_class_keeps_every_line_exactly_once():
     text = f"import {{ a }} from './a';\nexport class Big {{\n  static LIMIT = 3;\n{body}}}\n"
     chunks = chunks_of(text, path="big.ts")
     assert [line for c in chunks for line in nonblank(c.text)] == nonblank(text)
-    assert (
-        all(len(c.text.split("\n")) <= FILE_WINDOW_LINES for c in chunks)
-        and len(chunks) >= 9
-    )
+    assert all(len(c.text.split("\n")) <= FILE_WINDOW_LINES for c in chunks) and len(chunks) >= 9
     assert all(len(nonblank(c.text)) > 1 for c in chunks)
 
 
@@ -647,9 +588,7 @@ def test_small_neighbours_are_packed_but_keep_all_their_symbols():
     text = "\n\n".join(f"def f{i}():\n    return {i}" for i in range(10)) + "\n"
     chunks = chunks_of(text)
     assert 1 < len(chunks) < 10
-    assert sorted(s for c in chunks for s in c.symbols) == sorted(
-        f"f{i}" for i in range(10)
-    )
+    assert sorted(s for c in chunks for s in c.symbols) == sorted(f"f{i}" for i in range(10))
     assert [line for c in chunks for line in nonblank(c.text)] == nonblank(text)
 
 
@@ -664,18 +603,14 @@ def test_code_between_definitions_is_chunked_and_belongs_to_no_symbol():
     text = "\n".join(func("alpha", 24) + [""] + gap + [""] + func("beta", 24))
     chunks = chunks_of(text)
     between = [c for c in chunks if "setting = load()" in c.text]
-    assert (
-        len(between) == 1 and between[0].symbols == []
-    )  # a lowercase assignment is not a constant
+    assert len(between) == 1 and between[0].symbols == []  # a lowercase assignment is not a constant
     assert "code outside definitions" in between[0].context
 
 
 def test_a_language_without_a_parser_falls_back_to_fixed_windows():
     code = "def alpha():\n    return 1\n" + "x = 0\n" * 450
     chunks = chunks_of(code, extractor=NoSymbols())
-    assert len(chunks) == 3 and all(
-        c.symbols == [] for c in chunks
-    )  # 452 lines in 200-line windows
+    assert len(chunks) == 3 and all(c.symbols == [] for c in chunks)  # 452 lines in 200-line windows
     assert chunks[0].context == "svc/mod.py @ main (lines 1-200)"
     assert chunks_of("some text\n" * 5, path="notes.txt")[0].context.endswith(
         "(lines 1-5)"
@@ -705,15 +640,13 @@ def test_constant_names_are_symbols_of_the_chunk_that_holds_them():
     cls = ["class Tuning:", "    LIMIT = 2", ""] + [
         f"    def m{i}(self):\n        return {i}" for i in range(2)
     ]
-    text = "\n".join(
-        ["import os", "MAX_TRIES = 3", ""] + func("alpha", 24) + [""] + cls
-    )
+    text = "\n".join(["import os", "MAX_TRIES = 3", ""] + func("alpha", 24) + [""] + cls)
     chunks = chunks_of(text)
     by_text = {tuple(c.symbols): c for c in chunks}
     header = next(c for c in chunks if "MAX_TRIES = 3" in c.text)
-    assert (
-        {"MAX_TRIES", "alpha"} <= set(header.symbols) and "import os" in header.text
-    )  # the short header joined alpha; imports stay in the text
+    assert {"MAX_TRIES", "alpha"} <= set(
+        header.symbols
+    ) and "import os" in header.text  # the short header joined alpha; imports stay in the text
     holder = next(c for c in chunks if "LIMIT = 2" in c.text)
     assert {"Tuning", "LIMIT"} <= set(holder.symbols)
     assert by_text  # every chunk has a symbol set, possibly empty
@@ -761,9 +694,7 @@ def test_gitlab_chunks_carry_the_repository_in_one_normalised_form():
         "https://gitlab.example/group/repo.git/",
         "group/repo",
     ):
-        chunks = chunk_gitlab(
-            mr, "merge_request", "raw/gitlab/mr.json", project, TreeSitterSymbols()
-        )
+        chunks = chunk_gitlab(mr, "merge_request", "raw/gitlab/mr.json", project, TreeSitterSymbols())
         assert chunks and all(c.repo == "group/repo" for c in chunks)
     assert all(
         c.story_keys == [] for c in chunks
@@ -816,9 +747,7 @@ def test_a_minified_or_generated_file_gives_no_chunks_and_long_lines_never_make_
     }  # five very long lines
     chunks = chunk_gitlab_file(item, "raw/f", "g/r", NoSymbols())
     assert chunks and all(len(c.text) <= MAX_CODE_CHARS for c in chunks)
-    assert (
-        "".join(c.text.replace("\n", "") for c in chunks) == "x" * 150_000
-    )  # nothing lost
+    assert "".join(c.text.replace("\n", "") for c in chunks) == "x" * 150_000  # nothing lost
     assert [c.position for c in chunks] == list(range(len(chunks)))
 
 

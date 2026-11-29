@@ -66,9 +66,7 @@ def test_a_claim_extraction_call_may_return_more_than_an_answer():
         seen.append(json.loads(request.content)["max_tokens"])
         return httpx.Response(200, json={"content": [{"type": "text", "text": "ok"}]})
 
-    llm = AnthropicLLM(
-        "k", "m", client=httpx.Client(transport=httpx.MockTransport(handler))
-    )
+    llm = AnthropicLLM("k", "m", client=httpx.Client(transport=httpx.MockTransport(handler)))
     llm.complete("p", "answer")
     llm.complete("p", "claim_extraction")
     assert seen == [4096, 8192]
@@ -87,9 +85,7 @@ def test_no_temperature_is_sent_and_a_cut_or_refused_reply_raises():
         }
         return httpx.Response(200, json=body)
 
-    llm = AnthropicLLM(
-        "k", "m", client=httpx.Client(transport=httpx.MockTransport(handler))
-    )
+    llm = AnthropicLLM("k", "m", client=httpx.Client(transport=httpx.MockTransport(handler)))
     assert llm.complete("p", "answer") == "x"
     for _ in range(2):
         with pytest.raises(IncompleteReply):
@@ -122,10 +118,7 @@ BEARER = "Bear" + "er " + "c" * 30
 
 
 def test_each_kind_of_secret_is_redacted_whole_and_counted_by_kind():
-    text = (
-        f"aws {AWS_KEY} token {GITLAB_TOKEN} {KEY} "
-        f"Authorization: {BEARER} {ATLASSIAN_TOKEN} fine text"
-    )
+    text = f"aws {AWS_KEY} token {GITLAB_TOKEN} {KEY} Authorization: {BEARER} {ATLASSIAN_TOKEN} fine text"
     result = redact(text)
     assert result.counts == {
         "pem_private_key": 1,
@@ -139,7 +132,5 @@ def test_each_kind_of_secret_is_redacted_whole_and_counted_by_kind():
 
 
 def test_a_lone_private_key_header_is_redacted_and_look_alikes_are_left_alone():
-    assert redact(f"a lone -----BEGIN {PEM_LABEL}----- header").counts == {
-        "pem_private_key": 1
-    }
+    assert redact(f"a lone -----BEGIN {PEM_LABEL}----- header").counts == {"pem_private_key": 1}
     assert redact("the AKIA prefix alone and Bearer short").counts == {}

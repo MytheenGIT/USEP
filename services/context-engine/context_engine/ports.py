@@ -61,18 +61,14 @@ class SearchStore(Protocol):
         """
         ...
 
-    def chunks_by_id(
-        self, ids: list[str], principals: list[str]
-    ) -> list[dict[str, Any]]:
+    def chunks_by_id(self, ids: list[str], principals: list[str]) -> list[dict[str, Any]]:
         """chunk_id, parent_entity_id, context, source_type, evidence_ref, source_object_key, visible_principals,
         external_model_allowed (a row that leaves it out is treated as not allowed).
         No text: it is in the chunk text store, which the engine reads by evidence_ref after this access-checked call.
         """
         ...
 
-    def store_prompt(
-        self, trace_id: str, prompt_hash: str, prompt_text: str, readers: list[str]
-    ) -> None:
+    def store_prompt(self, trace_id: str, prompt_hash: str, prompt_text: str, readers: list[str]) -> None:
         """`readers` are the principals who may see every chunk in the prompt; only they (and audit administrators)
         may read the stored text back. Empty means nobody but audit administrators.
         """

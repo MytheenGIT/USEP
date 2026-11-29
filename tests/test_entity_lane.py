@@ -61,9 +61,7 @@ def entity_ids_for(question, directory=..., flt=None):
         directory = Directory()
     store = MemoryStore()
     _, scope = normalize_query(question)
-    lanes = search_lanes(
-        engine_deps(store, directory), "tenant-1", PROFILE, TEAM, question, scope, flt
-    )
+    lanes = search_lanes(engine_deps(store, directory), "tenant-1", PROFILE, TEAM, question, scope, flt)
     return lanes[3], store
 
 
@@ -107,16 +105,12 @@ def test_a_chunk_found_by_the_entity_lane_and_another_lane_outranks_one_found_by
 def test_the_answer_cites_the_entity_chunk_and_the_audit_event_counts_the_matches():
     store, audit = MemoryStore(), Audit()
     deps = engine_deps(store, Directory(), audit_factory=audit.factory, llm=CitingLLM())
-    answer = answer_question(
-        "PAY-123", "alice", TEAM, "tenant-1", deps, build_filter(sources=["git"])
-    )
+    answer = answer_question("PAY-123", "alice", TEAM, "tenant-1", deps, build_filter(sources=["git"]))
     ids = [s["chunk_id"] for s in answer.sources]
     assert (
         ids[0] == "c-mr" and "c-jira" not in ids
     )  # found by the entity lane too, so it ranks first; the filter still applies
-    assert (
-        next(r for r in audit.rows if r["action"] == "retrieved")["entity_matches"] == 1
-    )
+    assert next(r for r in audit.rows if r["action"] == "retrieved")["entity_matches"] == 1
 
 
 # ---------- tagging at ingest ----------
@@ -150,9 +144,7 @@ def test_tag_entities_sets_ids_and_version_with_one_lookup_per_source_object():
         ["PAY-123", "svc-pay"],
         [],
     ]
-    assert {c.ontology_version for c in chunks} == {"onto-1"} and tenants == [
-        "tenant-1"
-    ]
+    assert {c.ontology_version for c in chunks} == {"onto-1"} and tenants == ["tenant-1"]
     assert len(directory.lookups) == 3  # PAY-123 asked once for its two chunks
     chunks[0].entity_ids.append("changed")
     assert chunks[1].entity_ids == ["PAY-123"]  # chunks do not share one list

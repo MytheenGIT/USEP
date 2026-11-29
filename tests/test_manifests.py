@@ -112,17 +112,9 @@ def test_malformed_oversized_and_unrecognised_files_give_none_and_never_raise():
     assert parse_manifest("package.json", "{not json") is None
     assert parse_manifest("package.json", '["a list"]') is None
     assert parse_manifest("pyproject.toml", "[project\nbroken") is None
-    assert (
-        parse_manifest("pyproject.toml", '[project]\ndependencies = "not a list"')
-        is None
-    )
+    assert parse_manifest("pyproject.toml", '[project]\ndependencies = "not a list"') is None
     assert parse_manifest("pom.xml", "<project><dependencies>") is None
-    assert (
-        parse_manifest(
-            "package.json", '{"dependencies": {}}' + " " * MAX_MANIFEST_CHARS
-        )
-        is None
-    )
+    assert parse_manifest("package.json", '{"dependencies": {}}' + " " * MAX_MANIFEST_CHARS) is None
     assert parse_manifest("README.md", "# hi") is None
 
 
@@ -133,11 +125,7 @@ def test_xml_with_doctype_or_entities_is_refused():
 
 
 def test_lock_files_are_recognised_by_name():
-    assert (
-        is_lock_file("web/package-lock.json")
-        and is_lock_file("poetry.lock")
-        and is_lock_file("go.sum")
-    )
+    assert is_lock_file("web/package-lock.json") and is_lock_file("poetry.lock") and is_lock_file("go.sum")
     assert not is_lock_file("package.json")
 
 
@@ -158,12 +146,9 @@ def test_a_manifest_chunk_keeps_the_file_text_and_carries_the_package_names_as_s
     chunks = chunks_of("requirements.txt", "requests>=2.31\nfastapi\n")
     assert len(chunks) == 1
     assert (
-        chunks[0].symbols == ["fastapi", "requests"]
-        and "requests>=2.31" in chunks[0].text
+        chunks[0].symbols == ["fastapi", "requests"] and "requests>=2.31" in chunks[0].text
     )  # names are searchable text too
-    assert "dependency manifest pypi" in chunks[0].context and chunks[0].paths == [
-        "requirements.txt"
-    ]
+    assert "dependency manifest pypi" in chunks[0].context and chunks[0].paths == ["requirements.txt"]
 
 
 def test_a_gradle_kotlin_script_is_a_manifest_not_kotlin_code():
@@ -171,17 +156,12 @@ def test_a_gradle_kotlin_script_is_a_manifest_not_kotlin_code():
         "build.gradle.kts",
         'plugins { }\nfun helper() {}\ndependencies { implementation("io.ktor:ktor-server:2.3.0") }\n',
     )
-    assert chunks[0].symbols == [
-        "io.ktor:ktor-server"
-    ]  # no Kotlin definitions such as helper
+    assert chunks[0].symbols == ["io.ktor:ktor-server"]  # no Kotlin definitions such as helper
     assert "dependency manifest gradle" in chunks[0].context
 
 
 def test_lock_files_give_no_chunks():
-    assert (
-        chunks_of("web/package-lock.json", '{"dependencies": {"a": {"version": "1"}}}')
-        == []
-    )
+    assert chunks_of("web/package-lock.json", '{"dependencies": {"a": {"version": "1"}}}') == []
 
 
 def test_a_malformed_manifest_falls_back_to_plain_text_chunks():

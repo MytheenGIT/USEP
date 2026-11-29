@@ -94,50 +94,36 @@ _ECOSYSTEMS = {
     "gradle": "gradle",
     "csproj": "nuget",
 }
-_REQUIREMENT = re.compile(
-    r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(.*?)\s*(?:;.*)?$"
-)
+_REQUIREMENT = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]*\])?\s*(.*?)\s*(?:;.*)?$")
 _GRADLE = re.compile(
     r"""\b(api|implementation|compileOnly|runtimeOnly|testImplementation|testCompileOnly|testRuntimeOnly|"""
     r"""annotationProcessor|kapt|classpath|compile|runtime|testCompile)\s*\(?\s*["']([\w.-]+):([\w.-]+)(?::([\w.\[\],+()-]+))?["']"""
 )
-_DIRECT_REFERENCE = re.compile(
-    r"^\s*[A-Za-z0-9][\w.-]*\s*(?:\[[^\]]*\])?\s*@\s*\S+"
-)  # name @ https://...
+_DIRECT_REFERENCE = re.compile(r"^\s*[A-Za-z0-9][\w.-]*\s*(?:\[[^\]]*\])?\s*@\s*\S+")  # name @ https://...
 
 
 def _requirement(spec: str, scope: str) -> Dependency | None:
     spec = spec.split(" #", maxsplit=1)[0].strip()
     if not spec or spec.startswith("-"):
         return None
-    if "://" in spec and not _DIRECT_REFERENCE.match(
-        spec
-    ):  # git+ssh://... and plain URLs name no package
+    if "://" in spec and not _DIRECT_REFERENCE.match(spec):  # git+ssh://... and plain URLs name no package
         return None
     match = _REQUIREMENT.match(spec)
     if match is None:
         return None
     version = match.group(2).strip("() ")
-    return Dependency(
-        match.group(1), version if re.match(r"^[<>=!~]", version) else "", scope
-    )
+    return Dependency(match.group(1), version if re.match(r"^[<>=!~]", version) else "", scope)
 
 
 def _requirements(path: str, text: str) -> list[Dependency]:
-    scope = (
-        "dev" if re.search(r"dev|test", PurePosixPath(path).name.lower()) else "runtime"
-    )
+    scope = "dev" if re.search(r"dev|test", PurePosixPath(path).name.lower()) else "runtime"
     return [d for d in (_requirement(line, scope) for line in text.splitlines()) if d]
 
 
 def _strings(value: object, scope: str) -> list[Dependency]:
     if not isinstance(value, list):
         raise ValueError("expected a list of requirement strings")
-    return [
-        d
-        for d in (_requirement(item, scope) for item in value if isinstance(item, str))
-        if d
-    ]
+    return [d for d in (_requirement(item, scope) for item in value if isinstance(item, str)) if d]
 
 
 def _table(value: object, scope: str) -> list[Dependency]:
@@ -148,9 +134,7 @@ def _table(value: object, scope: str) -> list[Dependency]:
         if str(name).lower() == "python":
             continue
         version = (
-            spec
-            if isinstance(spec, str)
-            else (spec.get("version", "") if isinstance(spec, dict) else "")
+            spec if isinstance(spec, str) else (spec.get("version", "") if isinstance(spec, dict) else "")
         )
         out.append(Dependency(str(name), str(version), scope))
     return out
@@ -189,10 +173,7 @@ def _package_json(path: str, text: str) -> list[Dependency]:
             section = data[key]
             if not isinstance(section, dict):
                 raise ValueError(f"{key} is not an object")
-            out += [
-                Dependency(str(name), str(version), scope)
-                for name, version in section.items()
-            ]
+            out += [Dependency(str(name), str(version), scope) for name, version in section.items()]
     return out
 
 
@@ -251,15 +232,9 @@ def _child_text(element: ET.Element, name: str) -> str:
 def _pom(path: str, text: str) -> list[Dependency]:
     root = _xml_root(text)
     out: list[Dependency] = []
-    for block in (
-        c for c in root if _local(c.tag) in ("dependencies", "dependencyManagement")
-    ):
+    for block in (c for c in root if _local(c.tag) in ("dependencies", "dependencyManagement")):
         managed = _local(block.tag) == "dependencyManagement"
-        holders = (
-            [h for h in block if _local(h.tag) == "dependencies"]
-            if managed
-            else [block]
-        )
+        holders = [h for h in block if _local(h.tag) == "dependencies"] if managed else [block]
         for holder in holders:
             for dep in (d for d in holder if _local(d.tag) == "dependency"):
                 group, artifact = (
@@ -271,9 +246,7 @@ def _pom(path: str, text: str) -> list[Dependency]:
                         Dependency(
                             f"{group}:{artifact}" if group else artifact,
                             _child_text(dep, "version"),
-                            "managed"
-                            if managed
-                            else (_child_text(dep, "scope") or "runtime"),
+                            "managed" if managed else (_child_text(dep, "scope") or "runtime"),
                             token=artifact,
                         )
                     )  # group:artifact never appears literally in a pom
@@ -299,11 +272,7 @@ def _csproj(path: str, text: str) -> list[Dependency]:
     for ref in (e for e in root.iter() if _local(e.tag) == "PackageReference"):
         name = ref.get("Include") or ref.get("Update")
         if name:
-            out.append(
-                Dependency(
-                    name, ref.get("Version") or _child_text(ref, "Version"), "runtime"
-                )
-            )
+            out.append(Dependency(name, ref.get("Version") or _child_text(ref, "Version"), "runtime"))
     return out
 
 

@@ -32,9 +32,7 @@ class PromptSource:
     text: str
 
 
-def build_prompt(
-    question: str, sources: list[PromptSource], token_budget: int
-) -> tuple[str, list[str]]:
+def build_prompt(question: str, sources: list[PromptSource], token_budget: int) -> tuple[str, list[str]]:
     """Adds sources in rank order until the approximate budget is reached. Returns (prompt, included ids)."""
     included: list[str] = []
     blocks: list[str] = []
@@ -47,11 +45,7 @@ def build_prompt(
         used += cost
         blocks.append(block)
         included.append(src.chunk_id)
-    prompt = (
-        f"{INSTRUCTIONS}\n\nSources:\n"
-        + "\n\n".join(blocks)
-        + f"\n\nQuestion: {question}"
-    )
+    prompt = f"{INSTRUCTIONS}\n\nSources:\n" + "\n\n".join(blocks) + f"\n\nQuestion: {question}"
     return prompt, included
 
 
@@ -125,9 +119,7 @@ class Judge:
         prompt = JUDGE_PROMPT.format(source=source, claim=claim)
         if self._yes(self.fast, prompt, "judge"):
             return True
-        return self.strong is not None and self._yes(
-            self.strong, prompt, "judge_escalation"
-        )
+        return self.strong is not None and self._yes(self.strong, prompt, "judge_escalation")
 
     @staticmethod
     def _yes(llm: LLM, prompt: str, purpose: str) -> bool:

@@ -6,9 +6,7 @@ from typing import Protocol
 
 from usep.code_model import ParsedSource
 
-DEFAULT_MAX_TOKENS = (
-    4096  # an answer or a judge reply, with room for the model's thinking first
-)
+DEFAULT_MAX_TOKENS = 4096  # an answer or a judge reply, with room for the model's thinking first
 MAX_TOKENS_BY_PURPOSE = {
     "claim_extraction": 8192
 }  # up to 30 claims, each with a statement, a quote and terms

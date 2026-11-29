@@ -57,59 +57,42 @@ from usep.ports.models import (
 class PipelineDeps:
     """What the stages need. The store and the audit writer belong to other owners and are injected."""
 
-    repo_factory: Callable[
-        [str], EmbeddingStore
-    ]  # tenant_id -> embedding store, one per thread
-    audit_factory: Callable[
-        [str, str], AuditWriter
-    ]  # (component, tenant_id) -> audit writer
+    repo_factory: Callable[[str], EmbeddingStore]  # tenant_id -> embedding store, one per thread
+    audit_factory: Callable[[str, str], AuditWriter]  # (component, tenant_id) -> audit writer
     active_profile: EmbeddingProfile | None = None
     embedder_for: Callable[[EmbeddingProfile], Embedder] | None = None
-    symbols: SymbolExtractor = field(
-        default_factory=NoSymbols
-    )  # code-lane definitions; none by default
+    symbols: SymbolExtractor = field(default_factory=NoSymbols)  # code-lane definitions; none by default
     html: HtmlSections | None = None  # needed for Confluence pages
-    text_store_factory: Callable[[str], ChunkTextStore] | None = (
-        None  # tenant_id -> chunk text store (S3); none = fail closed
-    )
-    entity_directory_factory: Callable[[str], EntityDirectory] | None = (
-        None  # tenant_id -> directory; none = chunks untagged
-    )
-    raw_reader_factory: Callable[[str], RawObjectReader] | None = (
-        None  # tenant_id -> raw object reader; needed by process_raw_event
-    )
-    chunk_store_factory: Callable[[str], ChunkStore] | None = (
-        None  # tenant_id -> chunk metadata store; needed by process_raw_event
-    )
-    access_resolver_factory: Callable[[str], AccessResolver] | None = (
-        None  # tenant_id -> who may read what; none = every chunk stays closed (no reader, no external model)
-    )
-    link_store_factory: Callable[[str], LinkStore] | None = (
-        None  # tenant_id -> links found in raw objects; none = links are not resolved
-    )
+    # tenant_id -> chunk text store (S3); none = fail closed
+    text_store_factory: Callable[[str], ChunkTextStore] | None = None
+    # tenant_id -> directory; none = chunks untagged
+    entity_directory_factory: Callable[[str], EntityDirectory] | None = None
+    # tenant_id -> raw object reader; needed by process_raw_event
+    raw_reader_factory: Callable[[str], RawObjectReader] | None = None
+    # tenant_id -> chunk metadata store; needed by process_raw_event
+    chunk_store_factory: Callable[[str], ChunkStore] | None = None
+    # tenant_id -> who may read what; none = every chunk stays closed (no reader, no external model)
+    access_resolver_factory: Callable[[str], AccessResolver] | None = None
+    # tenant_id -> links found in raw objects; none = links are not resolved
+    link_store_factory: Callable[[str], LinkStore] | None = None
     module_roots: Mapping[str, str] = field(
         default_factory=dict
     )  # path prefix -> module name; none = no file-to-module links
     llm: LLM | None = None  # the model that extracts claims; none = no claims
-    claim_store_factory: Callable[[str], ClaimStore] | None = (
-        None  # tenant_id -> claims found in raw objects; none = no claims
-    )
-    code_observations_factory: Callable[[str], CodeObservations] | None = (
-        None  # tenant_id -> what the code shows; needed by check_conformance
-    )
-    conformance_store_factory: Callable[[str], ConformanceStore] | None = (
-        None  # tenant_id -> latest verdict per claim; needed by check_conformance
-    )
+    # tenant_id -> claims found in raw objects; none = no claims
+    claim_store_factory: Callable[[str], ClaimStore] | None = None
+    # tenant_id -> what the code shows; needed by check_conformance
+    code_observations_factory: Callable[[str], CodeObservations] | None = None
+    # tenant_id -> latest verdict per claim; needed by check_conformance
+    conformance_store_factory: Callable[[str], ConformanceStore] | None = None
     project_keys: Sequence[
         str
     ] = ()  # Jira project keys that count as story keys; none = any but known look-alikes
-    attachment_tools: AttachmentTools | None = (
-        None  # PDF, OCR and speech tools; none = attachments are skipped
-    )
+    # PDF, OCR and speech tools; none = attachments are skipped
+    attachment_tools: AttachmentTools | None = None
     adr_title: str = DEFAULT_ADR_TITLE  # a Confluence page whose title matches this is a decision record
-    review_event_store_factory: Callable[[str], ReviewEventStore] | None = (
-        None  # tenant_id -> append-only review events; none = review events are not captured
-    )
+    # tenant_id -> append-only review events; none = review events are not captured
+    review_event_store_factory: Callable[[str], ReviewEventStore] | None = None
 
 
 @dataclass
@@ -136,11 +119,7 @@ def process_item(
     `source_object_key` always stays the raw key, as the evidence a citation points at.
     """
     clean, counts = redact_payload(item.payload)
-    identity = (
-        f"{tenant_id}/{source}/{item.object_type}/{item.object_id}"
-        if tenant_id
-        else object_key
-    )
+    identity = f"{tenant_id}/{source}/{item.object_type}/{item.object_id}" if tenant_id else object_key
     chunks = _chunk(replace(item, payload=clean), source, identity, deps)
     for chunk in chunks:
         chunk.source_object_key = object_key
@@ -171,9 +150,7 @@ def tag_entities(chunks: list[Chunk], tenant_id: str, deps: PipelineDeps) -> Non
     if deps.entity_directory_factory is None:
         return
     directory = deps.entity_directory_factory(tenant_id)
-    by_parent: dict[
-        tuple[str, str], list[str]
-    ] = {}  # one lookup per source object, not per chunk
+    by_parent: dict[tuple[str, str], list[str]] = {}  # one lookup per source object, not per chunk
     for chunk in chunks:
         key = (chunk.source_type, chunk.parent_entity_id)
         if key not in by_parent:
@@ -182,9 +159,7 @@ def tag_entities(chunks: list[Chunk], tenant_id: str, deps: PipelineDeps) -> Non
         chunk.ontology_version = directory.version
 
 
-def write_chunk_text(
-    chunks: list[Chunk], tenant_id: str, trace_id: str, deps: PipelineDeps
-) -> None:
+def write_chunk_text(chunks: list[Chunk], tenant_id: str, trace_id: str, deps: PipelineDeps) -> None:
     """Writes the (already redacted) chunk text to the chunk text store and sets each chunk's evidence_ref.
 
     Call it after process_item and before the metadata rows are stored, so a row never points at missing text.
@@ -195,9 +170,7 @@ def write_chunk_text(
     refs = deps.text_store_factory(tenant_id).write(chunks)
     missing = [c.chunk_id for c in chunks if not refs.get(c.chunk_id)]
     if missing:
-        raise RuntimeError(
-            f"chunk text store returned no reference for {len(missing)} chunk(s)"
-        )
+        raise RuntimeError(f"chunk text store returned no reference for {len(missing)} chunk(s)")
     for chunk in chunks:
         chunk.evidence_ref = refs[chunk.chunk_id]
     deps.audit_factory("pipeline", tenant_id).record(
@@ -210,9 +183,7 @@ def write_chunk_text(
     )
 
 
-def _chunk(
-    item: SourceItem, source: str, object_key: str, deps: PipelineDeps
-) -> list[Chunk]:
+def _chunk(item: SourceItem, source: str, object_key: str, deps: PipelineDeps) -> list[Chunk]:
     if item.object_type == "attachment":
         return chunking.chunk_attachment(
             item.payload,
@@ -230,12 +201,8 @@ def _chunk(
     if source == "gitlab":
         project = item.payload.get("web_url", "").rsplit("/-/", 1)[0] or "project"
         if item.object_type == "file":
-            return chunking.chunk_gitlab_file(
-                item.payload, object_key, project, deps.symbols
-            )
-        return chunking.chunk_gitlab(
-            item.payload, item.object_type, object_key, project, deps.symbols
-        )
+            return chunking.chunk_gitlab_file(item.payload, object_key, project, deps.symbols)
+        return chunking.chunk_gitlab(item.payload, item.object_type, object_key, project, deps.symbols)
     if source == "figma":
         return chunking.chunk_figma(item.payload, object_key, item.object_id)
     return []
@@ -245,9 +212,7 @@ def _chunk(
 class RawResult:
     status: str  # processed | skipped | stale | erased
     chunks: int = 0  # chunks now stored for the object
-    removed: int = (
-        0  # chunk texts deleted because they were replaced or the object was erased
-    )
+    removed: int = 0  # chunk texts deleted because they were replaced or the object was erased
 
 
 def _owners_only(access: Access) -> Access:
@@ -266,15 +231,11 @@ def _present(acl: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in acl.items() if v not in ("", [], None)}
 
 
-def _capture_review_events(
-    event: RawObjectEvent, payload: dict[str, Any], deps: PipelineDeps
-) -> None:
+def _capture_review_events(event: RawObjectEvent, payload: dict[str, Any], deps: PipelineDeps) -> None:
     """Append the review events in the raw object. Independent of chunk versions: the store ignores events it has."""
     if deps.review_event_store_factory is None:
         return
-    events = review_events(
-        event.tenant_id, event.source, event.object_type, event.object_id, payload
-    )
+    events = review_events(event.tenant_id, event.source, event.object_type, event.object_id, payload)
     if not events:
         return
     store = deps.review_event_store_factory(event.tenant_id)
@@ -285,13 +246,9 @@ def _capture_review_events(
         store.close()
 
 
-def _store_links(
-    event: RawObjectEvent, payload: dict[str, Any], deps: PipelineDeps
-) -> None:
+def _store_links(event: RawObjectEvent, payload: dict[str, Any], deps: PipelineDeps) -> None:
     """Replace the links found in this source object. Runs only for a version the chunk store accepted."""
-    if deps.link_store_factory is None or not has_link_rules(
-        event.source, event.object_type
-    ):
+    if deps.link_store_factory is None or not has_link_rules(event.source, event.object_type):
         return
     links = resolve_links(
         event.source,
@@ -353,9 +310,7 @@ def _store_claims(
         )
         return
     digest = document_digest([c.text for c in allowed])
-    check = deps.claim_store_factory(
-        event.tenant_id
-    )  # opened and closed before the model is called
+    check = deps.claim_store_factory(event.tenant_id)  # opened and closed before the model is called
     try:
         unchanged = check.claims_digest(event.origin) == digest
     finally:
@@ -373,9 +328,7 @@ def _store_claims(
     page = payload["page"] if isinstance(payload.get("page"), dict) else payload
     title = page.get("title") if isinstance(page.get("title"), str) else event.object_id
     try:
-        extraction = extract_claims(
-            llm, event.origin, str(title), [c.text for c in allowed]
-        )
+        extraction = extract_claims(llm, event.origin, str(title), [c.text for c in allowed])
     except Exception as error:  # noqa: BLE001 - any model failure: audit it, keep the stored chunks
         _replace_claims(event, [], "", deps, version, unless_digest=digest)
         audit.record(
@@ -471,20 +424,14 @@ def _process_items(
     chunks: list[Chunk] = []
     redactions: dict[str, int] = {}
     tenant = event.tenant_id
-    resolver = (
-        deps.access_resolver_factory(tenant) if deps.access_resolver_factory else None
-    )
+    resolver = deps.access_resolver_factory(tenant) if deps.access_resolver_factory else None
     for source_item in items:
         item = replace(
             source_item,
             acl_hints={**source_item.acl_hints, **_present(event.source_acl)},
         )  # the connector's harvested ACL is the better source
-        processed = process_item(
-            item, event.source, event.object_key, deps, tenant_id=tenant
-        )
-        access = (
-            resolver.resolve(item, processed.redactions) if resolver else item.access
-        )
+        processed = process_item(item, event.source, event.object_key, deps, tenant_id=tenant)
+        access = resolver.resolve(item, processed.redactions) if resolver else item.access
         _apply_access(
             processed.chunks,
             _owners_only(access) if event.acl_ref == OWNERS_ONLY else access,
@@ -521,9 +468,7 @@ def _fail_closed(
     )
 
 
-def process_raw_event(
-    event: RawObjectEvent, trace_id: str, deps: PipelineDeps
-) -> RawResult:
+def process_raw_event(event: RawObjectEvent, trace_id: str, deps: PipelineDeps) -> RawResult:
     """One message from the queue: read the raw object, normalize, redact, chunk, store.
 
     Safe to run twice for the same message (SQS delivers at least once): chunk IDs are stable, the text store write is a
@@ -545,11 +490,7 @@ def process_raw_event(
     version does not stay readable under access its source may have tightened since. They are kept, not deleted, so a
     connector bug that sends malformed objects hides them until a good version arrives instead of erasing them.
     """
-    if (
-        deps.raw_reader_factory is None
-        or deps.chunk_store_factory is None
-        or deps.text_store_factory is None
-    ):
+    if deps.raw_reader_factory is None or deps.chunk_store_factory is None or deps.text_store_factory is None:
         raise RuntimeError("no raw reader, chunk store or chunk text store configured")
     tenant = event.tenant_id
     audit = deps.audit_factory("pipeline", tenant)
@@ -565,13 +506,9 @@ def process_raw_event(
         _capture_review_events(event, raw.payload, deps)
         try:
             items = (
-                attachment_items(
-                    event.source, event.object_id, raw.payload, deps.attachment_tools
-                )
+                attachment_items(event.source, event.object_id, raw.payload, deps.attachment_tools)
                 if event.object_type == "attachment"
-                else normalize(
-                    event.source, event.object_type, event.object_id, raw.payload
-                )
+                else normalize(event.source, event.object_type, event.object_id, raw.payload)
             )
             chunks, redactions = _process_items(items, event, deps)
         except ValueError as error:
@@ -592,7 +529,9 @@ def process_raw_event(
             removed = store.delete_object_chunks(event.origin, event.object_key)
             # claims and links, then texts, then the commit: a failure before the commit leaves the rows and their
             # texts for the retry; a failed commit leaves rows without text, which embed_pending sets aside
-            if removed:  # the live version was erased; an older version's erasure leaves the live claims alone
+            if (
+                removed
+            ):  # the live version was erased; an older version's erasure leaves the live claims alone
                 _clear_derived(event, deps)
             text_store.delete(removed)
             store.commit()
@@ -644,13 +583,9 @@ def process_raw_event(
             unused = [
                 ref for ref in result.removed_refs if ref not in kept
             ]  # never delete a text the new chunks still use
-        text_store.delete(
-            unused
-        )  # still under the lock: no other version can make these live meanwhile
+        text_store.delete(unused)  # still under the lock: no other version can make these live meanwhile
         if result.status != "stale":
-            _store_links(
-                event, raw.payload, deps
-            )  # under the lock: only the live version writes links
+            _store_links(event, raw.payload, deps)  # under the lock: only the live version writes links
     finally:
         store.close()
     if result.status == "stale":
@@ -710,9 +645,7 @@ def check_conformance(
     return counts
 
 
-MISSING_TEXT_ALARM = (
-    10  # a batch of at least this many chunks with no text at all stops the run
-)
+MISSING_TEXT_ALARM = 10  # a batch of at least this many chunks with no text at all stops the run
 
 
 def embed_pending(deps: PipelineDeps, tenant_id: str, trace_id: str) -> int:
@@ -736,14 +669,14 @@ def embed_pending(deps: PipelineDeps, tenant_id: str, trace_id: str) -> int:
         text_store = deps.text_store_factory(tenant_id)
         audit = deps.audit_factory("pipeline", tenant_id)
         total = 0
-        skipped: list[
-            str
-        ] = []  # chunks the embedding service rejected, left out of the queue for this run
+        skipped: list[str] = []  # chunks the embedding service rejected, left out of the queue for this run
         while True:
             pending = repo.pending_chunks(profile, exclude=skipped)
             if not pending:
                 break
-            if profile.external:  # the store should not return these; one that slips through is still not sent
+            if (
+                profile.external
+            ):  # the store should not return these; one that slips through is still not sent
                 for chunk in pending:
                     if not chunk.external_model_allowed:
                         skipped.append(chunk.chunk_id)
@@ -762,9 +695,7 @@ def embed_pending(deps: PipelineDeps, tenant_id: str, trace_id: str) -> int:
             # never embed a chunk without its text, and never skip it silently; one such row (an erasure whose commit
             # failed after its texts were deleted) must not stop the tenant's queue, but a batch with no text at all
             # means the text store is wrong (another bucket or prefix), so that stops the run
-            if len(pending) >= MISSING_TEXT_ALARM and not any(
-                c.evidence_ref in texts for c in pending
-            ):
+            if len(pending) >= MISSING_TEXT_ALARM and not any(c.evidence_ref in texts for c in pending):
                 raise RuntimeError(
                     f"chunk text missing for all {len(pending)} chunks of a batch; check the text store"
                 )
@@ -785,9 +716,7 @@ def embed_pending(deps: PipelineDeps, tenant_id: str, trace_id: str) -> int:
             inputs = [f"{c.context}\n{texts[c.evidence_ref]}" for c in pending]
             try:
                 vectors = embedder.embed(inputs)
-            except (
-                EmbeddingInputError
-            ):  # something in this batch was rejected: find it, embed the rest
+            except EmbeddingInputError:  # something in this batch was rejected: find it, embed the rest
                 kept, vectors = [], []
                 for item, text in zip(pending, inputs, strict=True):
                     try:

@@ -13,16 +13,8 @@ from datetime import UTC, datetime
 
 def new_id() -> uuid.UUID:
     ms = time.time_ns() // 1_000_000
-    rand = int.from_bytes(
-        os.urandom(10)
-    )  # 80 random bits: 12 for rand_a, 62 for rand_b
-    value = (
-        (ms << 80)
-        | (0x7 << 76)
-        | ((rand >> 68) << 64)
-        | (0b10 << 62)
-        | (rand & ((1 << 62) - 1))
-    )
+    rand = int.from_bytes(os.urandom(10))  # 80 random bits: 12 for rand_a, 62 for rand_b
+    value = (ms << 80) | (0x7 << 76) | ((rand >> 68) << 64) | (0b10 << 62) | (rand & ((1 << 62) - 1))
     return uuid.UUID(int=value)
 
 

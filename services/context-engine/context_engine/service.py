@@ -33,24 +33,17 @@ log = logging.getLogger(__name__)
 class EngineDeps:
     """What the context engine needs. The stores and the audit writer belong to other owners and are injected."""
 
-    repo_factory: Callable[
-        [str], SearchStore
-    ]  # tenant_id -> search store, one per thread
-    audit_factory: Callable[
-        [str, str], AuditWriter
-    ]  # (component, tenant_id) -> audit writer
+    repo_factory: Callable[[str], SearchStore]  # tenant_id -> search store, one per thread
+    audit_factory: Callable[[str, str], AuditWriter]  # (component, tenant_id) -> audit writer
     active_profile: EmbeddingProfile | None = None
     embedder_for: Callable[[EmbeddingProfile], Embedder] | None = None
-    text_store_factory: Callable[[str], ChunkTextStore] | None = (
-        None  # tenant_id -> chunk text store (S3); none = refuse
-    )
-    entity_directory_factory: Callable[[str], EntityDirectory] | None = (
-        None  # tenant_id -> directory; none = no entity lane
-    )
+    # tenant_id -> chunk text store (S3); none = refuse
+    text_store_factory: Callable[[str], ChunkTextStore] | None = None
+    # tenant_id -> directory; none = no entity lane
+    entity_directory_factory: Callable[[str], EntityDirectory] | None = None
     llm: LLM | None = None
-    judge: Callable[[str, str], bool] | None = (
-        None  # see answer.Judge; None leaves numeric claims needs_judge
-    )
+    # see answer.Judge; None leaves numeric claims needs_judge
+    judge: Callable[[str, str], bool] | None = None
     token_budget: int = 6000
     top_k: int = 8
 
@@ -63,7 +56,8 @@ class Answer:
     partially_supported: bool
     unsupported: list[dict[str, Any]]
     sources: list[dict[str, Any]]
-    failed: bool = False  # a search, embedding or model service failed (an outage), as opposed to no supported answer
+    # a search, embedding or model service failed (an outage), as opposed to no supported answer
+    failed: bool = False
     withheld: int = 0  # matching chunks kept out of the prompt because they may not go to an external model
 
 
@@ -108,9 +102,7 @@ def search_lanes(
 
     def code() -> list[str]:
         return on_repo(
-            lambda r: r.code_ids(
-                principals, query_terms(text), scope.paths, scope.shas, limit, flt
-            )
+            lambda r: r.code_ids(principals, query_terms(text), scope.paths, scope.shas, limit, flt)
         )
 
     def entity() -> list[str]:
@@ -120,16 +112,10 @@ def search_lanes(
         direct = list(dict.fromkeys(directory.resolve(text)))[:MAX_ENTITIES]
         if not direct:
             return []
-        related = list(
-            dict.fromkeys(direct + directory.neighbours(direct, ENTITY_HOPS))
-        )[:MAX_ENTITIES]
-        return on_repo(
-            lambda r: r.entity_lane_ids(principals, direct, related, limit, flt)
-        )
+        related = list(dict.fromkeys(direct + directory.neighbours(direct, ENTITY_HOPS)))[:MAX_ENTITIES]
+        return on_repo(lambda r: r.entity_lane_ids(principals, direct, related, limit, flt))
 
-    lanes = (semantic, keyword, code) + (
-        (entity,) if deps.entity_directory_factory else ()
-    )
+    lanes = (semantic, keyword, code) + ((entity,) if deps.entity_directory_factory else ())
     with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
         futures = [pool.submit(lane) for lane in lanes]
         results = [f.result() for f in futures]
@@ -165,9 +151,7 @@ def answer_question(
     audit = deps.audit_factory("context_engine", tenant_id)
     audit.record(trace_id, requester, "question_asked", "query", trace_id)
     try:
-        return _answer(
-            question, requester, principals, tenant_id, deps, flt, trace_id, audit
-        )
+        return _answer(question, requester, principals, tenant_id, deps, flt, trace_id, audit)
     except Exception as exc:
         log.exception("question %s failed", trace_id)
         audit.record(
@@ -237,18 +221,14 @@ def _answer(
     )
     with _store(deps, tenant_id) as repo:
         rows = repo.chunks_by_id(
-            list(
-                set(semantic_ids) | set(keyword_ids) | set(code_ids) | set(entity_ids)
-            ),
+            list(set(semantic_ids) | set(keyword_ids) | set(code_ids) | set(entity_ids)),
             principals,
         )
     # A chunk the source says may not leave for an external model never reaches the prompt. It is taken out before
     # fusion, so the top results are filled with chunks that can be used. A row that does not say counts as blocked.
     external = getattr(deps.llm, "external", True)
     blocked = (
-        {r["chunk_id"] for r in rows if not r.get("external_model_allowed", False)}
-        if external
-        else set()
+        {r["chunk_id"] for r in rows if not r.get("external_model_allowed", False)} if external else set()
     )
     parent_of = {r["chunk_id"]: r["parent_entity_id"] for r in rows}
 
@@ -267,15 +247,10 @@ def _answer(
     # The rows passed the tenant and access predicate. Only now is text read, and only for the chunks that made the
     # cut, so a reference the caller may not see is never fetched. A chunk whose text cannot be read is dropped.
     by_id = {r["chunk_id"]: r for r in rows}
-    texts = deps.text_store_factory(tenant_id).read(
-        [by_id[cid]["evidence_ref"] for cid, _ in ranked]
-    )
+    texts = deps.text_store_factory(tenant_id).read([by_id[cid]["evidence_ref"] for cid, _ in ranked])
     unreadable = [cid for cid, _ in ranked if by_id[cid]["evidence_ref"] not in texts]
     ranked = [(cid, s) for cid, s in ranked if by_id[cid]["evidence_ref"] in texts]
-    by_id = {
-        cid: {**by_id[cid], "text": texts[by_id[cid]["evidence_ref"]]}
-        for cid, _ in ranked
-    }
+    by_id = {cid: {**by_id[cid], "text": texts[by_id[cid]["evidence_ref"]]} for cid, _ in ranked}
     audit.record(
         trace_id,
         requester,
@@ -337,12 +312,10 @@ def _answer(
         included=included,
         prompt_hash=ans.prompt_hash(prompt),
     )
-    with (
-        _store(deps, tenant_id) as repo
-    ):  # saved before the model call, so a failed call still leaves its prompt on record
-        repo.store_prompt(
-            trace_id, ans.prompt_hash(prompt), prompt, _readers(by_id, included)
-        )
+    with _store(
+        deps, tenant_id
+    ) as repo:  # saved before the model call, so a failed call still leaves its prompt on record
+        repo.store_prompt(trace_id, ans.prompt_hash(prompt), prompt, _readers(by_id, included))
         repo.commit()
 
     claims, raw = ans.generate_claims(deps.llm, prompt)
@@ -381,9 +354,7 @@ def _answer(
         judge_calls.append(1)
         return judge(claim, source) if judge is not None else False
 
-    verdicts = validate(
-        claims, retrieved, principal_set, judge=counted_judge if deps.judge else None
-    )
+    verdicts = validate(claims, retrieved, principal_set, judge=counted_judge if deps.judge else None)
     if judge_calls:
         audit.record(
             trace_id,

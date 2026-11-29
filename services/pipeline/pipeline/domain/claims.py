@@ -49,9 +49,7 @@ _JSON = re.compile(r"\{.*\}", re.DOTALL)
 
 @dataclass(frozen=True)
 class Claim:
-    claim_id: (
-        str  # stable: the same claim in the same object keeps its ID across versions
-    )
+    claim_id: str  # stable: the same claim in the same object keeps its ID across versions
     origin: str  # source/object_type/object_id
     kind: str
     subject: str
@@ -70,9 +68,7 @@ class Extraction:
 
 def document_digest(texts: Sequence[str]) -> str:
     """Identifies what the model would be asked: the prompt version and the text. Equal digest, equal claims."""
-    return hashlib.sha256(
-        f"{PROMPT_VERSION}\n{chr(10).join(texts)}".encode()
-    ).hexdigest()
+    return hashlib.sha256(f"{PROMPT_VERSION}\n{chr(10).join(texts)}".encode()).hexdigest()
 
 
 def wants_claims(
@@ -87,10 +83,7 @@ def wants_claims(
     if source == "confluence" and object_type == "page":
         page = payload["page"] if isinstance(payload.get("page"), dict) else payload
         title = page.get("title")
-        return (
-            isinstance(title, str)
-            and re.search(adr_title, title, re.IGNORECASE) is not None
-        )
+        return isinstance(title, str) and re.search(adr_title, title, re.IGNORECASE) is not None
     return False
 
 
@@ -101,9 +94,7 @@ def _squash(text: str) -> str:
 def _claim_from(origin: str, raw: Any, document: str) -> Claim | None:
     if not isinstance(raw, dict):
         return None
-    kind, subject, statement, quote = (
-        raw.get(k) for k in ("kind", "subject", "statement", "quote")
-    )
+    kind, subject, statement, quote = (raw.get(k) for k in ("kind", "subject", "statement", "quote"))
     terms, checkable = raw.get("terms", []), raw.get("checkable", True)
     if (
         kind not in KINDS
@@ -119,26 +110,16 @@ def _claim_from(origin: str, raw: Any, document: str) -> Claim | None:
     subject, statement, quote = subject.strip(), statement.strip(), quote.strip()
     if not subject or not statement or not quote:
         return None
-    if (
-        len(statement) > MAX_STATEMENT
-        or len(quote) > MAX_QUOTE
-        or _squash(quote) not in document
-    ):
+    if len(statement) > MAX_STATEMENT or len(quote) > MAX_QUOTE or _squash(quote) not in document:
         return None  # an invented or oversized quote: not traceable to the source
-    kept = tuple(
-        dict.fromkeys(
-            t.strip() for t in terms if t.strip() and len(t.strip()) <= MAX_TERM
-        )
-    )[:MAX_TERMS]
-    digest = hashlib.sha256(
-        f"{origin}|{kind}|{_squash(statement)}".encode()
-    ).hexdigest()[:32]
+    kept = tuple(dict.fromkeys(t.strip() for t in terms if t.strip() and len(t.strip()) <= MAX_TERM))[
+        :MAX_TERMS
+    ]
+    digest = hashlib.sha256(f"{origin}|{kind}|{_squash(statement)}".encode()).hexdigest()[:32]
     return Claim(digest, origin, kind, subject, statement, quote, kept, checkable)
 
 
-def parse_reply(
-    origin: str, reply: str, document: str
-) -> tuple[list[Claim], int] | None:
+def parse_reply(origin: str, reply: str, document: str) -> tuple[list[Claim], int] | None:
     """(claims, dropped) or None when the reply is not the schema at all."""
     match = _JSON.search(reply)
     if not match:
@@ -161,9 +142,7 @@ def parse_reply(
     return list(claims.values()), dropped
 
 
-def extract_claims(
-    llm: LLM, origin: str, title: str, texts: Sequence[str]
-) -> Extraction | None:
+def extract_claims(llm: LLM, origin: str, title: str, texts: Sequence[str]) -> Extraction | None:
     """Ask the model for the claims in an object's text. None when two tries give no valid reply."""
     document = "\n\n".join(texts)
     truncated = len(document) > MAX_PROMPT_CHARS

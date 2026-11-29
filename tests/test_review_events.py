@@ -21,10 +21,7 @@ def mr(**extra):
 
 
 def kinds(payload, tenant=T):
-    return [
-        (e.kind, e.detail)
-        for e in review_events(tenant, "gitlab", "merge_request", "7!1", payload)
-    ]
+    return [(e.kind, e.detail) for e in review_events(tenant, "gitlab", "merge_request", "7!1", payload)]
 
 
 def test_a_comment_after_a_push_opens_the_next_review_round():
@@ -111,15 +108,11 @@ class MemoryReviewStore:
 def test_the_worker_appends_review_events_once_however_often_the_message_arrives():
     ev = event(object_id="7!1", source="gitlab", object_type="merge_request")
     payload = mr(notes=[{"id": 1, "system": False}])
-    payload["merge_request"]["web_url"] = (
-        "https://gitlab.example/g/r/-/merge_requests/1"
-    )
+    payload["merge_request"]["web_url"] = "https://gitlab.example/g/r/-/merge_requests/1"
     world = World({ev.object_key: RawObject(payload, "v1")})
     store = MemoryReviewStore()
     deps = world.deps()
-    deps = PipelineDeps(
-        **{**deps.__dict__, "review_event_store_factory": lambda t: store}
-    )
+    deps = PipelineDeps(**{**deps.__dict__, "review_event_store_factory": lambda t: store})
     process_raw_event(ev, "t", deps)
     process_raw_event(ev, "t", deps)
     assert len(store.events) == 1 and store.closed == 2
@@ -128,9 +121,7 @@ def test_the_worker_appends_review_events_once_however_often_the_message_arrives
 def test_without_a_review_store_nothing_is_captured_and_the_chunks_still_come_out():
     ev = event(object_id="7!1", source="gitlab", object_type="merge_request")
     payload = mr(notes=[{"id": 1, "system": False}])
-    payload["merge_request"]["web_url"] = (
-        "https://gitlab.example/g/r/-/merge_requests/1"
-    )
+    payload["merge_request"]["web_url"] = "https://gitlab.example/g/r/-/merge_requests/1"
     world = World({ev.object_key: RawObject(payload, "v1")})
     process_raw_event(ev, "t", world.deps())
     assert "gitlab/merge_request/7!1" in world.stores[T].rows
@@ -139,15 +130,9 @@ def test_without_a_review_store_nothing_is_captured_and_the_chunks_still_come_ou
 def test_rounds_follow_the_real_time_when_notes_and_commits_use_different_offsets():
     payload = mr(
         notes=[{"id": 1, "created_at": "2026-01-01T10:00:00Z", "system": False}],
-        commits=[
-            {"id": "a", "created_at": "2026-01-01T12:30:00+03:00"}
-        ],  # 09:30 UTC: before the note
+        commits=[{"id": "a", "created_at": "2026-01-01T12:30:00+03:00"}],  # 09:30 UTC: before the note
     )
     assert [d["round"] for _, d in kinds(payload)] == [1]
-    payload["commits"][0]["created_at"] = (
-        "2026-01-01T14:00:00+03:00"  # 11:00 UTC: after it
-    )
-    payload["notes"].append(
-        {"id": 2, "created_at": "2026-01-01T12:00:00Z", "system": False}
-    )
+    payload["commits"][0]["created_at"] = "2026-01-01T14:00:00+03:00"  # 11:00 UTC: after it
+    payload["notes"].append({"id": 2, "created_at": "2026-01-01T12:00:00Z", "system": False})
     assert [d["round"] for _, d in kinds(payload)] == [1, 2]

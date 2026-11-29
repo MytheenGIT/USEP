@@ -81,9 +81,7 @@ class MemoryStore:
             set(),
             False,
         )  # chunk IDs not for external models; rows that leave the flag out
-        self.opened = self.closed = (
-            0  # stores handed out and closed, counted through the factory
-        )
+        self.opened = self.closed = 0  # stores handed out and closed, counted through the factory
 
     def _visible(self, principals, flt):
         out = []
@@ -119,14 +117,8 @@ class MemoryStore:
 
     def entity_lane_ids(self, principals, direct, related, limit, flt=None):
         self.calls.append(("entity", flt))
-        hits = [
-            c
-            for c in self._visible(principals, flt)
-            if set(c.get("entity_ids", [])) & set(related)
-        ]
-        hits.sort(
-            key=lambda c: not set(c["entity_ids"]) & set(direct)
-        )  # stable: direct matches first
+        hits = [c for c in self._visible(principals, flt) if set(c.get("entity_ids", [])) & set(related)]
+        hits.sort(key=lambda c: not set(c["entity_ids"]) & set(direct))  # stable: direct matches first
         return [c["chunk_id"] for c in hits][:limit]
 
     def chunks_by_id(self, ids, principals):
@@ -135,11 +127,7 @@ class MemoryStore:
             {
                 **{k: v for k, v in c.items() if k != "text"},
                 "evidence_ref": ref_of(c["chunk_id"]),
-                **(
-                    {}
-                    if self.omit_egress
-                    else {"external_model_allowed": c["chunk_id"] not in self.blocked}
-                ),
+                **({} if self.omit_egress else {"external_model_allowed": c["chunk_id"] not in self.blocked}),
             }
             for c in self._visible(principals, None)
             if c["chunk_id"] in ids
@@ -189,9 +177,7 @@ class CitingLLM:
             )  # stores still open while the model runs
         first = re.search(r"\[id=([^ |\]]+)[^\]]*\]\n([^\n]+)", prompt)
         words = " ".join(first.group(2).split()[:4])
-        return (
-            f'{{"claims": [{{"text": "{words}", "chunk_ids": ["{first.group(1)}"]}}]}}'
-        )
+        return f'{{"claims": [{{"text": "{words}", "chunk_ids": ["{first.group(1)}"]}}]}}'
 
 
 def ask(
@@ -230,9 +216,7 @@ def source_ids(answer):
 
 def test_a_story_key_in_the_question_is_not_a_filter_so_the_merge_request_chunk_is_still_found():
     answer, store, audit = ask("which merge request implemented PAY-123?")
-    assert "c-mr" in source_ids(
-        answer
-    )  # the chunk that only mentions the key in its text is not lost
+    assert "c-mr" in source_ids(answer)  # the chunk that only mentions the key in its text is not lost
     assert all(flt.is_empty() for _, flt in store.calls)
     retrieved = next(r for r in audit.rows if r["action"] == "retrieved")
     assert retrieved["filters"] == {"sources": 0, "repos": 0, "stories": 0}
@@ -242,28 +226,20 @@ def test_the_same_filter_reaches_all_three_lanes():
     flt = build_filter(stories=["PAY-123"])
     _, store, _ = ask("which merge request implemented PAY-123?", flt)
     assert sorted(lane for lane, _ in store.calls) == ["code", "keyword", "semantic"]
-    assert all(
-        f == flt for _, f in store.calls
-    )  # a lane left unfiltered would leak through the fusion
+    assert all(f == flt for _, f in store.calls)  # a lane left unfiltered would leak through the fusion
 
 
 def test_a_story_filter_restricts_to_that_issues_own_chunks():
-    answer, _, _ = ask(
-        "which merge request implemented PAY-123?", build_filter(stories=["PAY-123"])
-    )
+    answer, _, _ = ask("which merge request implemented PAY-123?", build_filter(stories=["PAY-123"]))
     assert source_ids(answer) == {
         "c-jira"
     }  # the merge request is not linked to the story yet (link resolver)
 
 
 def test_source_and_repo_filters_narrow_and_a_repo_excludes_jira_and_confluence():
-    only_git, _, _ = ask(
-        "invoice", build_filter(sources=["git"])
-    )  # git is an alias for gitlab
+    only_git, _, _ = ask("invoice", build_filter(sources=["git"]))  # git is an alias for gitlab
     assert source_ids(only_git) == {"c-mr", "c-other"}
-    one_repo, _, _ = ask(
-        "invoice", build_filter(repos=["https://gitlab.example/group/repo.git"])
-    )
+    one_repo, _, _ = ask("invoice", build_filter(repos=["https://gitlab.example/group/repo.git"]))
     assert source_ids(one_repo) == {"c-mr"}
     unfiltered, _, _ = ask("invoice")
     assert source_ids(unfiltered) == {
@@ -275,9 +251,7 @@ def test_source_and_repo_filters_narrow_and_a_repo_excludes_jira_and_confluence(
 
 
 def test_filters_that_match_nothing_refuse_and_the_filter_is_logged_with_the_query():
-    answer, store, audit = ask(
-        "invoice", build_filter(sources=["jira"], repos=["group/repo"])
-    )
+    answer, store, audit = ask("invoice", build_filter(sources=["jira"], repos=["group/repo"]))
     assert answer.refused and not answer.sources
     assert store.logged[-1]["filters"] == {
         "sources": ["jira"],
@@ -304,17 +278,11 @@ def test_a_filter_never_widens_access():
 def test_text_is_read_from_the_text_store_only_for_visible_chunks_that_made_the_cut():
     texts = text_store()
     answer, _, _ = ask("invoice", build_filter(sources=["jira"]), texts=texts)
-    assert source_ids(answer) == {"c-jira"} and answer.sources[0]["text"].startswith(
-        "Rounding rule"
-    )
-    assert texts.reads == [
-        [ref_of("c-jira")]
-    ]  # the filtered-out chunks' references were never fetched
+    assert source_ids(answer) == {"c-jira"} and answer.sources[0]["text"].startswith("Rounding rule")
+    assert texts.reads == [[ref_of("c-jira")]]  # the filtered-out chunks' references were never fetched
     hidden = text_store()
     refused, _, _ = ask("invoice", principals=["team-b"], texts=hidden)
-    assert refused.refused and hidden.reads == [
-        []
-    ]  # no visible chunk: no reference, so nothing is read
+    assert refused.refused and hidden.reads == [[]]  # no visible chunk: no reference, so nothing is read
 
 
 def test_a_chunk_whose_text_cannot_be_read_is_dropped_and_counted_never_cited_blind():
@@ -329,9 +297,7 @@ def test_a_chunk_whose_text_cannot_be_read_is_dropped_and_counted_never_cited_bl
 def test_without_a_text_store_the_engine_refuses_instead_of_answering_without_text():
     answer, store, audit = ask("invoice", with_text_store=False)
     assert answer.refused and store.calls == []  # no search ran
-    assert next(r for r in audit.rows if r["action"] == "refused")["reason"].endswith(
-        "chunk text store"
-    )
+    assert next(r for r in audit.rows if r["action"] == "refused")["reason"].endswith("chunk text store")
 
 
 def test_search_lanes_treats_a_missing_filter_as_empty():
@@ -355,9 +321,7 @@ def test_every_store_is_closed_and_none_is_open_while_the_model_runs():
     assert store.llm.open_during_call and set(store.llm.open_during_call) == {
         0
     }  # the model call never holds a connection
-    refused, store, _ = ask(
-        "invoice", principals=["team-b"]
-    )  # nothing visible: a refusal path
+    refused, store, _ = ask("invoice", principals=["team-b"])  # nothing visible: a refusal path
     assert refused.refused and store.opened == store.closed
     refused, store, _ = ask("invoice", with_text_store=False)
     assert refused.refused and store.opened == store.closed
@@ -377,19 +341,14 @@ def test_a_failing_model_embedding_or_text_service_is_a_recorded_refusal_with_ev
     assert (
         event["reason"] == "service error" and event["error"] == "ConnectionError"
     )  # the type only, never the message
-    assert (
-        store.prompts
-    )  # the prompt was stored before the model call, so the failure leaves it on record
+    assert store.prompts  # the prompt was stored before the model call, so the failure leaves it on record
 
     def broken_embedder(profile):
         raise TimeoutError("embedding service down")
 
     answer, store, audit = ask("invoice", embedder=broken_embedder)
     assert answer.failed and store.opened == store.closed
-    assert (
-        next(r for r in audit.rows if r["action"] == "refused")["error"]
-        == "TimeoutError"
-    )
+    assert next(r for r in audit.rows if r["action"] == "refused")["error"] == "TimeoutError"
 
     class BrokenTexts(MemoryTextStore):
         def read(self, refs):
@@ -425,15 +384,11 @@ def test_the_stored_prompt_is_readable_only_by_principals_who_may_see_every_chun
 def test_a_chunk_not_allowed_for_external_models_never_reaches_the_prompt_or_the_text_store():
     texts = text_store()
     answer, store, audit = ask("invoice", texts=texts, blocked={"c-mr"})
-    assert (
-        not answer.refused and source_ids(answer) and "c-mr" not in source_ids(answer)
-    )
+    assert not answer.refused and source_ids(answer) and "c-mr" not in source_ids(answer)
     assert answer.withheld == 1
     fetched = [ref for reads in texts.reads for ref in reads]
     assert ref_of("c-mr") not in fetched  # its text was never even fetched
-    assert all(
-        "Implemented the invoice rounding rule" not in p for p, _ in store.prompts
-    )
+    assert all("Implemented the invoice rounding rule" not in p for p, _ in store.prompts)
     retrieved = next(r for r in audit.rows if r["action"] == "retrieved")
     assert retrieved["egress_withheld"] == 1 and "c-mr" not in retrieved["chunk_ids"]
 
@@ -441,16 +396,8 @@ def test_a_chunk_not_allowed_for_external_models_never_reaches_the_prompt_or_the
 def test_when_every_match_is_blocked_the_engine_refuses_and_builds_no_prompt():
     everything = {"c-jira", "c-mr", "c-wiki", "c-other"}
     answer, store, audit = ask("invoice", blocked=everything)
-    assert (
-        answer.refused
-        and answer.withheld == 4
-        and not answer.sources
-        and store.prompts == []
-    )
-    assert (
-        "external model"
-        in next(r for r in audit.rows if r["action"] == "refused")["reason"]
-    )
+    assert answer.refused and answer.withheld == 4 and not answer.sources and store.prompts == []
+    assert "external model" in next(r for r in audit.rows if r["action"] == "refused")["reason"]
 
 
 def test_an_in_network_model_may_use_chunks_that_are_blocked_for_external_models():
@@ -459,9 +406,7 @@ def test_an_in_network_model_may_use_chunks_that_are_blocked_for_external_models
 
 
 def test_a_row_that_does_not_say_whether_it_may_leave_is_treated_as_blocked():
-    answer, _, _ = ask(
-        "invoice", omit_egress=True
-    )  # an external model, and no flag on any row
+    answer, _, _ = ask("invoice", omit_egress=True)  # an external model, and no flag on any row
     assert answer.refused and answer.withheld == 4
     in_network, _, _ = ask("invoice", omit_egress=True, external_llm=False)
     assert not in_network.refused  # an in-network model is not restricted

@@ -23,9 +23,7 @@ REJECTED_INPUT = {
 # text-embedding-3 takes at most 8,191 tokens per input and 300,000 per request. Tokens are estimated at 2 characters
 # each, which is safe for code, JSON and English. shortcut: text in scripts with fewer characters per token (CJK) can
 # still pass 8,191 in a long chunk; count with the model's tokenizer if such content is indexed.
-MAX_INPUT_CHARS = (
-    14_000  # longer inputs are cut: the vector stands for their first 14,000 characters
-)
+MAX_INPUT_CHARS = 14_000  # longer inputs are cut: the vector stands for their first 14,000 characters
 MAX_REQUEST_CHARS = 500_000  # about 250,000 tokens per request
 
 
@@ -33,11 +31,7 @@ def _batches(texts: list[str], max_count: int) -> list[list[str]]:
     batches: list[list[str]] = []
     size = 0
     for text in texts:
-        if (
-            not batches
-            or len(batches[-1]) >= max_count
-            or size + len(text) > MAX_REQUEST_CHARS
-        ):
+        if not batches or len(batches[-1]) >= max_count or size + len(text) > MAX_REQUEST_CHARS:
             batches.append([])
             size = 0
         batches[-1].append(text)

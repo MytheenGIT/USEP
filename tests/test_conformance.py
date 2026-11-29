@@ -22,9 +22,7 @@ NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def claim(*terms, checkable=True, cid="c1"):
-    return Claim(
-        cid, "jira/issue/PAY-1", "requirement", "worker", "s", "q", terms, checkable
-    )
+    return Claim(cid, "jira/issue/PAY-1", "requirement", "worker", "s", "q", terms, checkable)
 
 
 def verdict(c, *hits, present=True):

@@ -18,13 +18,14 @@ class Settings:
     llm_provider: str  # "anthropic", "bedrock" or "none"
     anthropic_api_key: str
     llm_model: str  # answers: the main model
-    llm_judge_model: str  # claim checks: defaults to the main model; set a cheaper one only after measuring misses
-    aws_region: (
-        str | None
-    )  # Bedrock; the credentials come from the standard AWS provider chain
-    cookie_secure: bool = True  # the session cookie is sent over HTTPS only; USEP_COOKIE_SECURE=false for local HTTP
+    # claim checks: defaults to the main model; set a cheaper one only after measuring misses
+    llm_judge_model: str
+    aws_region: str | None  # Bedrock; the credentials come from the standard AWS provider chain
+    # the session cookie is sent over HTTPS only; USEP_COOKIE_SECURE=false for local HTTP
+    cookie_secure: bool = True
     openai_api_key: str = ""
-    embedding_dimension: int = 512  # one value for chunks and questions; a change needs every chunk embedded again
+    # one value for chunks and questions; a change needs every chunk embedded again
+    embedding_dimension: int = 512
 
 
 # Model and dimension used when USEP_EMBEDDING_MODEL / USEP_EMBEDDING_DIMENSION are not set, by provider.
@@ -48,17 +49,13 @@ _DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5"
 
 def load_settings() -> Settings:
     provider = os.environ.get("USEP_LLM_PROVIDER", "anthropic")
-    model = os.environ.get(
-        "USEP_LLM_MODEL", _DEFAULT_ANTHROPIC_MODEL if provider == "anthropic" else ""
-    )
+    model = os.environ.get("USEP_LLM_MODEL", _DEFAULT_ANTHROPIC_MODEL if provider == "anthropic" else "")
     embedding_provider = os.environ.get("USEP_EMBEDDING_PROVIDER", "openai")
     if embedding_provider not in _EMBEDDING_DEFAULTS:
         raise ValueError(f"unknown USEP_EMBEDDING_PROVIDER: {embedding_provider}")
     embedding_model, embedding_dimension = _EMBEDDING_DEFAULTS[embedding_provider]
     embedding_model = os.environ.get("USEP_EMBEDDING_MODEL") or embedding_model
-    embedding_dimension = int(
-        os.environ.get("USEP_EMBEDDING_DIMENSION") or embedding_dimension
-    )
+    embedding_dimension = int(os.environ.get("USEP_EMBEDDING_DIMENSION") or embedding_dimension)
     largest = _MAX_EMBEDDING_DIMENSION.get(embedding_model, embedding_dimension)
     if not 1 <= embedding_dimension <= largest:
         # every embedding would be rejected later, looking like bad input; stop at start instead
@@ -77,6 +74,5 @@ def load_settings() -> Settings:
         llm_model=model,
         llm_judge_model=os.environ.get("USEP_LLM_JUDGE_MODEL") or model,
         aws_region=os.environ.get("USEP_AWS_REGION") or None,
-        cookie_secure=os.environ.get("USEP_COOKIE_SECURE", "true").strip().lower()
-        != "false",
+        cookie_secure=os.environ.get("USEP_COOKIE_SECURE", "true").strip().lower() != "false",
     )

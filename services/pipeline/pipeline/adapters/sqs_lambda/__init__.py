@@ -50,10 +50,7 @@ def _source_acl(value: Any) -> dict[str, Any]:
         key: item
         for key, item in value.items()
         if isinstance(key, str)
-        and (
-            isinstance(item, str)
-            or (isinstance(item, list) and all(isinstance(i, str) for i in item))
-        )
+        and (isinstance(item, str) or (isinstance(item, list) and all(isinstance(i, str) for i in item)))
     }
 
 
@@ -62,11 +59,7 @@ def parse_message(body: str) -> RawObjectEvent:
         doc = json.loads(body)
     except ValueError as exc:
         raise BadMessage("message body is not JSON") from exc
-    if (
-        isinstance(doc, dict)
-        and doc.get("Type") == "Notification"
-        and isinstance(doc.get("Message"), str)
-    ):
+    if isinstance(doc, dict) and doc.get("Type") == "Notification" and isinstance(doc.get("Message"), str):
         try:  # delivered through SNS without raw message delivery
             doc = json.loads(doc["Message"])
         except ValueError as exc:
@@ -78,14 +71,8 @@ def parse_message(body: str) -> RawObjectEvent:
             "this is an S3 event notification; the queue must carry the writer's RawObjectPublished event"
         )
     if doc.get("schema_version") != SUPPORTED_SCHEMA:
-        raise BadMessage(
-            f"unsupported schema_version {str(doc.get('schema_version'))[:20]!r}"
-        )
-    missing = [
-        name
-        for name in _REQUIRED
-        if not isinstance(doc.get(name), str) or not doc[name]
-    ]
+        raise BadMessage(f"unsupported schema_version {str(doc.get('schema_version'))[:20]!r}")
+    missing = [name for name in _REQUIRED if not isinstance(doc.get(name), str) or not doc[name]]
     if missing:
         raise BadMessage(f"missing or invalid field(s): {', '.join(missing)}")
     values: dict[str, str] = {name: doc[name] for name in _REQUIRED}
@@ -100,9 +87,7 @@ def parse_message(body: str) -> RawObjectEvent:
     if (
         values["object_key"] != expected
     ):  # a key that names another tenant or object than the fields do is not trusted
-        raise BadMessage(
-            "object_key does not match the event's tenant, source, scope, type, id and hash"
-        )
+        raise BadMessage("object_key does not match the event's tenant, source, scope, type, id and hash")
     checkpoint = doc.get("checkpoint")
     acl_ref = doc.get("acl_ref")
     return RawObjectEvent(
@@ -138,9 +123,7 @@ def make_handler(deps: PipelineDeps) -> Callable[[dict[str, Any], Any], dict[str
             except Exception as exc:
                 # the type only: an exception message can carry text from the object being processed
                 log.error("message %s failed: %s", message_id, type(exc).__name__)
-                failed.append(
-                    message_id
-                )  # first, so a failing audit cannot fail the batch
+                failed.append(message_id)  # first, so a failing audit cannot fail the batch
                 if tenant is not None:
                     try:
                         deps.audit_factory("pipeline", tenant).record(

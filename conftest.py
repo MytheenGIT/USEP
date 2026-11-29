@@ -38,9 +38,7 @@ def pytest_collect_file(file_path: Path, parent: object) -> None:
 
     Only PoC test files trigger it, so a run of other tests (`pytest tests/unit`) is not affected.
     """
-    is_poc_test = file_path.parent == ROOT / "tests" and file_path.name.startswith(
-        "test_"
-    )
+    is_poc_test = file_path.parent == ROOT / "tests" and file_path.name.startswith("test_")
     if is_poc_test and file_path.suffix == ".py" and MISSING and not SKIP_ON_PURPOSE:
         pytest.exit(
             f"PoC test packages missing ({', '.join(MISSING)}): {INSTALL_HINT}, "

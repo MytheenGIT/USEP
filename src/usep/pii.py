@@ -22,9 +22,7 @@ _PATTERNS: dict[str, re.Pattern[str]] = {
     # Number runs inside a path or a SHA are left alone: one touching '/', '\', '.', a hex letter or a digit before
     # it, or '/', '\', '.', '_', a hex letter or a digit after it. Other letters and '_' before it ('card_', 'acct')
     # don't stop a match. Which runs are cards is decided in _card_end.
-    "card_number": re.compile(
-        r"(?<![\d/\\.a-fA-F])\d(?:[ -]?\d){12,18}(?![\d/\\._a-fA-F])"
-    ),
+    "card_number": re.compile(r"(?<![\d/\\.a-fA-F])\d(?:[ -]?\d){12,18}(?![\d/\\._a-fA-F])"),
     "ssn": re.compile(r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)"),
     "pan": re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b"),
     # 12 digits starting 2-9, not part of a longer digit run (so a 16-digit number is not read as 12 digits + 4);
@@ -144,9 +142,7 @@ def redact_payload(payload: Any) -> tuple[Any, dict[str, int]]:
         if isinstance(node, dict):
             return {
                 k: (
-                    {
-                        path: walk(text, "text") for path, text in v.items()
-                    }  # GitLab: path -> full file text
+                    {path: walk(text, "text") for path, text in v.items()}  # GitLab: path -> full file text
                     if k == "files" and isinstance(v, dict)
                     else walk(v, k)
                 )
@@ -159,9 +155,7 @@ def redact_payload(payload: Any) -> tuple[Any, dict[str, int]]:
     return walk(payload), counts
 
 
-_PEM_BEGIN = re.compile(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"
-)  # PEM and armored PGP
+_PEM_BEGIN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")  # PEM and armored PGP
 _PEM_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
 _PEM_PLACEHOLDER = "[REDACTED:pem_private_key]"
 _PEM_START = re.compile(f"{_PEM_BEGIN.pattern}|{re.escape(_PEM_PLACEHOLDER)}")

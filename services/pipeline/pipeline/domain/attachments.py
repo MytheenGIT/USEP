@@ -22,7 +22,8 @@ from pipeline.domain.item import SourceItem
 from pipeline.domain.normalizer import MalformedRawObject
 from usep.ports.attachments import KeyframeExtractor, Ocr, PdfReader, Transcriber
 
-MAX_ATTACHMENT_BYTES = 50_000_000  # shortcut: no streaming, larger files are skipped; raise with the real file mix
+# shortcut: no streaming, larger files are skipped; raise with the real file mix
+MAX_ATTACHMENT_BYTES = 50_000_000
 MIN_PAGE_CHARS = 20  # a page with less text than this is treated as a scan
 MAX_PDF_PAGES = 500
 MAX_KEYFRAMES = 200
@@ -74,9 +75,7 @@ def _video(data: bytes, mime: str, tools: AttachmentTools) -> list[Segment]:
         shown_before = ""
         for seconds, image in tools.keyframes.keyframes(data)[:MAX_KEYFRAMES]:
             shown = tools.ocr.image_text(image).strip()
-            if (
-                shown and shown != shown_before
-            ):  # a slide on screen for minutes is one segment
+            if shown and shown != shown_before:  # a slide on screen for minutes is one segment
                 segments.append(Segment(_clock(seconds), shown))
                 shown_before = shown
     return segments
@@ -94,11 +93,7 @@ def extract_segments(mime: str, data: bytes, tools: AttachmentTools) -> list[Seg
             text = tools.ocr.image_text(data).strip() if tools.ocr else ""
             return [Segment("image", text)] if text else []
         if kind.startswith("audio/"):
-            text = (
-                tools.transcriber.transcribe(data, kind).strip()
-                if tools.transcriber
-                else ""
-            )
+            text = tools.transcriber.transcribe(data, kind).strip() if tools.transcriber else ""
             return [Segment("transcript", text)] if text else []
         if kind.startswith("video/"):
             return _video(data, kind, tools)

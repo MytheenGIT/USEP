@@ -37,9 +37,7 @@ class Hit:
 
     term: str  # the name that was looked for
     evidence_ref: str  # the chunk text that shows it
-    value: str | None = (
-        None  # what the code assigns to it (a constant, a pinned version), when it says
-    )
+    value: str | None = None  # what the code assigns to it (a constant, a pinned version), when it says
 
 
 @dataclass(frozen=True)
@@ -97,9 +95,7 @@ def check(claim: Claim, lookup: Lookup, now: datetime | None = None) -> Verdict:
                 conflicting.append(f"{name}: claim {wanted}, code {seen[0].value}")
                 refs.update({h.evidence_ref: None for h in seen})
                 continue
-            if (
-                not seen
-            ):  # the name is there but its value is not known: that confirms nothing
+            if not seen:  # the name is there but its value is not known: that confirms nothing
                 unconfirmed.append(term)
                 refs.update({h.evidence_ref: None for h in hits})
                 continue
@@ -117,9 +113,7 @@ def check(claim: Claim, lookup: Lookup, now: datetime | None = None) -> Verdict:
     if found and missing:
         return verdict(DRIFTED, "the code matches only part of the claim", **parts)
     if unconfirmed:
-        return verdict(
-            UNVERIFIED, "the code names it but no value can be read", **parts
-        )
+        return verdict(UNVERIFIED, "the code names it but no value can be read", **parts)
     if found:
         return verdict(ALIGNED, "every term is found in the code", **parts)
     return verdict(UNVERIFIED, "none of the terms occurs in the code in scope", **parts)

@@ -11,9 +11,7 @@ CARD = "4111 1111 1111 1111"  # a Luhn-valid test card number
 def test_tenant_id_must_be_a_uuid_v7():
     tenant = str(new_id())
     assert check_tenant_id(tenant) == tenant
-    assert check_tenant_id(
-        "00000000-0000-7000-8000-000000000000"
-    )  # the USEP .env.example value
+    assert check_tenant_id("00000000-0000-7000-8000-000000000000")  # the USEP .env.example value
     for bad in (
         "tenant1",
         "",
@@ -45,6 +43,4 @@ def test_payload_filter_cleans_free_text_and_leaves_identifiers_alone():
     assert CARD not in str(clean)
     for untouched in ("key", "id", "web_url", "sha", "path"):
         assert clean[untouched] == payload[untouched]
-    assert payload["fields"]["summary"].startswith(
-        "card 4111"
-    )  # the input is not modified
+    assert payload["fields"]["summary"].startswith("card 4111")  # the input is not modified

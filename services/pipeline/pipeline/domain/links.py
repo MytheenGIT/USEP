@@ -109,9 +109,7 @@ def _gitlab_links(
 ) -> list[Link]:
     mr = payload.get("merge_request")
     mr = mr if isinstance(mr, dict) else {}
-    found: dict[
-        str, tuple[str, float]
-    ] = {}  # key -> (field, confidence); the best field wins
+    found: dict[str, tuple[str, float]] = {}  # key -> (field, confidence); the best field wins
     for field in ("title", "source_branch", "description"):
         method = "branch" if field == "source_branch" else field
         for key in _keys(mr.get(field), allowed):
@@ -149,15 +147,11 @@ def _gitlab_links(
         module = _module(path, roots)
         if module:
             name, root = module
-            links.append(
-                Link("belongs_to", file_ref, f"module:{name}", 1.0, "module_root", root)
-            )
+            links.append(Link("belongs_to", file_ref, f"module:{name}", 1.0, "module_root", root))
     return links
 
 
-def _confluence_links(
-    here: str, page_id: str, payload: dict[str, Any], allowed: Sequence[str]
-) -> list[Link]:
+def _confluence_links(here: str, page_id: str, payload: dict[str, Any], allowed: Sequence[str]) -> list[Link]:
     page = payload["page"] if isinstance(payload.get("page"), dict) else payload
     body = (page.get("body") or {}).get("storage") or {}
     value = body.get("value")

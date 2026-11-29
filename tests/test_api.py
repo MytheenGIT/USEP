@@ -116,9 +116,7 @@ def test_each_user_gets_their_own_tenant():
     client, audit, tenants = make_client()
     login(client, "bob")
     client.post("/query", json={"question": "q"})
-    assert set(tenants) == {TENANT_B} and all(
-        row["tenant_id"] == TENANT_B for row in audit.rows
-    )
+    assert set(tenants) == {TENANT_B} and all(row["tenant_id"] == TENANT_B for row in audit.rows)
 
 
 def test_no_session_secret_means_no_app():
@@ -138,15 +136,9 @@ def test_requests_without_a_valid_session_are_refused_and_nothing_is_opened():
     assert tenants == []
     assert (
         login(client, "alice").status_code == 200
-        and client.post(
-            "/login", json={"username": "alice", "password": "wrong"}
-        ).status_code
-        == 401
+        and client.post("/login", json={"username": "alice", "password": "wrong"}).status_code == 401
     )
-    assert (
-        client.post("/login", json={"username": "nobody", "password": "pw"}).status_code
-        == 401
-    )
+    assert client.post("/login", json={"username": "nobody", "password": "pw"}).status_code == 401
 
 
 def test_a_tenant_that_is_not_uuid_v7_fails_closed_at_login():
@@ -176,8 +168,7 @@ def test_an_expired_session_is_refused_even_when_the_cookie_is_still_sent(monkey
     monkeypatch.undo()
     client.cookies.set("ctx_session", old)
     assert (
-        client.post("/query", json={"question": "q"}).status_code == 401
-        and tenants == []
+        client.post("/query", json={"question": "q"}).status_code == 401 and tenants == []
     )  # nothing was opened
     client.cookies.set("ctx_session", signer.dumps(payload))
     assert client.post("/query", json={"question": "q"}).status_code == 200
@@ -207,9 +198,7 @@ def test_repeated_wrong_passwords_lock_that_user_and_address_for_a_while_and_a_s
     for _ in range(5):
         assert client.post("/login", json=wrong).status_code == 401
     assert client.post("/login", json=wrong).status_code == 429
-    assert (
-        login(client, "alice").status_code == 429
-    )  # locked, even with the right password
+    assert login(client, "alice").status_code == 429  # locked, even with the right password
     assert login(client, "bob").status_code == 200  # another user is not affected
     now = time.time()
     monkeypatch.setattr(time, "time", lambda: now + 1000)  # after the window
@@ -219,41 +208,25 @@ def test_repeated_wrong_passwords_lock_that_user_and_address_for_a_while_and_a_s
 def test_an_unknown_user_costs_the_same_password_check_as_a_known_one(monkeypatch):
     calls = []
     original = PasswordHasher.verify
-    monkeypatch.setattr(
-        PasswordHasher, "verify", lambda self, *a: calls.append(a) or original(self, *a)
-    )
+    monkeypatch.setattr(PasswordHasher, "verify", lambda self, *a: calls.append(a) or original(self, *a))
     client, _, _ = make_client()
     calls.clear()
-    assert (
-        client.post("/login", json={"username": "nobody", "password": "pw"}).status_code
-        == 401
-    )
-    assert (
-        len(calls) == 1
-    )  # verified against a dummy hash, so the answer does not come back faster
+    assert client.post("/login", json={"username": "nobody", "password": "pw"}).status_code == 401
+    assert len(calls) == 1  # verified against a dummy hash, so the answer does not come back faster
 
 
 def test_a_question_over_the_length_limit_is_rejected_before_anything_runs(monkeypatch):
     import gateway.api as gateway_api
 
     called = []
-    monkeypatch.setattr(
-        gateway_api.engine, "answer_question", lambda *a, **k: called.append(1)
-    )
+    monkeypatch.setattr(gateway_api.engine, "answer_question", lambda *a, **k: called.append(1))
     client, _, _ = make_client()
     login(client, "alice")
     assert (
-        client.post(
-            "/query", json={"question": "x" * (gateway_api.MAX_QUESTION_CHARS + 1)}
-        ).status_code
+        client.post("/query", json={"question": "x" * (gateway_api.MAX_QUESTION_CHARS + 1)}).status_code
         == 422
     )
-    assert (
-        client.post(
-            "/login", json={"username": "alice", "password": "p" * 1001}
-        ).status_code
-        == 422
-    )
+    assert client.post("/login", json={"username": "alice", "password": "p" * 1001}).status_code == 422
     assert called == []
 
 
@@ -302,10 +275,7 @@ def test_settings_have_no_model_default_for_bedrock_and_fail_at_start_without_on
     for name in ("USEP_LLM_MODEL", "USEP_LLM_JUDGE_MODEL", "USEP_COOKIE_SECURE"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("USEP_LLM_PROVIDER", "anthropic")
-    assert (
-        load_settings().llm_model == "claude-sonnet-5-5"
-        and load_settings().cookie_secure is True
-    )
+    assert load_settings().llm_model == "claude-sonnet-5-5" and load_settings().cookie_secure is True
     monkeypatch.setenv("USEP_LLM_PROVIDER", "bedrock")
     settings = load_settings()
     assert settings.llm_model == "" and settings.llm_judge_model == ""
@@ -344,9 +314,7 @@ def test_query_filters_are_validated_and_passed_to_the_engine(monkeypatch):
         "stories": ["PAY-1"],
     }
     assert client.post("/query", json=body).status_code == 200
-    assert seen["flt"] == build_filter(
-        sources=["gitlab", "jira"], repos=["g/r"], stories=["PAY-1"]
-    )
+    assert seen["flt"] == build_filter(sources=["gitlab", "jira"], repos=["g/r"], stories=["PAY-1"])
     assert client.post("/query", json={"question": "q"}).status_code == 200
     assert seen["flt"].is_empty()  # nothing sent: no restriction
 
@@ -355,9 +323,7 @@ def test_unknown_or_malformed_filter_values_are_rejected_not_ignored(monkeypatch
     import gateway.api as gateway_api
 
     called = []
-    monkeypatch.setattr(
-        gateway_api.engine, "answer_question", lambda *a, **k: called.append(1)
-    )
+    monkeypatch.setattr(gateway_api.engine, "answer_question", lambda *a, **k: called.append(1))
     client, _, _ = make_client()
     login(client, "alice")
     for body in (
@@ -370,8 +336,7 @@ def test_unknown_or_malformed_filter_values_are_rejected_not_ignored(monkeypatch
         response = client.post("/query", json=body)
         assert response.status_code == 422, body
     assert (
-        client.post("/query", json={"question": "q", "sources": "jira"}).status_code
-        == 422
+        client.post("/query", json={"question": "q", "sources": "jira"}).status_code == 422
     )  # a string, not a list
     assert called == []  # a rejected request never reaches the engine
 
@@ -480,6 +445,4 @@ def test_attempts_that_fail_on_the_user_store_do_not_lock_the_user_out():
     for _ in range(6):
         assert login(client, "alice").status_code == 500
     down["on"] = False
-    assert (
-        login(client, "alice").status_code == 200
-    )  # the outage did not count against alice
+    assert login(client, "alice").status_code == 200  # the outage did not count against alice

@@ -48,9 +48,7 @@ class VoyageEmbedder:
                     "output_dimension": self.profile.dimension,
                 },
             )
-            if (
-                response.status_code in REJECTED_INPUT
-            ):  # the input is the problem, not the service
+            if response.status_code in REJECTED_INPUT:  # the input is the problem, not the service
                 raise EmbeddingInputError(
                     f"embedding service rejected the input (HTTP {response.status_code})"
                 )
@@ -60,9 +58,7 @@ class VoyageEmbedder:
         return out
 
 
-def embedder_for(
-    profile: EmbeddingProfile, voyage_api_key: str = "", openai_api_key: str = ""
-) -> Embedder:
+def embedder_for(profile: EmbeddingProfile, voyage_api_key: str = "", openai_api_key: str = "") -> Embedder:
     """Picks the adapter for a profile's provider. The only place that knows the provider names."""
     if profile.provider == "local-hash":
         return LocalHashEmbedder(profile.dimension)

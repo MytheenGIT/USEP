@@ -35,13 +35,10 @@ from usep.ports.models import LLM, Embedder
 from usep.search_filter import build_filter
 
 UI_FILE = Path(__file__).parent / "ui" / "index.html"
-SESSION_MAX_AGE_SECONDS = 3600  # a session, and the access list it carries, is trusted for one hour, then the user logs in again
-LOGIN_MAX_FAILURES = (
-    5  # wrong passwords per address and user name within the window, then HTTP 429
-)
-LOGIN_MAX_IN_FLIGHT = (
-    10  # password checks running at once per address and user name; more get HTTP 429
-)
+# a session, and the access list it carries, is trusted for one hour, then the user logs in again
+SESSION_MAX_AGE_SECONDS = 3600
+LOGIN_MAX_FAILURES = 5  # wrong passwords per address and user name within the window, then HTTP 429
+LOGIN_MAX_IN_FLIGHT = 10  # password checks running at once per address and user name; more get HTTP 429
 LOGIN_WINDOW_SECONDS = 900
 MAX_TRACKED_LOGINS = 10_000
 MAX_QUESTION_CHARS = 4000
@@ -77,9 +74,7 @@ def create_app(
         "openai": settings.openai_api_key,
         "voyage": settings.voyage_api_key,
     }.get(settings.embedding_provider)
-    if (
-        provider_key == ""
-    ):  # without it every question's embedding fails, so stop here instead
+    if provider_key == "":  # without it every question's embedding fails, so stop here instead
         raise RuntimeError(
             f"USEP_{settings.embedding_provider.upper()}_API_KEY is not set for the "
             f"{settings.embedding_provider} embedding provider"
@@ -92,10 +87,10 @@ def create_app(
     failures: dict[
         str, list[float]
     ] = {}  # shortcut: per process, so with several workers the limit multiplies; share it when OIDC replaces login
-    guard = threading.Lock()  # login runs on threadpool threads; every read and write of `failures` and `in_flight` holds it
-    in_flight: dict[
-        str, int
-    ] = {}  # password checks running now, per address and user name
+    guard = (
+        threading.Lock()
+    )  # login runs on threadpool threads; every read and write of `failures` and `in_flight` holds it
+    in_flight: dict[str, int] = {}  # password checks running now, per address and user name
     deps = engine_deps(
         settings,
         search_store_factory,
@@ -119,13 +114,9 @@ def create_app(
             # Keeps memory bounded when someone sprays user names. Forget the entry with the fewest recent failures
             # (a sprayed name), never the whole table, so a user who is locked out stays locked out.
             for known in list(failures):
-                recent_failures(
-                    known
-                )  # drops the entries whose failures are all outside the window
+                recent_failures(known)  # drops the entries whose failures are all outside the window
             if len(failures) >= MAX_TRACKED_LOGINS:
-                failures.pop(
-                    min(failures, key=lambda k: (len(failures[k]), failures[k][-1]))
-                )
+                failures.pop(min(failures, key=lambda k: (len(failures[k]), failures[k][-1])))
         failures.setdefault(key, []).append(time.time())
 
     def current_user(
@@ -151,18 +142,13 @@ def create_app(
         with guard:
             # attempts still being checked count too, so requests sent at the same time cannot all pass; they have
             # their own, higher cap so a few correct logins sent at once (several tabs) are not refused
-            if (
-                recent_failures(key) >= LOGIN_MAX_FAILURES
-                or in_flight.get(key, 0) >= LOGIN_MAX_IN_FLIGHT
-            ):
+            if recent_failures(key) >= LOGIN_MAX_FAILURES or in_flight.get(key, 0) >= LOGIN_MAX_IN_FLIGHT:
                 raise HTTPException(429, "too many failed attempts; try again later")
             in_flight[key] = in_flight.get(key, 0) + 1
         try:
             store = user_store_factory()
             try:
-                row = store.user_by_username(
-                    body.username
-                )  # (tenant_id, id, password_hash, principals)
+                row = store.user_by_username(body.username)  # (tenant_id, id, password_hash, principals)
             finally:
                 store.close()
             try:
@@ -181,12 +167,8 @@ def create_app(
             raise HTTPException(401, "bad credentials")
         with guard:
             failures.pop(key, None)
-        tenant_id = check_tenant_id(
-            row[0]
-        )  # tenant IDs are UUID v7; anything else fails closed
-        audit_factory("gateway", tenant_id).record(
-            str(new_id()), body.username, "login", "user", row[1]
-        )
+        tenant_id = check_tenant_id(row[0])  # tenant IDs are UUID v7; anything else fails closed
+        audit_factory("gateway", tenant_id).record(str(new_id()), body.username, "login", "user", row[1])
         token = signer.dumps(
             {
                 "tenant_id": tenant_id,
@@ -212,9 +194,7 @@ def create_app(
     ) -> dict[str, Any]:
         try:
             flt = build_filter(body.sources, body.repos, body.stories)
-        except (
-            ValueError
-        ) as exc:  # an unknown source or a malformed value is rejected, never ignored
+        except ValueError as exc:  # an unknown source or a malformed value is rejected, never ignored
             raise HTTPException(422, str(exc)) from exc
         result = engine.answer_question(
             body.question,
@@ -224,9 +204,7 @@ def create_app(
             deps,
             flt,
         )
-        if (
-            result.failed
-        ):  # a search or model service was down: an outage, not "no supported answer"
+        if result.failed:  # a search or model service was down: an outage, not "no supported answer"
             raise HTTPException(
                 503,
                 f"a search or model service is unavailable; try again (trace {result.trace_id})",
@@ -273,9 +251,7 @@ def engine_deps(
             from context_engine.adapters.anthropic import AnthropicLLM
 
             return AnthropicLLM(settings.anthropic_api_key, model)
-        if (
-            settings.llm_provider == "bedrock"
-        ):  # ADR-022: Bedrock is the accepted gateway
+        if settings.llm_provider == "bedrock":  # ADR-022: Bedrock is the accepted gateway
             from context_engine.adapters.bedrock import BedrockLLM
 
             return BedrockLLM(model, settings.aws_region)
@@ -293,13 +269,9 @@ def engine_deps(
 
     def shared_embedder(
         p: EmbeddingProfile,
-    ) -> (
-        Embedder
-    ):  # one embedder, and so one HTTP client, per profile for the life of the app
+    ) -> Embedder:  # one embedder, and so one HTTP client, per profile for the life of the app
         if p.profile_id not in embedders:
-            embedders[p.profile_id] = embedder_for(
-                p, settings.voyage_api_key, settings.openai_api_key
-            )
+            embedders[p.profile_id] = embedder_for(p, settings.voyage_api_key, settings.openai_api_key)
         return embedders[p.profile_id]
 
     return engine.EngineDeps(

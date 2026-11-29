@@ -24,9 +24,7 @@ def test_an_attachment_keeps_its_source_and_its_own_id_when_it_has_no_parent():
         "mime": "image/png",
         "content": base64.b64encode(b"x").decode(),
     }
-    (item,) = attachment_items(
-        "confluence", "att-9", payload, AttachmentTools(ocr=Ocr())
-    )
+    (item,) = attachment_items("confluence", "att-9", payload, AttachmentTools(ocr=Ocr()))
     deps = PipelineDeps(repo_factory=lambda t: None, audit_factory=lambda c, t: None)
     (chunk,) = process_item(item, "confluence", "raw/key", deps).chunks
     assert chunk.source_type == "confluence" and chunk.parent_entity_id == "att-9"
@@ -55,12 +53,8 @@ def test_a_read_timeout_is_not_sent_again_but_a_failed_connection_is():
 
 
 def test_a_filter_built_from_generators_keeps_its_values():
-    flt = build_filter(
-        (s for s in ["jira"]), (r for r in ["g/r"]), (k for k in ["PAY-1"])
-    )
-    assert (
-        flt.sources == ("jira",) and flt.repos == ("g/r",) and flt.stories == ("PAY-1",)
-    )
+    flt = build_filter((s for s in ["jira"]), (r for r in ["g/r"]), (k for k in ["PAY-1"]))
+    assert flt.sources == ("jira",) and flt.repos == ("g/r",) and flt.stories == ("PAY-1",)
 
 
 def test_plain_words_and_numbers_are_not_taken_for_commit_shas():
@@ -112,9 +106,9 @@ def test_a_failing_audit_store_does_not_fail_the_other_messages():
             if args[2] == "raw_object_failed":
                 raise RuntimeError("audit store down")
 
-    response = make_handler(
-        PipelineDeps(**{**deps.__dict__, "audit_factory": lambda c, t: DownAudit()})
-    )({**records(message(broken), message(good))}, None)
+    response = make_handler(PipelineDeps(**{**deps.__dict__, "audit_factory": lambda c, t: DownAudit()}))(
+        {**records(message(broken), message(good))}, None
+    )
     assert response == {"batchItemFailures": [{"itemIdentifier": "m0"}]}
     assert "jira/issue/PAY-1" in world.stores[TENANT_A].rows
 
@@ -155,9 +149,7 @@ def test_an_attachment_name_is_redacted_in_the_context_and_counted():
         "mime": "image/png",
         "content": base64.b64encode(b"x").decode(),
     }
-    (item,) = attachment_items(
-        "confluence", "att-9", payload, AttachmentTools(ocr=Ocr())
-    )
+    (item,) = attachment_items("confluence", "att-9", payload, AttachmentTools(ocr=Ocr()))
     deps = PipelineDeps(repo_factory=lambda t: None, audit_factory=lambda c, t: None)
     processed = process_item(item, "confluence", "raw/key", deps)
     assert "glpat-" not in processed.chunks[0].context
@@ -167,11 +159,7 @@ def test_an_attachment_name_is_redacted_in_the_context_and_counted():
 def test_a_contracted_or_curly_negation_goes_to_the_judge():
     from context_engine.domain.validator import Claim, RetrievedChunk, validate
 
-    chunk = {
-        "c1": RetrievedChunk(
-            "c1", "The payment job was retried after the outage.", {"t"}
-        )
-    }
+    chunk = {"c1": RetrievedChunk("c1", "The payment job was retried after the outage.", {"t"})}
     for text in (
         "The payment job wasn't retried after the outage.",
         "The payment job didn’t get retried after the outage.",
@@ -215,9 +203,7 @@ def test_a_card_followed_by_its_code_or_expiry_and_other_schemes_are_redacted():
     card = _luhn_card("4")
     for text in (f"{_grouped(card)} 123", f"{_grouped(card)} 12 27"):
         result = redact(text)
-        assert result.counts == {"card_number": 1} and card[
-            :8
-        ] not in result.text.replace(" ", "")
+        assert result.counts == {"card_number": 1} and card[:8] not in result.text.replace(" ", "")
     for prefix in ("81", "82"):  # RuPay
         assert redact(_grouped(_luhn_card(prefix))).counts == {"card_number": 1}
     assert redact("ts 1732704000123456789 ns").counts == {}  # still not a card
@@ -226,20 +212,12 @@ def test_a_card_followed_by_its_code_or_expiry_and_other_schemes_are_redacted():
 def test_a_private_key_split_over_jira_paragraphs_is_redacted_whole():
     import secrets
 
-    body = [
-        secrets.token_urlsafe(48).replace("-", "+").replace("_", "/") for _ in range(2)
-    ]
+    body = [secrets.token_urlsafe(48).replace("-", "+").replace("_", "/") for _ in range(2)]
     nodes = ["-----BEGIN RSA PRIVATE KEY-----", *body, "-----END RSA PRIVATE KEY-----"]
-    first = [
-        redact(node).text for node in nodes
-    ]  # the payload pass, one ADF text node at a time
-    joined = redact(
-        "\n".join(first)
-    ).text  # the chunk pass, after chunking joins the nodes
+    first = [redact(node).text for node in nodes]  # the payload pass, one ADF text node at a time
+    joined = redact("\n".join(first)).text  # the chunk pass, after chunking joins the nodes
     assert not any(line in joined for line in body) and "END RSA" not in joined
-    assert redact("[REDACTED:pem_private_key] please rotate it").text.endswith(
-        "please rotate it"
-    )
+    assert redact("[REDACTED:pem_private_key] please rotate it").text.endswith("please rotate it")
 
 
 def test_lower_case_bearer_tokens_and_pgp_private_keys_are_redacted():
@@ -271,9 +249,7 @@ def test_a_short_line_after_a_redacted_key_is_kept_but_a_short_last_key_line_is_
         )
     ]
     joined = redact("\n".join(first)).text
-    assert (
-        long_line not in joined and short_line not in joined and "END RSA" not in joined
-    )
+    assert long_line not in joined and short_line not in joined and "END RSA" not in joined
 
 
 def test_a_card_after_a_word_or_underscore_is_redacted_but_not_inside_a_sha():
@@ -298,9 +274,7 @@ def test_an_embedding_dimension_outside_the_models_range_stops_the_start(monkeyp
 def test_bedrock_retries_a_request_that_never_connected():
     from context_engine.adapters.bedrock import BedrockLLM
 
-    class EndpointConnectionError(
-        Exception
-    ):  # the botocore error's name is what counts
+    class EndpointConnectionError(Exception):  # the botocore error's name is what counts
         pass
 
     class Client:
@@ -313,10 +287,7 @@ def test_bedrock_retries_a_request_that_never_connected():
             return {"output": {"message": {"content": [{"text": "ok"}]}}}
 
     client = Client()
-    assert (
-        BedrockLLM("m", client=client, sleep=lambda s: None).complete("p", "answer")
-        == "ok"
-    )
+    assert BedrockLLM("m", client=client, sleep=lambda s: None).complete("p", "answer") == "ok"
     assert client.calls == 2
 
 
@@ -334,9 +305,7 @@ def test_a_whole_batch_without_text_stops_the_embedding_run():
 
     store = FakeStore([(f"c{i}", "ctx", f"gone{i}") for i in range(MISSING_TEXT_ALARM)])
     extra, _ = with_text()  # a text store that has none of them: the wrong bucket
-    deps = deps_with(
-        store, Audit(), active_profile=PROFILE, embedder_for=local_embedder, **extra
-    )
+    deps = deps_with(store, Audit(), active_profile=PROFILE, embedder_for=local_embedder, **extra)
     with pytest.raises(RuntimeError, match="check the text store"):
         embed_pending(deps, "tenant-1", "trace-1")
 
@@ -366,8 +335,6 @@ def test_an_ordinary_page_with_no_claims_writes_nothing_to_the_claim_store():
         }
     }
     world = World({ev.object_key: RawObject(page, "v1")})
-    deps = with_(
-        world.deps(), llm=Llm(reply()), claim_store_factory=lambda t: Counting()
-    )
+    deps = with_(world.deps(), llm=Llm(reply()), claim_store_factory=lambda t: Counting())
     process_raw_event(ev, "t", deps)
     assert Counting.writes == 0

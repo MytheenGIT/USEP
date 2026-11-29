@@ -31,12 +31,8 @@ HEADING_SEPARATOR = " > "
 MAX_HTML_CHARS = 5_000_000  # shortcut: refuse a bigger page body (parsing time and memory grow with size); raise it if real pages need it
 
 
-MAX_SPAN = (
-    50  # a colspan or rowspan above this (or one that is not a number) is not trusted
-)
-MAX_TABLE_CHARS = (
-    2 * MAX_HTML_CHARS
-)  # all tables of one page, with merged cells repeated
+MAX_SPAN = 50  # a colspan or rowspan above this (or one that is not a number) is not trusted
+MAX_TABLE_CHARS = 2 * MAX_HTML_CHARS  # all tables of one page, with merged cells repeated
 
 
 def _span(cell: Tag, attribute: str) -> int:
@@ -58,16 +54,12 @@ def _tables_to_text(soup: BeautifulSoup) -> None:
         nonlocal emitted
         emitted += len(text) + 3  # with the ' | ' separator
         if emitted > MAX_TABLE_CHARS:
-            raise ValueError(
-                f"Confluence page tables expand to over {MAX_TABLE_CHARS} characters"
-            )
+            raise ValueError(f"Confluence page tables expand to over {MAX_TABLE_CHARS} characters")
         row.append(text)
 
     for table in reversed(soup.find_all("table")):  # innermost first
         rows = []
-        covered: dict[
-            int, list[Any]
-        ] = {}  # column -> [rows still covered by a rowspan, text]
+        covered: dict[int, list[Any]] = {}  # column -> [rows still covered by a rowspan, text]
         for tr in table.find_all("tr"):
             if tr.find_parent("table") is not table:  # a row of a nested table
                 continue
@@ -75,9 +67,7 @@ def _tables_to_text(soup: BeautifulSoup) -> None:
             row: list[str] = []
             col = i = 0
             while col in covered or i < len(cells):
-                if (
-                    col in covered
-                ):  # a cell from an earlier row reaches down into this one
+                if col in covered:  # a cell from an earlier row reaches down into this one
                     emit(row, covered[col][1])
                     covered[col][0] -= 1
                     if covered[col][0] == 0:
@@ -114,24 +104,18 @@ class Bs4Sections:
             )
         soup = BeautifulSoup(html, "html.parser")
         _tables_to_text(soup)
-        entries: dict[
-            int, tuple[Tag, list[str]]
-        ] = {}  # block element -> its strings, in document order
+        entries: dict[int, tuple[Tag, list[str]]] = {}  # block element -> its strings, in document order
         for string in soup.descendants:
             if not isinstance(string, NavigableString) or isinstance(string, _NOT_TEXT):
                 continue
             if any(parent.name in _SKIP for parent in string.parents):
                 continue
-            owner = next(
-                (p for p in string.parents if p.name in _BLOCKS), string.parent
-            )
+            owner = next((p for p in string.parents if p.name in _BLOCKS), string.parent)
             if owner is None:  # a string outside any element is not page content
                 continue
             entries.setdefault(id(owner), (owner, []))[1].append(str(string))
         sections: list[tuple[str, list[str]]] = [("", [])]
-        path: list[
-            tuple[int, str]
-        ] = []  # (level, text) of the headings above the current section
+        path: list[tuple[int, str]] = []  # (level, text) of the headings above the current section
         for owner, strings in entries.values():
             if owner.name in _CODE:
                 text = "".join(strings).strip("\n")

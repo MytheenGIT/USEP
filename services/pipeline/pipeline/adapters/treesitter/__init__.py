@@ -125,11 +125,7 @@ def _text(node: Node) -> str:
 
 def _field_names(nodes: Iterable[Node]) -> list[str]:
     """The text of the `name` field of every node that has one."""
-    return [
-        _text(name)
-        for d in nodes
-        if (name := d.child_by_field_name("name")) is not None
-    ]
+    return [_text(name) for d in nodes if (name := d.child_by_field_name("name")) is not None]
 
 
 def _unquote(text: str) -> str:
@@ -143,11 +139,7 @@ def _imports_of(node: Node, suffix: str) -> list[str]:
         if t == "import_statement":
             out = []
             for child in node.children_by_field_name("name"):
-                target = (
-                    child.child_by_field_name("name")
-                    if child.type == "aliased_import"
-                    else child
-                )
+                target = child.child_by_field_name("name") if child.type == "aliased_import" else child
                 if target is not None:
                     out.append(_text(target))
             return out
@@ -163,14 +155,8 @@ def _imports_of(node: Node, suffix: str) -> list[str]:
                 node.child_by_field_name("function"),
                 node.child_by_field_name("arguments"),
             )
-            if (
-                function is not None
-                and _text(function) == "require"
-                and arguments is not None
-            ):
-                first = next(
-                    (c for c in arguments.children if c.type == "string"), None
-                )
+            if function is not None and _text(function) == "require" and arguments is not None:
+                first = next((c for c in arguments.children if c.type == "string"), None)
                 return [_unquote(_text(first))] if first is not None else []
     elif suffix == ".java":
         if t == "import_declaration":
@@ -179,19 +165,13 @@ def _imports_of(node: Node, suffix: str) -> list[str]:
     elif suffix == ".go":
         if t == "import_spec":
             literal = next(
-                (
-                    c
-                    for c in node.children
-                    if c.type in ("interpreted_string_literal", "raw_string_literal")
-                ),
+                (c for c in node.children if c.type in ("interpreted_string_literal", "raw_string_literal")),
                 None,
             )
             return [_unquote(_text(literal))] if literal is not None else []
     elif suffix == ".cs":
         if t == "using_directive":
-            match = re.match(
-                r"using\s+(?:static\s+)?(?:\w+\s*=\s*)?([\w.]+)\s*;", _text(node)
-            )
+            match = re.match(r"using\s+(?:static\s+)?(?:\w+\s*=\s*)?([\w.]+)\s*;", _text(node))
             return [match.group(1)] if match else []
     elif (
         suffix in (".kt", ".kts")
@@ -212,9 +192,7 @@ def _constants_of(node: Node, suffix: str, in_function: bool) -> list[str]:
         left = node.child_by_field_name("left")
         return (
             [_text(left)]
-            if left is not None
-            and left.type == "identifier"
-            and _UPPER.match(_text(left))
+            if left is not None and left.type == "identifier" and _UPPER.match(_text(left))
             else []
         )
     if suffix in _JS_FAMILY and t == "lexical_declaration":
@@ -236,9 +214,7 @@ def _constants_of(node: Node, suffix: str, in_function: bool) -> list[str]:
         return out
     if suffix == ".java" and t == "field_declaration":
         modifiers = next((c for c in node.children if c.type == "modifiers"), None)
-        if modifiers is not None and {"static", "final"} <= set(
-            _text(modifiers).split()
-        ):
+        if modifiers is not None and {"static", "final"} <= set(_text(modifiers).split()):
             return _field_names(node.children_by_field_name("declarator"))
     if suffix == ".go" and t == "const_spec":
         return [_text(c) for c in node.children if c.type == "identifier"]
@@ -247,19 +223,13 @@ def _constants_of(node: Node, suffix: str, in_function: bool) -> list[str]:
         and t == "field_declaration"
         and any(c.type == "modifier" and _text(c) == "const" for c in node.children)
     ):
-        declaration = next(
-            (c for c in node.children if c.type == "variable_declaration"), None
-        )
+        declaration = next((c for c in node.children if c.type == "variable_declaration"), None)
         if declaration is not None:
-            return _field_names(
-                d for d in declaration.children if d.type == "variable_declarator"
-            )
+            return _field_names(d for d in declaration.children if d.type == "variable_declarator")
     if suffix in (".kt", ".kts") and t == "property_declaration":
         modifiers = next((c for c in node.children if c.type == "modifiers"), None)
         if modifiers is not None and "const" in _text(modifiers).split():
-            variable = next(
-                (c for c in node.children if c.type == "variable_declaration"), None
-            )
+            variable = next((c for c in node.children if c.type == "variable_declaration"), None)
             return [_text(variable)] if variable is not None else []
     return []
 
@@ -274,15 +244,11 @@ def parse_source(path: str, source: str) -> ParsedSource | None:
     constants: list[Constant] = []
     imports: list[Import] = []
     # explicit stack, so a deeply nested tree cannot hit the recursion limit
-    stack: list[tuple[Node, tuple[str, ...], int, bool]] = [
-        (tree.root_node, (), 0, False)
-    ]
+    stack: list[tuple[Node, tuple[str, ...], int, bool]] = [(tree.root_node, (), 0, False)]
     while stack:
         node, container, depth, in_function = stack.pop()
         line = node.start_point[0] + 1
-        constants += [
-            Constant(name, line) for name in _constants_of(node, suffix, in_function)
-        ]
+        constants += [Constant(name, line) for name in _constants_of(node, suffix, in_function)]
         imports += [Import(module, line) for module in _imports_of(node, suffix)]
         in_function = in_function or node.type in _FUNCTION_SCOPES
         hit = _definition(node)
@@ -301,9 +267,7 @@ def parse_source(path: str, source: str) -> ParsedSource | None:
                 )
             )
             container, depth = (*container, name), depth + 1
-        stack.extend(
-            (child, container, depth, in_function) for child in reversed(node.children)
-        )
+        stack.extend((child, container, depth, in_function) for child in reversed(node.children))
     found.sort(key=lambda d: (d.start_line, d.depth, d.end_line))
     return ParsedSource(
         definitions=tuple(found),

@@ -19,16 +19,12 @@ class Access:
     retrieved by anyone and cannot be sent to a hosted model.
     """
 
-    principals: tuple[
-        str, ...
-    ] = ()  # who may read it, for example group:leads or security_level:Finance
+    principals: tuple[str, ...] = ()  # who may read it, for example group:leads or security_level:Finance
     scopes: tuple[str, ...] = ()  # project:ABC, space:ENG
     acl_known: bool = False  # a scope alone never makes an access list known
     sensitivity: int = 3  # 0 to 3; unknown counts as the most sensitive
     external_model_allowed: bool = False
-    reasons: tuple[
-        str, ...
-    ] = ()  # why external use is blocked, for whoever reads the audit log
+    reasons: tuple[str, ...] = ()  # why external use is blocked, for whoever reads the audit log
 
 
 @dataclass

@@ -24,10 +24,7 @@ def test_cheap_no_is_confirmed_by_the_main_model():
     fast, strong = Scripted("haiku", "NO"), Scripted("sonnet", "yes, it does")
     assert Judge(fast, strong)("claim", "source") is True
     assert strong.calls == ["judge_escalation"]
-    assert (
-        Judge(Scripted("haiku", "NO"), Scripted("sonnet", "NO"))("claim", "source")
-        is False
-    )
+    assert Judge(Scripted("haiku", "NO"), Scripted("sonnet", "NO"))("claim", "source") is False
 
 
 def test_without_a_main_model_a_cheap_no_stands():
@@ -36,15 +33,10 @@ def test_without_a_main_model_a_cheap_no_stands():
 
 def test_judge_makes_a_numeric_claim_supported_instead_of_needs_judge():
     claim = Claim("The timeout is 30 seconds", ["c1"])
-    chunk = {
-        "c1": RetrievedChunk("c1", "The request timeout is 30 seconds.", {"team-a"})
-    }
+    chunk = {"c1": RetrievedChunk("c1", "The request timeout is 30 seconds.", {"team-a"})}
     assert validate([claim], chunk, {"team-a"})[0].status == "needs_judge"
     assert (
-        validate([claim], chunk, {"team-a"}, judge=Judge(Scripted("haiku", "YES")))[
-            0
-        ].status
-        == "supported"
+        validate([claim], chunk, {"team-a"}, judge=Judge(Scripted("haiku", "YES")))[0].status == "supported"
     )
 
 
@@ -52,10 +44,7 @@ def test_judge_defaults_to_the_main_model_and_a_cheaper_one_is_opt_in(monkeypatc
     monkeypatch.delenv("USEP_LLM_MODEL", raising=False)
     monkeypatch.delenv("USEP_LLM_JUDGE_MODEL", raising=False)
     settings = load_settings()
-    assert (
-        settings.llm_model == "claude-sonnet-5-5"
-        and settings.llm_judge_model == "claude-sonnet-5-5"
-    )
+    assert settings.llm_model == "claude-sonnet-5-5" and settings.llm_judge_model == "claude-sonnet-5-5"
     monkeypatch.setenv("USEP_LLM_JUDGE_MODEL", "claude-haiku-5-5")
     assert load_settings().llm_judge_model == "claude-haiku-5-5"
 
@@ -78,9 +67,7 @@ def test_bedrock_adapter_matches_the_converse_api_shape():
 
     client = bedrock_client()
     reply = {
-        "output": {
-            "message": {"role": "assistant", "content": [{"text": '{"claims": []}'}]}
-        },
+        "output": {"message": {"role": "assistant", "content": [{"text": '{"claims": []}'}]}},
         "stopReason": "end_turn",
         "usage": {"inputTokens": 3, "outputTokens": 2, "totalTokens": 5},
         "metrics": {"latencyMs": 1},
@@ -95,10 +82,7 @@ def test_bedrock_adapter_matches_the_converse_api_shape():
                 "inferenceConfig": {"maxTokens": 4096},
             },
         )
-        assert (
-            BedrockLLM("test-model-id", client=client).complete("hello", "answer")
-            == '{"claims": []}'
-        )
+        assert BedrockLLM("test-model-id", client=client).complete("hello", "answer") == '{"claims": []}'
         stub.assert_no_pending_responses()
 
 
@@ -122,9 +106,7 @@ def test_bedrock_needs_a_model_id_and_the_provider_is_selectable(monkeypatch):
     )
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
-    deps = engine_deps(
-        settings, lambda tenant=None: None, lambda component, tenant: None
-    )
+    deps = engine_deps(settings, lambda tenant=None: None, lambda component, tenant: None)
     assert deps.llm.model == "test-model-id" and deps.judge is not None
 
 
@@ -141,9 +123,7 @@ def test_voyage_separates_a_rejected_input_from_an_outage():
     def embedder(status):
         def handler(request):
             body = {"data": [{"index": 0, "embedding": [1.0, 0.0, 0.0]}]}
-            return httpx.Response(
-                status, json=body if status == 200 else {"detail": "x"}
-            )
+            return httpx.Response(status, json=body if status == 200 else {"detail": "x"})
 
         return VoyageEmbedder(
             "k",
@@ -184,8 +164,7 @@ def test_openai_embeds_with_the_profile_model_and_size_and_separates_rejects():
             body = json.loads(request.content)
             sent.append(body)
             data = [
-                {"index": i, "embedding": [float(i), 0.0, 0.0]}
-                for i in reversed(range(len(body["input"])))
+                {"index": i, "embedding": [float(i), 0.0, 0.0]} for i in reversed(range(len(body["input"])))
             ]
             return httpx.Response(status, json={"data": data} if status == 200 else {})
 
@@ -289,9 +268,7 @@ def test_bedrock_retries_a_throttled_request_but_not_other_errors():
     busy = Client(error("ThrottlingException"), error("ThrottlingException"), ok)
     waits = []
     llm = BedrockLLM("m", client=busy, sleep=waits.append)
-    assert (
-        llm.complete("p", "answer") == "hi" and busy.calls == 3 and waits == [1.0, 2.0]
-    )
+    assert llm.complete("p", "answer") == "hi" and busy.calls == 3 and waits == [1.0, 2.0]
     denied = Client(error("AccessDeniedException"))
     with pytest.raises(ClientError):
         BedrockLLM("m", client=denied, sleep=waits.append).complete("p", "answer")

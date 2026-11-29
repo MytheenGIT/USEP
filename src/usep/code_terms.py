@@ -22,9 +22,7 @@ def extract_refs(text: str) -> list[str]:
 
 def query_terms(text: str) -> list[str]:
     """Identifiers that look like code: snake_case or camelCase. Plain words are left to the other lanes."""
-    return sorted(
-        {t for t in _IDENT.findall(text) if "_" in t or re.search(r"[a-z][A-Z]", t)}
-    )
+    return sorted({t for t in _IDENT.findall(text) if "_" in t or re.search(r"[a-z][A-Z]", t)})
 
 
 class NoSymbols:

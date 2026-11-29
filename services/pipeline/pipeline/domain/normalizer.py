@@ -30,9 +30,7 @@ def _need(condition: bool, message: str) -> None:
         raise MalformedRawObject(message)
 
 
-def normalize(
-    source: str, object_type: str, object_id: str, payload: Any
-) -> list[SourceItem]:
+def normalize(source: str, object_type: str, object_id: str, payload: Any) -> list[SourceItem]:
     _need(isinstance(payload, dict), "raw payload is not a JSON object")
     handler = _HANDLERS.get((source, object_type))
     return handler(object_id, payload) if handler else []
@@ -44,9 +42,7 @@ def _jira_issue(object_id: str, payload: dict[str, Any]) -> list[SourceItem]:
         raise MalformedRawObject("Jira issue has no key")
     fields = dict(payload.get("fields") or {})
     comments = payload.get("comments_all")
-    if not isinstance(
-        comments, list
-    ):  # an older writer: fall back to what the issue itself carried
+    if not isinstance(comments, list):  # an older writer: fall back to what the issue itself carried
         comments = (fields.get("comment") or {}).get("comments") or []
     fields["comment"] = {"comments": comments}
     project = (fields.get("project") or {}).get("key", "")
@@ -68,9 +64,9 @@ def _confluence_page(object_id: str, payload: dict[str, Any]) -> list[SourceItem
     _need(page_id not in (None, ""), "Confluence page has no id")
     body = (page.get("body") or {}).get("storage") or {}
     _need(isinstance(body.get("value", ""), str), "Confluence page body is not text")
-    groups = (
-        ((page.get("restrictions") or {}).get("read") or {}).get("restrictions") or {}
-    ).get("group") or {}
+    groups = (((page.get("restrictions") or {}).get("read") or {}).get("restrictions") or {}).get(
+        "group"
+    ) or {}
     return [
         SourceItem(
             "confluence",
@@ -80,9 +76,7 @@ def _confluence_page(object_id: str, payload: dict[str, Any]) -> list[SourceItem
             acl_hints={
                 "space_key": (page.get("space") or {}).get("key", ""),
                 "read_restriction_groups": sorted(
-                    g.get("name", "")
-                    for g in groups.get("results") or []
-                    if g.get("name")
+                    g.get("name", "") for g in groups.get("results") or [] if g.get("name")
                 ),
             },
         )

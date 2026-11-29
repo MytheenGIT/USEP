@@ -20,9 +20,7 @@ class Chunk:
     content_hash: str
     token_count: int
     chunker_version: str = CHUNKER_VERSION
-    symbols: list[str] = field(
-        default_factory=list
-    )  # code lane: definitions from tree-sitter
+    symbols: list[str] = field(default_factory=list)  # code lane: definitions from tree-sitter
     paths: list[str] = field(default_factory=list)  # code lane: file paths touched
     refs: list[str] = field(default_factory=list)  # code lane: commit SHAs mentioned
     repo: str = ""  # search filter: the GitLab repository as group/repo (usep.search_filter.repo_path); empty elsewhere

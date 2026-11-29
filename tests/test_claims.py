@@ -70,9 +70,7 @@ def test_a_valid_claim_is_kept_with_its_terms_deduplicated_and_a_stable_id():
 
 
 def test_a_quote_that_is_not_in_the_document_is_dropped_but_spacing_and_case_do_not_matter():
-    claims, dropped = parse(
-        reply(claim(quote="Retries   THREE times"), claim(quote="invented sentence"))
-    )
+    claims, dropped = parse(reply(claim(quote="Retries   THREE times"), claim(quote="invented sentence")))
     assert len(claims) == 1 and dropped == 1
 
 
@@ -160,9 +158,7 @@ def test_the_worker_extracts_and_stores_claims_for_a_story_and_audits_it():
     llm = Llm(reply(claim(quote="Add retries.")))
     ev, world, store, deps = world_and_deps(llm)
     process_raw_event(ev, "t", deps)
-    assert [c.statement for c in store.by_origin["jira/issue/PAY-1"]] == [
-        "The worker retries three times"
-    ]
+    assert [c.statement for c in store.by_origin["jira/issue/PAY-1"]] == ["The worker retries three times"]
     assert "claims_extracted" in actions(world) and store.closed == 2
 
 
@@ -173,8 +169,7 @@ def test_a_model_outside_our_network_sees_only_chunks_cleared_for_it():
     process_raw_event(ev, "t", deps)
     assert (
         llm.prompts == []
-        and store.by_origin["jira/issue/PAY-1"]
-        == []  # earlier claims may quote text that may not leave now
+        and store.by_origin["jira/issue/PAY-1"] == []  # earlier claims may quote text that may not leave now
         and "claims_skipped" in actions(world)
     )
     llm = Llm(reply(claim(quote="Add retries.")), external=True)
@@ -208,9 +203,7 @@ def test_the_same_text_is_not_sent_to_the_model_twice_but_new_text_is():
     process_raw_event(ev, "t", deps)
     process_raw_event(ev, "t", deps)  # a retry or a duplicate message
     assert len(llm.prompts) == 1 and "claims_skipped" in actions(world)
-    world.reader.objects[ev.object_key] = RawObject(
-        jira_raw(comments=("changed comment",)), "v2"
-    )
+    world.reader.objects[ev.object_key] = RawObject(jira_raw(comments=("changed comment",)), "v2")
     process_raw_event(ev, "t", deps)
     assert len(llm.prompts) == 2
 

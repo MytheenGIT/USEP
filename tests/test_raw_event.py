@@ -81,9 +81,7 @@ class MemoryChunkStore:
         current = self.rows.get(origin)
         if current and current[0] > version:
             live = {c.evidence_ref for c in current[1]}
-            return ReplaceResult(
-                "stale", sorted({c.evidence_ref for c in chunks} - live)
-            )
+            return ReplaceResult("stale", sorted({c.evidence_ref for c in chunks} - live))
         old = {c.evidence_ref for c in current[1]} if current else set()
         self.rows[origin] = (version, list(chunks))
         return ReplaceResult("replaced", sorted(old - {c.evidence_ref for c in chunks}))
@@ -103,9 +101,7 @@ class MemoryChunkStore:
 
     def delete_object_chunks(self, origin, object_key):
         version, chunks = self.rows.get(origin, (None, []))
-        gone = [
-            c for c in chunks if c.source_object_key == object_key
-        ]  # only what came from this raw object
+        gone = [c for c in chunks if c.source_object_key == object_key]  # only what came from this raw object
         kept = [c for c in chunks if c.source_object_key != object_key]
         if kept:
             self.rows[origin] = (version, kept)
@@ -140,9 +136,7 @@ class World:
             text_store_factory=lambda t: self.texts.setdefault(t, MemoryTextStore(t)),
             raw_reader_factory=lambda t: self.reader,
             chunk_store_factory=chunk_store,
-            access_resolver_factory=(lambda t: self.resolver)
-            if self.resolver
-            else None,
+            access_resolver_factory=(lambda t: self.resolver) if self.resolver else None,
         )
 
 
@@ -161,16 +155,11 @@ def test_a_raw_object_becomes_chunks_with_text_in_the_text_store_and_rows_in_the
     assert (result.status, result.chunks) == ("processed", 3)
     store, texts = world.stores[TENANT_A], world.texts[TENANT_A]
     version, chunks = store.rows["jira/issue/PAY-1"]
-    assert (
-        version == "2026-11-26T10:00:00.000Z"
-        and [c.origin for c in chunks] == ["jira/issue/PAY-1"] * 3
-    )
+    assert version == "2026-11-26T10:00:00.000Z" and [c.origin for c in chunks] == ["jira/issue/PAY-1"] * 3
     assert all(
         c.source_object_key == ev.object_key for c in chunks
     )  # a citation points at the exact raw version
-    assert all(
-        texts.objects[c.evidence_ref] == c.text for c in chunks
-    )  # every row points at stored text
+    assert all(texts.objects[c.evidence_ref] == c.text for c in chunks)  # every row points at stored text
     assert all(c.origin == "jira/issue/PAY-1" for c in chunks)
     assert store.commits == 1 and store.closed == 1
     done = [r for r in world.audit.rows if r["action"] == "raw_object_processed"]
@@ -186,18 +175,11 @@ def test_the_same_message_twice_changes_nothing():
     ev = event()
     world = World({ev.object_key: RawObject(jira_raw(), "v1")})
     run(world, ev)
-    first = {
-        c.chunk_id: c.text for c in world.stores[TENANT_A].rows["jira/issue/PAY-1"][1]
-    }
+    first = {c.chunk_id: c.text for c in world.stores[TENANT_A].rows["jira/issue/PAY-1"][1]}
     objects = dict(world.texts[TENANT_A].objects)
     assert run(world, ev).status == "processed"  # SQS delivers at least once
-    assert {
-        c.chunk_id: c.text for c in world.stores[TENANT_A].rows["jira/issue/PAY-1"][1]
-    } == first
-    assert (
-        world.texts[TENANT_A].objects == objects
-        and getattr(world.texts[TENANT_A], "deleted", []) == []
-    )
+    assert {c.chunk_id: c.text for c in world.stores[TENANT_A].rows["jira/issue/PAY-1"][1]} == first
+    assert world.texts[TENANT_A].objects == objects and getattr(world.texts[TENANT_A], "deleted", []) == []
 
 
 def test_a_new_version_keeps_the_ids_of_unchanged_chunks_so_they_are_not_stored_or_embedded_again():
@@ -225,12 +207,9 @@ def test_a_new_version_keeps_the_ids_of_unchanged_chunks_so_they_are_not_stored_
     head_after = next(i for t, i in after.items() if "with backoff" in t)
     assert head_before != head_after  # the changed chunk is a new chunk
     assert (
-        world.stores[TENANT_A].rows["jira/issue/PAY-1"][1][0].source_object_key
-        == v2.object_key
+        world.stores[TENANT_A].rows["jira/issue/PAY-1"][1][0].source_object_key == v2.object_key
     )  # evidence is the new version
-    assert (
-        len(world.texts[TENANT_A].deleted) == 1
-    )  # only the replaced head chunk's text was removed
+    assert len(world.texts[TENANT_A].deleted) == 1  # only the replaced head chunk's text was removed
 
 
 def test_chunks_that_no_longer_exist_lose_their_text_but_a_text_still_in_use_is_never_deleted():
@@ -247,21 +226,15 @@ def test_chunks_that_no_longer_exist_lose_their_text_but_a_text_still_in_use_is_
     texts = world.texts[TENANT_A]
     assert result.removed == 1 and texts.deleted == [f"evidence/{TENANT_A}/{gone}"]
     kept = world.stores[TENANT_A].rows["jira/issue/PAY-1"][1]
-    assert all(
-        c.evidence_ref in texts.objects for c in kept
-    )  # nothing the rows point at was deleted
+    assert all(c.evidence_ref in texts.objects for c in kept)  # nothing the rows point at was deleted
 
 
 def test_an_older_version_arriving_late_changes_nothing():
     old, new = event(content_hash="h1"), event(content_hash="h2")
     world = World(
         {
-            old.object_key: RawObject(
-                jira_raw(comments=("old",)), "2026-11-26T09:00:00.000Z"
-            ),
-            new.object_key: RawObject(
-                jira_raw(comments=("new",)), "2026-11-26T10:00:00.000Z"
-            ),
+            old.object_key: RawObject(jira_raw(comments=("old",)), "2026-11-26T09:00:00.000Z"),
+            new.object_key: RawObject(jira_raw(comments=("new",)), "2026-11-26T10:00:00.000Z"),
         }
     )
     run(world, new)
@@ -271,9 +244,9 @@ def test_an_older_version_arriving_late_changes_nothing():
     assert set(world.texts[TENANT_A].objects) == {
         c.evidence_ref for c in rows
     }  # the texts the late attempt wrote were removed again; the live ones stay
-    assert [
-        r["action"] for r in world.audit.rows if r["action"] == "raw_object_stale"
-    ] == ["raw_object_stale"]
+    assert [r["action"] for r in world.audit.rows if r["action"] == "raw_object_stale"] == [
+        "raw_object_stale"
+    ]
 
 
 def test_an_erased_object_loses_its_chunks_and_texts():
@@ -281,17 +254,13 @@ def test_an_erased_object_loses_its_chunks_and_texts():
     world = World({ev.object_key: RawObject(jira_raw(), "v1")})
     run(world, ev)
     refs = {c.evidence_ref for c in world.stores[TENANT_A].rows["jira/issue/PAY-1"][1]}
-    world.reader.objects[ev.object_key] = (
-        None  # tombstoned: the key is gone, so it cannot be read
-    )
+    world.reader.objects[ev.object_key] = None  # tombstoned: the key is gone, so it cannot be read
     result = run(world, erased)
     assert (result.status, result.removed) == ("erased", 3)
     assert "jira/issue/PAY-1" not in world.stores[TENANT_A].rows and not (
         refs & set(world.texts[TENANT_A].objects)
     )
-    assert [
-        r["removed"] for r in world.audit.rows if r["action"] == "raw_object_erased"
-    ] == [3]
+    assert [r["removed"] for r in world.audit.rows if r["action"] == "raw_object_erased"] == [3]
 
 
 def test_erasing_an_old_version_leaves_the_chunks_a_newer_readable_version_made():
@@ -308,22 +277,15 @@ def test_erasing_an_old_version_leaves_the_chunks_a_newer_readable_version_made(
     assert all(
         c.source_object_key == v2.object_key for c in rows
     )  # every row names the version it now comes from
-    world.reader.objects[v1.object_key] = (
-        None  # v1 is erased, or a late message for it is delivered again
-    )
+    world.reader.objects[v1.object_key] = None  # v1 is erased, or a late message for it is delivered again
     result = run(world, v1)
     assert (result.status, result.removed) == ("erased", 0)
     assert (
         world.stores[TENANT_A].rows["jira/issue/PAY-1"][1] == rows
     )  # the live version's chunks are untouched
-    assert all(
-        c.evidence_ref in world.texts[TENANT_A].objects for c in rows
-    )  # and so are their texts
+    assert all(c.evidence_ref in world.texts[TENANT_A].objects for c in rows)  # and so are their texts
     world.reader.objects[v2.object_key] = None  # now the live version is erased too
-    assert (
-        run(world, v2).removed == len(rows)
-        and "jira/issue/PAY-1" not in world.stores[TENANT_A].rows
-    )
+    assert run(world, v2).removed == len(rows) and "jira/issue/PAY-1" not in world.stores[TENANT_A].rows
 
 
 def test_an_object_type_nobody_maps_is_skipped_and_audited_and_leaves_stored_chunks_alone():
@@ -356,16 +318,12 @@ def test_two_tenants_with_the_same_issue_never_share_a_chunk_id():
 
 def test_sensitive_data_is_redacted_before_anything_is_stored_and_only_counts_are_audited():
     ev = event()
-    world = World(
-        {ev.object_key: RawObject(jira_raw(comments=(f"pay with {CARD}",)), "v1")}
-    )
+    world = World({ev.object_key: RawObject(jira_raw(comments=(f"pay with {CARD}",)), "v1")})
     run(world, ev)
     stored = " ".join(world.texts[TENANT_A].objects.values())
     assert CARD not in stored and "[REDACTED:card_number]" in stored
     event_row = next(r for r in world.audit.rows if r["action"] == "pii_filtered")
-    assert event_row["counts"] == {"card_number": 1} and CARD not in str(
-        world.audit.rows
-    )
+    assert event_row["counts"] == {"card_number": 1} and CARD not in str(world.audit.rows)
 
 
 def test_a_failure_raises_so_the_message_is_retried_and_nothing_half_written_remains():
@@ -416,17 +374,12 @@ def test_a_valid_message_becomes_an_event_and_a_sns_wrapper_is_opened():
         "c-1",
     )
     assert parsed.origin == "jira/issue/PAY-1"
-    assert (
-        parse_message(json.dumps({"Type": "Notification", "Message": message()}))
-        == parsed
-    )
+    assert parse_message(json.dumps({"Type": "Notification", "Message": message()})) == parsed
     assert parse_message(message(checkpoint=None)).checkpoint is None
 
 
 def test_a_message_that_cannot_be_trusted_is_refused_without_guessing():
-    s3_notification = json.dumps(
-        {"Records": [{"eventSource": "aws:s3", "s3": {"object": {"key": "raw/x"}}}]}
-    )
+    s3_notification = json.dumps({"Records": [{"eventSource": "aws:s3", "s3": {"object": {"key": "raw/x"}}}]})
     cases = {
         "not json": "not json at all",
         "a list": "[1]",
@@ -436,9 +389,7 @@ def test_a_message_that_cannot_be_trusted_is_refused_without_guessing():
         "number as id": message(object_id=5),
         "tenant not uuid v7": message(tenant_id="123"),
         "key of another tenant": message(object_key=event(tenant=TENANT_B).object_key),
-        "key of another object": message(
-            object_key=event(object_id="PAY-2").object_key
-        ),
+        "key of another object": message(object_key=event(object_id="PAY-2").object_key),
         "SNS body not json": json.dumps({"Type": "Notification", "Message": "x"}),
     }
     for name, body in cases.items():
@@ -456,11 +407,7 @@ class Context:
 
 
 def records(*bodies):
-    return {
-        "Records": [
-            {"messageId": f"m{i}", "body": body} for i, body in enumerate(bodies)
-        ]
-    }
+    return {"Records": [{"messageId": f"m{i}", "body": body} for i, body in enumerate(bodies)]}
 
 
 def test_the_handler_reports_only_the_failed_messages_so_the_rest_leave_the_queue():
@@ -476,21 +423,13 @@ def test_the_handler_reports_only_the_failed_messages_so_the_rest_leave_the_queu
         records(message(good), "garbage", message(broken), message(good)),
         Context(300_000),
     )
-    assert response == {
-        "batchItemFailures": [{"itemIdentifier": "m1"}, {"itemIdentifier": "m2"}]
-    }
+    assert response == {"batchItemFailures": [{"itemIdentifier": "m1"}, {"itemIdentifier": "m2"}]}
     assert (
         "jira/issue/PAY-1" in world.stores[TENANT_A].rows
     )  # the good ones were processed, the second one twice
     failed = [r for r in world.audit.rows if r["action"] == "raw_object_failed"]
-    assert (
-        len(failed) == 1
-        and failed[0]["error"] == "ConnectionError"
-        and failed[0]["tenant_id"] == TENANT_A
-    )
-    assert "index not ready" not in str(
-        world.audit.rows
-    )  # the type only, never the message
+    assert len(failed) == 1 and failed[0]["error"] == "ConnectionError" and failed[0]["tenant_id"] == TENANT_A
+    assert "index not ready" not in str(world.audit.rows)  # the type only, never the message
 
 
 def test_the_handler_hands_back_what_it_did_not_start_when_time_is_nearly_up_but_always_does_the_first_message():
@@ -502,20 +441,15 @@ def test_the_handler_hands_back_what_it_did_not_start_when_time_is_nearly_up_but
         }
     )
     handler = make_handler(world.deps())
-    response = handler(
-        records(message(first), message(second)), Context(MIN_REMAINING_MS - 1)
-    )
+    response = handler(records(message(first), message(second)), Context(MIN_REMAINING_MS - 1))
     assert response == {
         "batchItemFailures": [{"itemIdentifier": "m1"}]
     }  # the second was not started: back to the queue
     assert (
-        world.reader.read_keys
-        == [first.object_key] * 2  # read, then re-checked under the lock
+        world.reader.read_keys == [first.object_key] * 2  # read, then re-checked under the lock
         and "jira/issue/PAY-1" in world.stores[TENANT_A].rows
     )
-    assert handler({"Records": []}) == {
-        "batchItemFailures": []
-    }  # an empty batch, and no context, are fine
+    assert handler({"Records": []}) == {"batchItemFailures": []}  # an empty batch, and no context, are fine
     assert handler(records(message(first))) == {"batchItemFailures": []}
 
 
@@ -552,10 +486,7 @@ def test_chunks_are_closed_until_an_access_resolver_opens_them():
     run(world, ev)
     chunks = world.stores[TENANT_A].rows["jira/issue/PAY-1"][1]
     assert chunks and all(
-        c.visible_principals == []
-        and c.sensitivity == 3
-        and not c.external_model_allowed
-        for c in chunks
+        c.visible_principals == [] and c.sensitivity == 3 and not c.external_model_allowed for c in chunks
     )
     done = next(r for r in world.audit.rows if r["action"] == "raw_object_processed")
     assert done["no_reader"] == len(chunks) and done["external_blocked"] == len(
@@ -576,9 +507,7 @@ def test_an_access_resolver_sets_readers_sensitivity_and_the_egress_flag_on_ever
     world = World({ev.object_key: RawObject(gitlab_raw(), "v1")}, resolver=resolver)
     run(world, ev)
     chunks = world.stores[TENANT_A].rows["gitlab/merge_request/123!45"][1]
-    assert (
-        len({c.parent_entity_id for c in chunks}) == 3
-    )  # the request and its two commits
+    assert len({c.parent_entity_id for c in chunks}) == 3  # the request and its two commits
     assert all(
         c.visible_principals == ["group:leads", "visibility:private"]
         and c.scopes == ["project:PAY"]
@@ -617,9 +546,7 @@ def test_the_harvested_acl_on_a_message_is_kept_without_anything_that_is_not_tex
         "visibility": "internal",
         "groups": ["a", "b"],
     }
-    assert parse_message(message(acl={"space_key": "ENG"})).source_acl == {
-        "space_key": "ENG"
-    }
+    assert parse_message(message(acl={"space_key": "ENG"})).source_acl == {"space_key": "ENG"}
     assert parse_message(message()).source_acl == {}
     assert parse_message(message(source_acl="x")).source_acl == {}
 
@@ -697,15 +624,11 @@ def test_an_ingest_whose_object_is_erased_while_it_works_stores_nothing():
         return result
 
     world.reader.read = slow_read
-    ingest = threading.Thread(
-        target=lambda: results.append(run(world, ev).status), name="ingest"
-    )
+    ingest = threading.Thread(target=lambda: results.append(run(world, ev).status), name="ingest")
     ingest.start()
     assert inside.wait(5)  # the ingest has read the object and is working on it
     world.reader.objects[ev.object_key] = None
-    assert (
-        run(world, ev).status == "erased"
-    )  # the erasure doesn't wait: nothing is locked yet
+    assert run(world, ev).status == "erased"  # the erasure doesn't wait: nothing is locked yet
     go.set()
     ingest.join(5)
     assert results == ["erased"]  # the re-read under the lock saw the erasure
@@ -830,9 +753,7 @@ def test_a_new_version_that_can_never_be_processed_closes_the_object():
     assert all(
         not c.visible_principals and not c.external_model_allowed for c in rows
     )  # ... but nobody can read v1 any more
-    assert (
-        world.texts[TENANT_A].objects == texts
-    )  # texts and vectors stay for the next version
+    assert world.texts[TENANT_A].objects == texts  # texts and vectors stay for the next version
     assert any(r["action"] == "raw_object_closed" for r in world.audit.rows)
 
 
@@ -853,6 +774,4 @@ def test_an_erasure_whose_claim_store_fails_keeps_the_texts_for_the_retry():
     deps = with_(world.deps(), claim_store_factory=lambda t: Down())
     with pytest.raises(RuntimeError):
         process_raw_event(ev, "t", deps)
-    assert (
-        world.texts[TENANT_A].objects == texts
-    )  # claims go first, so no text was deleted yet
+    assert world.texts[TENANT_A].objects == texts  # claims go first, so no text was deleted yet

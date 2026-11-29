@@ -24,7 +24,8 @@ class EmbeddingProfile:
     normalize: bool = True
     batch_size: int = 64
     active: bool = False
-    external: bool = True  # text is sent outside our network (a hosted API); false for an in-process or in-network model
+    # text is sent outside our network (a hosted API); false for an in-process or in-network model
+    external: bool = True
 
 
 def new_profile_id(provider: str, model: str, dimension: int) -> str:

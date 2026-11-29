@@ -65,9 +65,7 @@ def _make(
 _AC = re.compile(r"acceptance criteria", re.IGNORECASE)
 
 MAX_CHUNK_CHARS = 4000  # about 1000 tokens: the largest Jira or Confluence chunk
-MIN_SECTION_CHARS = (
-    600  # Confluence sections are packed together until the chunk reaches this size
-)
+MIN_SECTION_CHARS = 600  # Confluence sections are packed together until the chunk reaches this size
 
 
 def _pieces(text: str, limit: int = MAX_CHUNK_CHARS) -> list[str]:
@@ -106,8 +104,7 @@ def _jira_facts(fields: dict[str, Any]) -> str:
 
     def names(field: str) -> str:
         return ", ".join(
-            v.get("name", "") if isinstance(v, dict) else str(v)
-            for v in fields.get(field) or []
+            v.get("name", "") if isinstance(v, dict) else str(v) for v in fields.get(field) or []
         )
 
     facts = [
@@ -135,9 +132,7 @@ def chunk_jira(issue: dict[str, Any], object_key: str) -> list[Chunk]:
 
     def add(text: str) -> None:
         for piece in _pieces(text):
-            chunks.append(
-                _make("jira", key, object_key, key, len(chunks), piece, context)
-            )
+            chunks.append(_make("jira", key, object_key, key, len(chunks), piece, context))
 
     facts = _jira_facts(fields)
     add("\n".join(part for part in (summary, facts, head) if part))
@@ -169,9 +164,7 @@ def _split_description(description: Any) -> tuple[str, str, str]:
     if isinstance(description, dict):
         blocks = [
             (
-                (n.get("attrs") or {}).get("level", 1)
-                if n.get("type") == "heading"
-                else 0,
+                (n.get("attrs") or {}).get("level", 1) if n.get("type") == "heading" else 0,
                 _adf_to_text(n),
             )
             for n in description.get("content", [])
@@ -188,9 +181,7 @@ def _split_description(description: Any) -> tuple[str, str, str]:
     start = next((i for i, (_, text) in enumerate(blocks) if _AC.search(text)), None)
     if start is None:
         return join(blocks), "", ""
-    reach = (
-        blocks[start][0] or 6
-    )  # a paragraph start is ended by a heading of any level
+    reach = blocks[start][0] or 6  # a paragraph start is ended by a heading of any level
     end = next(
         (i for i in range(start + 1, len(blocks)) if 0 < blocks[i][0] <= reach),
         len(blocks),
@@ -210,10 +201,7 @@ def _adf_to_text(node: Any) -> str:
         if isinstance(n, dict):
             kind = n.get("type")
             if kind == "tableRow":  # a row stays on one line, cells joined by ' | '
-                cells = [
-                    " ".join(_adf_to_text(cell).split())
-                    for cell in n.get("content", [])
-                ]
+                cells = [" ".join(_adf_to_text(cell).split()) for cell in n.get("content", [])]
                 parts.append("\n" + " | ".join(cells))
                 return
             if kind == "text":
@@ -243,9 +231,7 @@ def _adf_to_text(node: Any) -> str:
     return "".join(parts).strip()
 
 
-def chunk_confluence(
-    page: dict[str, Any], object_key: str, parser: HtmlSections
-) -> list[Chunk]:
+def chunk_confluence(page: dict[str, Any], object_key: str, parser: HtmlSections) -> list[Chunk]:
     """Split the storage-format body by heading. Title and version are carried on each chunk."""
     page_id = str(page["id"])
     title = page.get("title") or ""
@@ -272,11 +258,7 @@ def chunk_confluence(
             flush()
             room = max(MAX_CHUNK_CHARS // 2, MAX_CHUNK_CHARS - len(heading) - 1)
             texts.extend(f"{heading}\n{piece}".strip() for piece in _pieces(body, room))
-        elif (
-            current
-            and len(current) < MIN_SECTION_CHARS
-            and len(current) + 2 + len(text) <= MAX_CHUNK_CHARS
-        ):
+        elif current and len(current) < MIN_SECTION_CHARS and len(current) + 2 + len(text) <= MAX_CHUNK_CHARS:
             current = f"{current}\n\n{text}"  # a short section joins the one before it, headings kept
         else:
             flush()
@@ -297,17 +279,11 @@ def chunk_gitlab(
 ) -> list[Chunk]:
     """MR: description, then one chunk per diff hunk. Commit: message, then one chunk per diff hunk."""
     ident = str(item.get("iid") or item.get("id"))
-    parent = (
-        f"{project}!{ident}" if object_type == "merge_request" else f"{project}@{ident}"
-    )
+    parent = f"{project}!{ident}" if object_type == "merge_request" else f"{project}@{ident}"
     context = item.get("title") or (item.get("message") or "")[:80]
     chunks: list[Chunk] = []
     pos = 0
-    description = (
-        item.get("description")
-        if object_type == "merge_request"
-        else item.get("message")
-    )
+    description = item.get("description") if object_type == "merge_request" else item.get("message")
     if description:
         own_refs = [item["id"], item["short_id"]] if object_type == "commit" else []
         for piece in _pieces(description):
@@ -325,11 +301,7 @@ def chunk_gitlab(
         if full is not None and path not in file_symbols:
             file_symbols[path] = extractor.symbols_in_source(path, full)
         for hunk in _split_hunks(diff):
-            symbols = (
-                file_symbols[path]
-                if full is not None
-                else extractor.extract_symbols(path, hunk)
-            )
+            symbols = file_symbols[path] if full is not None else extractor.extract_symbols(path, hunk)
             for piece in _pieces(f"{path}\n{hunk}", MAX_CODE_CHARS):
                 chunk = _make("gitlab", ident, object_key, parent, pos, piece, context)
                 chunk.symbols = list(symbols)
@@ -391,35 +363,19 @@ def chunk_gitlab_file(
     use_parse = parsed is not None and bool(parsed.definitions)
     manifest_label = ""
     if parsed is not None and use_parse:
-        segments = _pack(
-            _absorb(
-                _cover(
-                    lines, parsed.definitions, 1, len(lines), 0, "", parsed.constants
-                )
-            )
-        )
+        segments = _pack(_absorb(_cover(lines, parsed.definitions, 1, len(lines), 0, "", parsed.constants)))
     else:
         last = len(lines)
-        while (
-            last and not lines[last - 1].strip()
-        ):  # a trailing newline is not a line of code
+        while last and not lines[last - 1].strip():  # a trailing newline is not a line of code
             last -= 1
         segments = [
-            _Segment(a, b, [], "")
-            for a, b in _window_ranges(1, last)
-            if "".join(lines[a - 1 : b]).strip()
+            _Segment(a, b, [], "") for a, b in _window_ranges(1, last) if "".join(lines[a - 1 : b]).strip()
         ]
-        if (
-            manifest is not None
-        ):  # the file text stays the evidence; the package names become symbols
+        if manifest is not None:  # the file text stays the evidence; the package names become symbols
             for seg in segments:
                 window = "\n".join(lines[seg.start - 1 : seg.end])
                 seg.names = sorted(
-                    {
-                        d.name
-                        for d in manifest.dependencies
-                        if _mentions(window, d.search_text)
-                    }
+                    {d.name for d in manifest.dependencies if _mentions(window, d.search_text)}
                 )
             manifest_label = f"dependency manifest {manifest.ecosystem}"
     chunks: list[Chunk] = []
@@ -453,10 +409,7 @@ def _label(seg: _Segment) -> str:
 
 
 def _window_ranges(start: int, end: int) -> list[tuple[int, int]]:
-    return [
-        (a, min(a + FILE_WINDOW_LINES - 1, end))
-        for a in range(start, end + 1, FILE_WINDOW_LINES)
-    ]
+    return [(a, min(a + FILE_WINDOW_LINES - 1, end)) for a in range(start, end + 1, FILE_WINDOW_LINES)]
 
 
 def _gap(
@@ -489,11 +442,7 @@ def _cover(
     constants: Iterable[Constant] = (),
 ) -> list[_Segment]:
     """Segments for lines lo..hi: the definitions at this depth inside the range, and the code between them."""
-    here = [
-        d
-        for d in definitions
-        if d.depth == depth and d.start_line >= lo and d.end_line <= hi
-    ]
+    here = [d for d in definitions if d.depth == depth and d.start_line >= lo and d.end_line <= hi]
     segments: list[_Segment] = []
     cursor = lo
     for d in here:
@@ -508,11 +457,7 @@ def _cover(
         )
         label = f"{d.kind} {d.qualified_name}"
         inside = sorted(
-            {
-                x.name
-                for x in definitions
-                if x.start_line >= d.start_line and x.end_line <= d.end_line
-            }
+            {x.name for x in definitions if x.start_line >= d.start_line and x.end_line <= d.end_line}
             | {c.name for c in constants if d.start_line <= c.line <= d.end_line}
         )
         if d.end_line - d.start_line + 1 <= FILE_WINDOW_LINES:
@@ -521,9 +466,7 @@ def _cover(
             members = [
                 x
                 for x in definitions
-                if x.depth == depth + 1
-                and x.start_line > d.start_line
-                and x.end_line <= d.end_line
+                if x.depth == depth + 1 and x.start_line > d.start_line and x.end_line <= d.end_line
             ]
             if members:  # the header, then each member
                 inner = _cover(
@@ -536,15 +479,12 @@ def _cover(
                     constants,
                 )
                 for seg in inner:
-                    if seg.label.endswith(
-                        "(outside its members)"
-                    ):  # the owner's own lines carry its name
+                    if seg.label.endswith("(outside its members)"):  # the owner's own lines carry its name
                         seg.names = [d.name, *seg.names]
                 segments += inner
             else:  # one long function: windows that all carry its name
                 segments += [
-                    _Segment(a, b, [d.name], label)
-                    for a, b in _window_ranges(d.start_line, d.end_line)
+                    _Segment(a, b, [d.name], label) for a, b in _window_ranges(d.start_line, d.end_line)
                 ]
         cursor = d.end_line + 1
     segments += _gap(
@@ -584,9 +524,7 @@ def _absorb(segments: list[_Segment]) -> list[_Segment]:
 
 def _mentions(window: str, token: str) -> bool:
     """Whole-token match, so package2 does not match package200."""
-    return (
-        re.search(r"(?<![\w.-])" + re.escape(token) + r"(?![\w.-])", window) is not None
-    )
+    return re.search(r"(?<![\w.-])" + re.escape(token) + r"(?![\w.-])", window) is not None
 
 
 def _pack(segments: list[_Segment]) -> list[_Segment]:
@@ -613,9 +551,7 @@ def _split_hunks(diff: str) -> list[str]:
     return [p for p in parts if p.strip()]
 
 
-def chunk_figma(
-    file_payload: dict[str, Any], object_key: str, file_key: str
-) -> list[Chunk]:
+def chunk_figma(file_payload: dict[str, Any], object_key: str, file_key: str) -> list[Chunk]:
     """Text layers, grouped by frame. The frame name and page name are the context."""
     chunks: list[Chunk] = []
     pos = 0
@@ -625,9 +561,7 @@ def chunk_figma(
             if frame.get("type") not in ("FRAME", "COMPONENT", "SECTION"):
                 continue
             frame_name = frame.get("name", "")
-            texts = [
-                n.get("characters", "") for n in _walk(frame) if n.get("type") == "TEXT"
-            ]
+            texts = [n.get("characters", "") for n in _walk(frame) if n.get("type") == "TEXT"]
             texts = [t for t in texts if t.strip()]
             if not texts:
                 continue
