@@ -29,7 +29,9 @@ def test_collecting_a_poc_test_with_a_package_missing_stops_the_run_with_what_to
     monkeypatch,
 ):
     conftest = load(monkeypatch, missing=("fastapi",))
-    with pytest.raises(pytest.exit.Exception, match="fastapi.*requirements-poc-dev.txt"):
+    with pytest.raises(
+        pytest.exit.Exception, match="fastapi.*requirements-poc-dev.txt"
+    ):
         conftest["pytest_collect_file"](POC_TEST, None)
     assert conftest["collect_ignore_glob"] == []
 
