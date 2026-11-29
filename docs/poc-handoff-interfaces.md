@@ -34,7 +34,7 @@ judge), `retrieved`, `prompt_built`, `validated`, `refused`.
   an empty list means audit administrators only. The prompt holds chunk text, so it needs the same protection.
 - **`pending_chunks(profile, limit, exclude)`:** `exclude` is a list of chunk IDs to leave out (see the query in section 4).
 - **Embedding errors:** an adapter raises `EmbeddingInputError` only when the service rejects the input itself (HTTP 400, 413
-  or 422 for Voyage). The worker then sets that chunk aside, audits `embedding_skipped` (with its length, never its text)
+  or 422 for OpenAI and Voyage). The worker then sets that chunk aside, audits `embedding_skipped` (with its length, never its text)
   and carries on. A busy or unreachable service raises its own error and the run stops, so no good chunk is skipped.
 - **Failures in a question:** a failing search, embedding, model or text-store call ends the question with a `refused` audit
   event (`reason: service error`, `error: <exception type>`) and the gateway answers HTTP 503.
@@ -111,7 +111,7 @@ than the 30-second safety margin still makes progress (it does one message per d
 | Port | Contract | Owner |
 |---|---|---|
 | `RawObjectReader.read(event)` in `pipeline/ports.py` | Read the object from S3, look up its wrapped key in the raw index, unwrap it with the key service, decrypt (AES-256-GCM), return `RawObject(payload, version)`; `version` is the index's import time (UTC ISO 8601, milliseconds). Return `None` only when the object was erased (key cleared). Anything else, including an index row that is not there yet, raises so the message is retried. | Prasanth's pieces (object store, raw index, key store) |
-| `ChunkStore` in `pipeline/ports.py` | `replace_object_chunks(origin, version, chunks, acl_hints)`: in one transaction, if `version` is not older than the stored one, make `chunks` the origin's chunks (insert new IDs, delete the rest; a row with an unchanged ID keeps its vector but takes the new chunk's metadata, above all `source_object_key`) and return the evidence refs no longer used; otherwise return `stale` and change nothing. The check and the replace must be atomic per origin (lock the origin's row, or compare and set in SQL), or two versions processed at once can leave the older one in place. `delete_object_chunks(origin, object_key)` for erasure: it removes only the rows whose `source_object_key` is that raw object, so erasing an old version never removes what a newer readable version made. New column `origin` (source/type/id, the same for every version) and a stored version per origin. | Mytheen |
+| `ChunkStore` in `pipeline/ports.py` | `lock_origin(origin)`: wait until no other instance holds the origin, then hold it until `close()`, across commits (a Postgres session advisory lock on the origin's hash, released in `close`); the worker takes it first, so texts and rows of one origin change for one version at a time. `replace_object_chunks(origin, version, chunks, acl_hints)`: in one transaction, if `version` is not older than the stored one, make `chunks` the origin's chunks (insert new IDs, delete the rest; a row with an unchanged ID keeps its vector but takes the new chunk's metadata, above all `source_object_key`) and return the evidence refs no longer used; otherwise return `stale` with the refs of the offered chunks that no live row uses, and change nothing. The check and the replace must be atomic per origin (lock the origin's row, or compare and set in SQL), or two versions processed at once can leave the older one in place. `delete_object_chunks(origin, object_key)` for erasure: it removes only the rows whose `source_object_key` is that raw object, so erasing an old version never removes what a newer readable version made. New column `origin` (source/type/id, the same for every version) and a stored version per origin. | Mytheen |
 | `ChunkTextStore.delete(refs)` in `usep/ports/evidence.py` | Delete these texts; a missing one is not an error. | Storage owner (S3) |
 
 **Behaviour.** Safe to run twice (SQS delivers at least once). Chunk IDs are built from `tenant/source/type/id`, the position
@@ -154,8 +154,11 @@ replaces it with no other change.
 
 **The rules.** Hint names are the connectors' own: `project_key`, `security_level` (Jira); `space_key`,
 `read_restriction_groups` (Confluence); `project_path`, `visibility` (GitLab). A Jira security level gives the principal
-`security_level:<name>`, Confluence read groups give `group:<name>`, a GitLab visibility gives `visibility:<value>`; each makes
-the access list known, and all are restricted except GitLab `internal` and `public`. A scope (`project:`, `space:`) never makes
+`project:<key>:security_level:<name>`, Confluence read groups give `space:<key>:group:<name>`, a private GitLab project gives
+`project:<path>:visibility:private`, and GitLab `internal` and `public` give `visibility:<value>`. A restricted principal names
+its project or space because the stores filter on principals alone (a bare `visibility:private` would open every private
+project); with no project or space known it stays unknown. Each makes the access list known, and all are restricted except
+GitLab `internal` and `public`. A scope (`project:`, `space:`) never makes
 an access list known. Sensitivity starts at 1 and only rises: personal data to 2, a secret to 3, a restriction at the source
 to 2. The text may go to an external model only if sensitivity is at most 1, the access list is known and not restricted,
 and redaction found neither personal data nor a secret. Any redaction kind that is not personal data counts as a secret, so
@@ -173,7 +176,7 @@ never makes an access list known). Nothing opens a chunk except a resolver. The 
 
 | Step | Rule |
 |---|---|
-| Embedding worker | With `EmbeddingProfile.external` true (Voyage), a chunk with `external_model_allowed` false is never read from the text store and never sent; it is audited as `embedding_skipped` (reason, never the text). The store query already filters it out (section 4); the worker checks again. An in-network profile (`external` false) may embed it. |
+| Embedding worker | With `EmbeddingProfile.external` true (OpenAI or Voyage), a chunk with `external_model_allowed` false is never read from the text store and never sent; it is audited as `embedding_skipped` (reason, never the text). The store query already filters it out (section 4); the worker checks again. An in-network profile (`external` false) may embed it. |
 | Answer prompt | With an `external` LLM (Anthropic, and Bedrock until an in-network endpoint is approved), chunks that are not allowed are taken out **before** fusion, so the top results are filled with usable chunks, and their text is never fetched. The answer says how many were withheld (`withheld`, and `egress_withheld` in the `retrieved` event). If every match is blocked the engine refuses without building a prompt. A row that does not carry the flag counts as blocked. |
 | Judge | It only sees the chunks that were cited, which are the ones in the prompt. |
 
@@ -182,8 +185,9 @@ entity lanes (and shown to people who may read it) but not used by an external m
 (ADR-024, open item O-03) would let those chunks join the semantic lane.
 
 **Open points.** (0) Confirm with the connectors team that the publisher puts the harvested ACL on the message as `source_acl`, and which `acl_ref` value means the permission is mapped. (1) The vocabulary of `visible_principals` must be the same as the principals the user store gives a user at
-login (Akhil's examples: `group:leads`, `security_level:Finance`, `visibility:private`; scopes `project:ABC`, `space:ENG`);
-today the user store returns plain names. (2) The store must persist the new chunk fields and filter pending chunks by
+login (Akhil's examples were bare: `group:leads`, `security_level:Finance`, `visibility:private`; this resolver now prefixes
+restricted ones with the project or space, for example `space:ENG:group:leads`, so pull request 4 and the user store must
+agree on that form); today the user store returns plain names. (2) The store must persist the new chunk fields and filter pending chunks by
 `external_model_allowed` for external profiles. (3) Whether Bedrock inside the AWS account counts as external.
 (4) Nothing enforces redaction before egress beyond this flag: the sensitive-data filter and the flag are separate checks.
 
@@ -391,7 +395,7 @@ limit %(limit)s
   Who builds it? The model adapters do not yet report token counts.
 - **Link resolver, claim extractor, conformance checker:** the task sheet gives them to Saurav; the ownership document
   names Prasanth for linking, claims and conformance. Not built here until confirmed.
-- **Embeddings:** these use Voyage over the internet; ADR-024 (proposed) wants in-network open-source embeddings for
+- **Embeddings:** these use OpenAI `text-embedding-3-small` at 512 dimensions over the internet (Voyage is the alternative); ADR-024 (proposed) wants in-network open-source embeddings for
   restricted data. Needs a decision before Sprint 4 (O-03).
 - **Model gateway:** Bedrock is the accepted gateway (ADR-022, with conditions; O-02 open). The Bedrock adapter is there;
   the model ID comes from `USEP_LLM_MODEL` only and there is no default.

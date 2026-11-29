@@ -13,9 +13,7 @@ from typing import Any
 
 _PATTERNS: dict[str, re.Pattern[str]] = {
     # Secrets come first and are not personal data: any kind outside PERSONAL_DATA_KINDS counts as a secret downstream.
-    "pem_private_key": re.compile(
-        r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----)?"
-    ),
+    # Private keys are handled by _redact_pem, before these.
     "aws_access_key": re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
     "gitlab_token": re.compile(r"glpat-[A-Za-z0-9_-]{20,}"),
     "atlassian_token": re.compile(r"ATATT3[A-Za-z0-9+/_=-]{20,}"),
@@ -129,6 +127,26 @@ def redact_payload(payload: Any) -> tuple[Any, dict[str, int]]:
     return walk(payload), counts
 
 
+_PEM_BEGIN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+_PEM_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
+
+
+def _redact_pem(text: str, counts: dict[str, int]) -> str:
+    """A private key from BEGIN to its END (or the BEGIN line alone when no END follows). Linear in the text: once no
+    END follows one BEGIN, none follows a later one, so the END is never searched for again."""
+    out: list[str] = []
+    pos, has_end = 0, True
+    for begin in _PEM_BEGIN.finditer(text):
+        if begin.start() < pos:  # inside a key already redacted
+            continue
+        end = _PEM_END.search(text, begin.end()) if has_end else None
+        has_end = end is not None
+        out += [text[pos : begin.start()], "[REDACTED:pem_private_key]"]
+        pos = end.end() if end else begin.end()
+        counts["pem_private_key"] = counts.get("pem_private_key", 0) + 1
+    return "".join(out) + text[pos:]
+
+
 def redact(text: str) -> FilterResult:
     counts: dict[str, int] = {}
 
@@ -146,7 +164,7 @@ def redact(text: str) -> FilterResult:
 
         return sub
 
-    out = text
+    out = _redact_pem(text, counts)
     for kind, pattern in _PATTERNS.items():
         out = pattern.sub(make_sub(kind), out)
     return FilterResult(text=out, counts=counts)

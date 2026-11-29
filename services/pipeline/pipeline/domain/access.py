@@ -4,8 +4,11 @@ The rules are those of the evidence pipeline (`pipeline/acl.py`, `classify.py` a
 both sides give the same answer for the same object. If they change there, change them here.
 
 - A restriction the source states makes the access list *known* and gives principals: a Jira security level
-  (`security_level:Finance`), Confluence read-restriction groups (`group:leads`), a GitLab project visibility
-  (`visibility:private`). Only a private GitLab project counts as *restricted*.
+  (`project:PAY:security_level:Finance`), Confluence read-restriction groups (`space:ENG:group:leads`), a GitLab
+  project visibility (`project:g/r:visibility:private`). A restricted principal names its project or space, because
+  the stores filter on principals alone; without one it stays unknown. Unlike pull request 4, which uses the bare
+  names. Of GitLab visibilities only private counts as *restricted*; `visibility:internal` and `visibility:public` stay
+  tenant-wide.
 - A scope (`project:ABC`, `space:ENG`) governs access but never makes an access list known.
 - Nothing is inferred: anything not stated stays unknown, and unknown means closed (no readers, owners only upstream).
 - Sensitivity only goes up: it starts at the policy default, personal data raises it to confidential, a secret to restricted,
@@ -59,24 +62,32 @@ def _acl_from_hints(source: str, hints: Mapping[str, Any]) -> _Acl:
         if value not in (None, ""):
             scopes.append(f"{kind}:{value}")
 
+    def restrict(names: list[str]) -> None:
+        # stores filter on principals alone, so a restricted principal names its project or space, or a reader of one
+        # private project would read them all; with no project or space known, the list stays unknown (closed)
+        nonlocal known, restricted
+        restricted = True
+        if scopes:
+            principals.extend(f"{scopes[0]}:{name}" for name in names)
+            known = True
+
     if source == "jira":
         scope("project", hints.get("project_key"))
         if hints.get("security_level"):
-            principals.append(f"security_level:{hints['security_level']}")
-            known = restricted = True
+            restrict([f"security_level:{hints['security_level']}"])
     elif source == "confluence":
         scope("space", hints.get("space_key"))
         groups = [g for g in hints.get("read_restriction_groups") or [] if g]
         if groups:
-            principals += [f"group:{g}" for g in groups]
-            known = restricted = True
+            restrict([f"group:{g}" for g in groups])
     elif source == "gitlab":
         scope("project", hints.get("project_path"))
         visibility = hints.get("visibility")
-        if visibility in ("private", "internal", "public"):
+        if visibility == "private":
+            restrict(["visibility:private"])
+        elif visibility in ("internal", "public"):
             principals.append(f"visibility:{visibility}")
             known = True
-            restricted = visibility == "private"
     return _Acl(known, restricted, tuple(principals), tuple(scopes))
 
 
@@ -98,7 +109,7 @@ class RuleAccessResolver:
             sensitivity = max(sensitivity, policy.pii_floor)
         if found_secret:
             sensitivity = max(sensitivity, policy.secret_floor)
-        if acl.known and acl.restricted:
+        if acl.restricted:
             sensitivity = max(sensitivity, policy.restricted_acl_floor)
 
         owners_only = not acl.known or acl.restricted

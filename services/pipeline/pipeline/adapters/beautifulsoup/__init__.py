@@ -34,6 +34,9 @@ MAX_HTML_CHARS = 5_000_000  # shortcut: refuse a bigger page body (parsing time 
 MAX_SPAN = (
     50  # a colspan or rowspan above this (or one that is not a number) is not trusted
 )
+MAX_TABLE_CHARS = (
+    2 * MAX_HTML_CHARS
+)  # all tables of one page, with merged cells repeated
 
 
 def _span(cell: Tag, attribute: str) -> int:
@@ -46,8 +49,20 @@ def _span(cell: Tag, attribute: str) -> int:
 def _tables_to_text(soup: BeautifulSoup) -> None:
     """Replaces each table by one block of text: a line per row, cells joined by ' | ', so a row stays together and a
     cell is read next to its header. A merged cell (colspan, rowspan) is repeated in every row and column it covers.
-    A table inside a table cell is flattened into that cell.
+    A table inside a table cell is flattened into that cell. Raises ValueError when the repeated cells of the page's
+    tables would pass MAX_TABLE_CHARS, so a small table of large spans cannot run the worker out of memory.
     """
+    emitted = 0
+
+    def emit(row: list[str], text: str) -> None:
+        nonlocal emitted
+        emitted += len(text) + 3  # with the ' | ' separator
+        if emitted > MAX_TABLE_CHARS:
+            raise ValueError(
+                f"Confluence page tables expand to over {MAX_TABLE_CHARS} characters"
+            )
+        row.append(text)
+
     for table in reversed(soup.find_all("table")):  # innermost first
         rows = []
         covered: dict[
@@ -63,7 +78,7 @@ def _tables_to_text(soup: BeautifulSoup) -> None:
                 if (
                     col in covered
                 ):  # a cell from an earlier row reaches down into this one
-                    row.append(covered[col][1])
+                    emit(row, covered[col][1])
                     covered[col][0] -= 1
                     if covered[col][0] == 0:
                         del covered[col]
@@ -74,7 +89,7 @@ def _tables_to_text(soup: BeautifulSoup) -> None:
                 text = " ".join(cell.get_text(" ", strip=True).split())
                 rowspan = _span(cell, "rowspan")
                 for _ in range(_span(cell, "colspan")):
-                    row.append(text)
+                    emit(row, text)
                     if rowspan > 1:
                         covered[col] = [rowspan - 1, text]
                     col += 1

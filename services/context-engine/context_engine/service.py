@@ -317,6 +317,16 @@ def _answer(
         for cid, _ in ranked
     ]
     prompt, included = ans.build_prompt(text, sources, deps.token_budget)
+    if not included:  # no source fits the budget: refuse without calling the model
+        return _refuse(
+            deps,
+            tenant_id,
+            trace_id,
+            audit,
+            requester,
+            text,
+            "the matching sources are too large for the prompt",
+        )
     audit.record(
         trace_id,
         requester,

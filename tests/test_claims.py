@@ -169,9 +169,13 @@ def test_the_worker_extracts_and_stores_claims_for_a_story_and_audits_it():
 def test_a_model_outside_our_network_sees_only_chunks_cleared_for_it():
     llm = Llm(reply(claim(quote="Add retries.")), external=True)
     ev, world, store, deps = world_and_deps(llm)  # no resolver: every chunk is closed
+    store.by_origin["jira/issue/PAY-1"] = ["from an earlier version"]
     process_raw_event(ev, "t", deps)
     assert (
-        llm.prompts == [] and not store.by_origin and "claims_skipped" in actions(world)
+        llm.prompts == []
+        and store.by_origin["jira/issue/PAY-1"]
+        == []  # earlier claims may quote text that may not leave now
+        and "claims_skipped" in actions(world)
     )
     llm = Llm(reply(claim(quote="Add retries.")), external=True)
     ev, world, store, deps = world_and_deps(llm, resolver=Open())
@@ -179,13 +183,13 @@ def test_a_model_outside_our_network_sees_only_chunks_cleared_for_it():
     assert len(llm.prompts) == 1 and store.by_origin["jira/issue/PAY-1"]
 
 
-def test_a_failing_or_useless_model_never_fails_the_message_and_keeps_earlier_claims():
+def test_a_failing_or_useless_model_never_fails_the_message_and_clears_earlier_claims():
     for llm in (Llm(RuntimeError("down")), Llm("nonsense")):
         ev, world, store, deps = world_and_deps(llm)
         store.by_origin["jira/issue/PAY-1"] = ["earlier"]
         result = process_raw_event(ev, "t", deps)
         assert result.status == "processed" and "claims_failed" in actions(world)
-        assert store.by_origin["jira/issue/PAY-1"] == ["earlier"]
+        assert store.by_origin["jira/issue/PAY-1"] == []  # they may quote removed text
     assert TENANT_A in world.stores
 
 

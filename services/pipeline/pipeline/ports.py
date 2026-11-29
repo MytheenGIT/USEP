@@ -37,11 +37,20 @@ class ReplaceResult:
     status: str  # "replaced" or "stale" (the store already holds a newer version of this source object)
     removed_refs: list[str] = field(
         default_factory=list
-    )  # evidence refs of chunks that no longer exist
+    )  # replaced: refs of chunks that no longer exist; stale: refs of the offered chunks that no live row uses
 
 
 class ChunkStore(Protocol):
     """One instance per tenant. The chunk metadata rows; the text is in the chunk text store, never here."""
+
+    def lock_origin(self, origin: str) -> None:
+        """Waits until no other instance holds this origin, then holds it until `close()`, across commits (in Postgres a
+        session advisory lock on the origin's hash, released in close; with a connection pool, close must release it
+        before the connection goes back). The worker takes it first, so writing texts, replacing rows and deleting the
+        texts no longer used happen for one version of an origin at a time: evidence refs are shared across versions,
+        and without it one version can delete a text another has just made live again.
+        """
+        ...
 
     def replace_object_chunks(
         self, origin: str, version: str, chunks: list[Chunk]
@@ -49,7 +58,9 @@ class ChunkStore(Protocol):
         """In one transaction: if `version` is not older than the version stored for this origin, make `chunks` the
         origin's chunks (insert new IDs, delete the rest; a row whose ID is unchanged keeps its vector but takes the new
         chunk's metadata, above all `source_object_key`, so the row always names the raw version it now comes from) and
-        return "replaced" with the evidence refs that are no longer used; otherwise change nothing and return "stale".
+        return "replaced" with the evidence refs that are no longer used; otherwise change nothing and return "stale"
+        with the refs of the offered chunks that no live row of this origin uses (the worker wrote those texts before
+        the check and deletes them; an empty list deletes nothing).
         The version check and the replace must be one atomic step per origin (lock the origin's row, or compare and set
         in SQL), or two versions processed at the same time can leave the older one in place.
         Each chunk carries who may read it (`visible_principals`, `scopes`), its `sensitivity` and `external_model_allowed`;

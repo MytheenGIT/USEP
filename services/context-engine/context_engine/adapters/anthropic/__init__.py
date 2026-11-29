@@ -8,7 +8,7 @@ from collections.abc import Callable
 import httpx
 
 from usep.http_retry import post_with_retry
-from usep.ports.models import max_tokens_for
+from usep.ports.models import IncompleteReply, max_tokens_for
 
 
 class AnthropicLLM:
@@ -25,7 +25,8 @@ class AnthropicLLM:
         self.model = model
         self.external = True  # the prompt goes to a hosted API
         self.api_key = api_key
-        self.client = client or httpx.Client(timeout=60)
+        # long enough for a full reply at the largest max_tokens_for cap, since the call is not streamed
+        self.client = client or httpx.Client(timeout=httpx.Timeout(300, connect=10))
 
     def complete(self, prompt: str, purpose: str) -> str:
         response = post_with_retry(
@@ -40,10 +41,11 @@ class AnthropicLLM:
             json={
                 "model": self.model,
                 "max_tokens": max_tokens_for(purpose),
-                "temperature": 0,
                 "messages": [{"role": "user", "content": prompt}],
             },
         )
         response.raise_for_status()
         body = response.json()
+        if body.get("stop_reason") in ("max_tokens", "refusal"):
+            raise IncompleteReply(f"{purpose}: stop_reason {body['stop_reason']}")
         return "".join(block.get("text", "") for block in body.get("content", []))

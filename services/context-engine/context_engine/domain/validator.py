@@ -18,8 +18,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 _NEGATION = re.compile(
-    r"\b(not|no|never|none|cannot|can't|without|isn't|doesn't|don't|won't)\b", re.I
-)
+    r"\b(?:not|no|never|none|nothing|nobody|nowhere|neither|nor|cannot|without|\w+n['’]t)\b",
+    re.I,
+)  # any n't contraction, with a straight or curly apostrophe
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
 _STOP = {
     "the",

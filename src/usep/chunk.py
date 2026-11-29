@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-CHUNKER_VERSION = "2.8.0"  # 2.8.0: access list, sensitivity and external-model flag on chunks; 2.7.0: origin on chunks, IDs stable across raw versions; 2.6.0: code and merge request chunks capped in size, oversize files skipped; 2.5.2: merged table cells repeated; 2.5.1: criteria keep their sub-headings and numbered lists; 2.5.0: Confluence heading paths, packed small sections and table rows, Jira criteria end at the next heading and table rows; 2.4.0: Jira facts line and ADF links and code, Confluence nesting and code macros, size cap; 2.3.0: entity_ids and ontology_version on chunks; 2.2.0: chunk text lives in S3, evidence_ref on chunks; 2.1.0: repo and story_keys; 2.0.0: code files chunked by definition
+CHUNKER_VERSION = "2.9.0"  # 2.9.0: IDs leave out the page version, commit ref and line range; context redacted; 2.8.0: access list, sensitivity and external-model flag on chunks; 2.7.0: origin on chunks, IDs stable across raw versions; 2.6.0: code and merge request chunks capped in size, oversize files skipped; 2.5.2: merged table cells repeated; 2.5.1: criteria keep their sub-headings and numbered lists; 2.5.0: Confluence heading paths, packed small sections and table rows, Jira criteria end at the next heading and table rows; 2.4.0: Jira facts line and ADF links and code, Confluence nesting and code macros, size cap; 2.3.0: entity_ids and ontology_version on chunks; 2.2.0: chunk text lives in S3, evidence_ref on chunks; 2.1.0: repo and story_keys; 2.0.0: code files chunked by definition
 
 
 @dataclass

@@ -71,7 +71,45 @@ def test_a_claim_extraction_call_may_return_more_than_an_answer():
     )
     llm.complete("p", "answer")
     llm.complete("p", "claim_extraction")
-    assert seen == [1024, 4096]
+    assert seen == [4096, 8192]
+
+
+def test_no_temperature_is_sent_and_a_cut_or_refused_reply_raises():
+    from usep.ports.models import IncompleteReply
+
+    bodies, replies = [], iter(["end_turn", "max_tokens", "refusal"])
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        body = {
+            "content": [{"type": "text", "text": "x"}],
+            "stop_reason": next(replies),
+        }
+        return httpx.Response(200, json=body)
+
+    llm = AnthropicLLM(
+        "k", "m", client=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    assert llm.complete("p", "answer") == "x"
+    for _ in range(2):
+        with pytest.raises(IncompleteReply):
+            llm.complete("p", "answer")
+    assert all("temperature" not in b for b in bodies)
+
+
+def test_a_cut_reply_is_a_refusal_not_an_outage_and_never_a_judge_yes():
+    from context_engine.domain.answer import Judge, generate_claims
+
+    from usep.ports.models import IncompleteReply
+
+    class Cut:
+        model = "m"
+
+        def complete(self, prompt, purpose):
+            raise IncompleteReply(purpose)
+
+    assert generate_claims(Cut(), "p") == (None, "")
+    assert Judge(Cut(), Cut())("claim", "source") is False
 
 
 # Fake secrets, built at run time so no line in this file looks like a real one to a secret scanner.

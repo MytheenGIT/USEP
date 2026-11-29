@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from usep.ports.models import max_tokens_for
+from usep.ports.models import IncompleteReply, max_tokens_for
 
 
 class BedrockLLM:
@@ -29,8 +29,10 @@ class BedrockLLM:
         response = self.client.converse(
             modelId=self.model,
             messages=[{"role": "user", "content": [{"text": prompt}]}],
-            inferenceConfig={"maxTokens": max_tokens_for(purpose), "temperature": 0},
+            inferenceConfig={"maxTokens": max_tokens_for(purpose)},
         )
+        if response.get("stopReason") in ("max_tokens", "content_filtered"):
+            raise IncompleteReply(f"{purpose}: stopReason {response['stopReason']}")
         return "".join(
             block.get("text", "") for block in response["output"]["message"]["content"]
         )

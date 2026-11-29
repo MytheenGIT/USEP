@@ -17,9 +17,9 @@ def resolve(source, hints, redactions=None, policy=None):
 
 def test_a_jira_security_level_makes_the_access_list_known_restricted_and_confidential():
     access = resolve("jira", {"project_key": "PAY", "security_level": "Finance"})
-    assert access.principals == ("security_level:Finance",) and access.scopes == (
-        "project:PAY",
-    )
+    assert access.principals == (
+        "project:PAY:security_level:Finance",
+    ) and access.scopes == ("project:PAY",)
     assert access.acl_known and access.sensitivity == 2
     assert not access.external_model_allowed and access.reasons == (
         "sensitivity_2",
@@ -49,9 +49,10 @@ def test_confluence_read_restriction_groups_become_group_principals():
         "confluence",
         {"space_key": "ENG", "read_restriction_groups": ["team-b", "", "team-a"]},
     )
-    assert access.principals == ("group:team-b", "group:team-a") and access.scopes == (
-        "space:ENG",
-    )
+    assert access.principals == (
+        "space:ENG:group:team-b",
+        "space:ENG:group:team-a",
+    ) and access.scopes == ("space:ENG",)
     assert (
         access.acl_known
         and access.sensitivity == 2
@@ -74,7 +75,7 @@ def test_gitlab_visibility_is_known_and_only_a_private_project_is_restricted():
         and not internal.reasons
     )
     assert resolve("gitlab", {"visibility": "public"}).external_model_allowed
-    private = resolve("gitlab", {"visibility": "private"})
+    private = resolve("gitlab", {"project_path": "g/r", "visibility": "private"})
     assert (
         private.sensitivity == 2
         and not private.external_model_allowed
@@ -133,7 +134,7 @@ def test_through_the_worker_a_restricted_issue_and_an_unknown_merge_request_stay
     run(world, mr)
     issue = world.stores[TENANT_A].rows["jira/issue/PAY-1"][1]
     assert all(
-        c.visible_principals == ["security_level:Internal"]
+        c.visible_principals == ["project:PAY:security_level:Internal"]
         and c.scopes == ["project:PAY"]
         for c in issue
     )
@@ -164,7 +165,8 @@ def test_the_acl_the_connector_harvested_on_the_event_opens_or_restricts_chunks(
     run(world, private)
     rows = world.stores[TENANT_A].rows["gitlab/merge_request/123!45"][1]
     assert all(
-        c.visible_principals == ["visibility:private"] and not c.external_model_allowed
+        c.visible_principals == ["project:g/r:visibility:private"]
+        and not c.external_model_allowed
         for c in rows
     )
 
@@ -206,8 +208,17 @@ def test_confluence_read_groups_on_the_event_become_group_readers_through_the_wo
     run(world, ev)
     rows = world.stores[TENANT_A].rows["confluence/page/10"][1]
     assert rows and all(
-        c.visible_principals == ["group:team-b", "group:team-a"]
+        c.visible_principals == ["space:ENG:group:team-b", "space:ENG:group:team-a"]
         and c.scopes == ["space:ENG"]
         and not c.external_model_allowed
         for c in rows
     )
+
+
+def test_a_restricted_principal_names_its_project_so_one_grant_does_not_open_another():
+    pay = resolve("gitlab", {"project_path": "team-a/pay", "visibility": "private"})
+    hr = resolve("gitlab", {"project_path": "team-b/hr", "visibility": "private"})
+    assert set(pay.principals).isdisjoint(hr.principals)
+    unscoped = resolve("jira", {"security_level": "Finance"})
+    assert unscoped.principals == () and not unscoped.acl_known  # no project: closed
+    assert unscoped.sensitivity == 2

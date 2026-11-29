@@ -92,7 +92,7 @@ def test_bedrock_adapter_matches_the_converse_api_shape():
             expected_params={
                 "modelId": "test-model-id",
                 "messages": [{"role": "user", "content": [{"text": "hello"}]}],
-                "inferenceConfig": {"maxTokens": 1024, "temperature": 0},
+                "inferenceConfig": {"maxTokens": 4096},
             },
         )
         assert (

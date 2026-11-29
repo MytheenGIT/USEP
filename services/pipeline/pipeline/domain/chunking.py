@@ -38,10 +38,16 @@ def _make(
     position: int,
     text: str,
     context: str,
+    id_context: str | None = None,
 ) -> Chunk:
+    """`id_context` is the part of the context that names the chunk: no page version, commit ref or line range, so an
+    edit elsewhere in the object leaves this chunk's ID, row and vector alone. It defaults to the context.
+    """
     body = f"{context}\n{text}".strip()
     digest = hashlib.sha256(body.encode()).hexdigest()
-    chunk_id = str(uuid.uuid5(NAMESPACE, f"{object_key}|{position}|{digest}"))
+    named = f"{context if id_context is None else id_context}\n{text}".strip()
+    name_digest = hashlib.sha256(named.encode()).hexdigest()
+    chunk_id = str(uuid.uuid5(NAMESPACE, f"{object_key}|{position}|{name_digest}"))
     return Chunk(
         chunk_id=chunk_id,
         source_type=source_type,
@@ -242,10 +248,11 @@ def chunk_confluence(
 ) -> list[Chunk]:
     """Split the storage-format body by heading. Title and version are carried on each chunk."""
     page_id = str(page["id"])
-    title = page.get("title", "")
-    version = page.get("version", {}).get("number", "")
+    title = page.get("title") or ""
+    version = (page.get("version") or {}).get("number", "")
     context = f"{title} (v{version})"
-    sections = parser.sections(page.get("body", {}).get("storage", {}).get("value", ""))
+    storage = ((page.get("body") or {}).get("storage") or {}).get("value") or ""
+    sections = parser.sections(storage)
     texts: list[str] = []
     current = ""  # small sections waiting to be packed together
 
@@ -276,7 +283,7 @@ def chunk_confluence(
             current = text
     flush()
     return [
-        _make("confluence", page_id, object_key, page_id, pos, text, context)
+        _make("confluence", page_id, object_key, page_id, pos, text, context, title)
         for pos, text in enumerate(texts)
     ]
 
@@ -419,6 +426,7 @@ def chunk_gitlab_file(
     for seg in segments:
         label = _label(seg) if use_parse else manifest_label
         context = f"{path} @ {ref} ({label + ', ' if label else ''}lines {seg.start}-{seg.end})"
+        id_context = f"{path} ({label})"  # no ref or lines: a new commit or a moved block keeps the ID
         for piece in _pieces("\n".join(lines[seg.start - 1 : seg.end]), MAX_CODE_CHARS):
             chunk = _make(
                 "gitlab",
@@ -428,6 +436,7 @@ def chunk_gitlab_file(
                 len(chunks),
                 piece,
                 context,
+                id_context,
             )
             chunk.symbols = sorted(set(seg.names))
             chunk.paths = [path]

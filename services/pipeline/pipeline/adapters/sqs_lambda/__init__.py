@@ -138,16 +138,25 @@ def make_handler(deps: PipelineDeps) -> Callable[[dict[str, Any], Any], dict[str
             except Exception as exc:
                 # the type only: an exception message can carry text from the object being processed
                 log.error("message %s failed: %s", message_id, type(exc).__name__)
+                failed.append(
+                    message_id
+                )  # first, so a failing audit cannot fail the batch
                 if tenant is not None:
-                    deps.audit_factory("pipeline", tenant).record(
-                        message_id,
-                        "system:pipeline",
-                        "raw_object_failed",
-                        "raw_object",
-                        parsed.object_key,
-                        error=type(exc).__name__,
-                    )
-                failed.append(message_id)
+                    try:
+                        deps.audit_factory("pipeline", tenant).record(
+                            message_id,
+                            "system:pipeline",
+                            "raw_object_failed",
+                            "raw_object",
+                            parsed.object_key,
+                            error=type(exc).__name__,
+                        )
+                    except Exception as audit_exc:  # noqa: BLE001 - logged; the message is already marked failed
+                        log.error(
+                            "audit of failed message %s failed: %s",
+                            message_id,
+                            type(audit_exc).__name__,
+                        )
         return {"batchItemFailures": [{"itemIdentifier": m} for m in failed]}
 
     return handler

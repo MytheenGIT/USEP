@@ -1,6 +1,7 @@
 """The SQS flow: a raw-object message to stored chunks (process_raw_event) and the Lambda handler around it. All fakes."""
 
 import json
+import threading
 
 import pytest
 from pipeline.adapters.beautifulsoup import Bs4Sections
@@ -66,11 +67,23 @@ class MemoryChunkStore:
 
     def __init__(self):
         self.rows, self.commits, self.closed = {}, 0, 0
+        self.locks, self.held = (
+            {},
+            threading.local(),
+        )  # one lock per origin, held per thread
+
+    def lock_origin(self, origin):
+        lock = self.locks.setdefault(origin, threading.Lock())
+        lock.acquire()
+        self.held.locks = [*getattr(self.held, "locks", []), lock]
 
     def replace_object_chunks(self, origin, version, chunks):
         current = self.rows.get(origin)
         if current and current[0] > version:
-            return ReplaceResult("stale")
+            live = {c.evidence_ref for c in current[1]}
+            return ReplaceResult(
+                "stale", sorted({c.evidence_ref for c in chunks} - live)
+            )
         old = {c.evidence_ref for c in current[1]} if current else set()
         self.rows[origin] = (version, list(chunks))
         return ReplaceResult("replaced", sorted(old - {c.evidence_ref for c in chunks}))
@@ -92,6 +105,9 @@ class MemoryChunkStore:
 
     def close(self):
         self.closed += 1
+        for lock in getattr(self.held, "locks", []):
+            lock.release()
+        self.held.locks = []
 
 
 class World:
@@ -239,6 +255,9 @@ def test_an_older_version_arriving_late_changes_nothing():
     rows = list(world.stores[TENANT_A].rows["jira/issue/PAY-1"][1])
     assert run(world, old).status == "stale"  # the queue is not ordered
     assert world.stores[TENANT_A].rows["jira/issue/PAY-1"][1] == rows
+    assert set(world.texts[TENANT_A].objects) == {
+        c.evidence_ref for c in rows
+    }  # the texts the late attempt wrote were removed again; the live ones stay
     assert [
         r["action"] for r in world.audit.rows if r["action"] == "raw_object_stale"
     ] == ["raw_object_stale"]
@@ -596,3 +615,55 @@ def test_a_message_without_a_mapped_permission_is_owners_only_and_any_other_valu
     assert parse_message(message(acl_ref="")).acl_ref == "owners-only"
     assert parse_message(message(acl_ref=5)).acl_ref == "owners-only"
     assert parse_message(message(acl_ref="mapped")).acl_ref == "mapped"
+
+
+def test_an_erasure_that_fails_on_the_texts_does_not_commit_so_the_retry_finds_the_rows():
+    ev = event()
+    world = World({ev.object_key: RawObject(jira_raw(), "v1")})
+    run(world, ev)
+    world.reader.objects[ev.object_key] = None
+    texts = world.texts[TENANT_A]
+    commits = world.stores[TENANT_A].commits
+
+    def throttled(refs):
+        raise RuntimeError("slow down")
+
+    texts.delete = throttled
+    with pytest.raises(RuntimeError):
+        run(world, ev)
+    assert world.stores[TENANT_A].commits == commits  # the row delete was not committed
+
+
+def test_two_versions_at_once_never_delete_a_text_the_other_made_live():
+    v1, v2, v3 = (event(content_hash=h) for h in ("h1", "h2", "h3"))
+    world = World(
+        {
+            v1.object_key: RawObject(jira_raw(comments=("shared",)), "v1"),
+            v2.object_key: RawObject(jira_raw(comments=("other",)), "v2"),
+            v3.object_key: RawObject(jira_raw(comments=("shared",)), "v3"),
+        }
+    )
+    run(world, v1)
+    texts = world.texts[TENANT_A]
+    paused, resume = threading.Event(), threading.Event()
+    delete = texts.delete
+
+    def slow_delete(refs):  # v2 stops after replacing, before deleting the old texts
+        if threading.current_thread().name == "v2" and refs:
+            paused.set()
+            resume.wait(5)
+        delete(refs)
+
+    texts.delete = slow_delete
+    first = threading.Thread(target=run, args=(world, v2), name="v2")
+    first.start()
+    assert paused.wait(5)
+    second = threading.Thread(target=run, args=(world, v3), name="v3")
+    second.start()
+    second.join(0.5)  # v3 waits for v2's lock on the origin
+    assert second.is_alive()
+    resume.set()
+    first.join(5)
+    second.join(5)
+    rows = world.stores[TENANT_A].rows["jira/issue/PAY-1"]
+    assert rows[0] == "v3" and all(c.evidence_ref in texts.objects for c in rows[1])

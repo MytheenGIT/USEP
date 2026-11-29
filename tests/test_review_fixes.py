@@ -66,3 +66,123 @@ def test_a_filter_built_from_generators_keeps_its_values():
 def test_plain_words_and_numbers_are_not_taken_for_commit_shas():
     _, scope = normalize_query("which page was defaced in order 12345678 by 1a2b3c4d?")
     assert scope.shas == ["1a2b3c4d"]
+
+
+# ---------- max-effort review fixes ----------
+
+
+def test_many_unclosed_private_key_markers_are_redacted_in_linear_time():
+    import time
+
+    marker = "-----BEGIN RSA PRIVATE KEY-----"
+    start = time.monotonic()
+    result = redact(f"{marker}\n" * 8000)
+    assert time.monotonic() - start < 2
+    assert result.counts == {"pem_private_key": 8000} and marker not in result.text
+    whole = redact(f"x {marker}\nMIIB\n-----END RSA PRIVATE KEY----- y")
+    assert whole.text == "x [REDACTED:pem_private_key] y"
+
+
+def test_a_table_of_large_spans_fails_the_page_instead_of_filling_memory():
+    from pipeline.adapters.beautifulsoup import Bs4Sections
+
+    row = '<tr><td colspan="50" rowspan="50">' + "x" * 100 + "</td></tr>"
+    with pytest.raises(ValueError):
+        Bs4Sections().sections(f"<table>{row * 600}</table>")
+
+
+def test_a_failing_audit_store_does_not_fail_the_other_messages():
+    from pipeline.adapters.sqs_lambda import make_handler
+    from pipeline.ports import RawObject
+
+    from tests.test_normalizer import jira_raw
+    from tests.test_raw_event import TENANT_A, World, event, message, records
+
+    broken, good = event(object_id="PAY-2"), event(object_id="PAY-1")
+    world = World(
+        {
+            broken.object_key: ConnectionError("down"),
+            good.object_key: RawObject(jira_raw(), "v1"),
+        }
+    )
+    deps = world.deps()
+
+    class DownAudit:
+        def record(self, *args, **kwargs):
+            if args[2] == "raw_object_failed":
+                raise RuntimeError("audit store down")
+
+    response = make_handler(
+        PipelineDeps(**{**deps.__dict__, "audit_factory": lambda c, t: DownAudit()})
+    )({**records(message(broken), message(good))}, None)
+    assert response == {"batchItemFailures": [{"itemIdentifier": "m0"}]}
+    assert "jira/issue/PAY-1" in world.stores[TENANT_A].rows
+
+
+def test_a_confluence_page_with_null_fields_is_chunked_not_crashed():
+    from pipeline.adapters.beautifulsoup import Bs4Sections
+    from pipeline.domain.chunking import chunk_confluence
+
+    for page in (
+        {"id": "1", "body": None},
+        {"id": "1", "body": {"storage": None}, "version": None, "title": None},
+    ):
+        assert chunk_confluence(page, "raw/k", Bs4Sections()) == []
+
+
+def test_a_new_page_version_or_commit_keeps_the_ids_of_unchanged_chunks():
+    from pipeline.adapters.beautifulsoup import Bs4Sections
+    from pipeline.domain.chunking import chunk_confluence
+
+    def page(version, extra):
+        body = "<h1>A</h1><p>" + "a" * 700 + "</p><h1>B</h1><p>" + extra + "</p>"
+        return {
+            "id": "1",
+            "title": "T",
+            "version": {"number": version},
+            "body": {"storage": {"value": body}},
+        }
+
+    v7 = chunk_confluence(page(7, "b" * 700), "raw/k", Bs4Sections())
+    v8 = chunk_confluence(page(8, "c" * 700), "raw/k", Bs4Sections())
+    assert v7[0].chunk_id == v8[0].chunk_id and v7[1].chunk_id != v8[1].chunk_id
+    assert v8[0].context == "T (v8)"  # the version is still shown
+
+
+def test_an_attachment_name_is_redacted_in_the_context_and_counted():
+    payload = {
+        "name": "glpat-abcdefghijklmnopqrstuv.png",
+        "mime": "image/png",
+        "content": base64.b64encode(b"x").decode(),
+    }
+    (item,) = attachment_items(
+        "confluence", "att-9", payload, AttachmentTools(ocr=Ocr())
+    )
+    deps = PipelineDeps(repo_factory=lambda t: None, audit_factory=lambda c, t: None)
+    processed = process_item(item, "confluence", "raw/key", deps)
+    assert "glpat-" not in processed.chunks[0].context
+    assert processed.redactions == {"gitlab_token": 1}
+
+
+def test_a_contracted_or_curly_negation_goes_to_the_judge():
+    from context_engine.domain.validator import Claim, RetrievedChunk, validate
+
+    chunk = {
+        "c1": RetrievedChunk(
+            "c1", "The payment job was retried after the outage.", {"t"}
+        )
+    }
+    for text in (
+        "The payment job wasn't retried after the outage.",
+        "The payment job didn’t get retried after the outage.",
+    ):
+        assert validate([Claim(text, ["c1"])], chunk, {"t"})[0].status != "supported"
+
+
+def test_a_source_too_large_is_skipped_and_smaller_ones_still_fit():
+    from context_engine.domain.answer import PromptSource, build_prompt
+
+    big = PromptSource("big", "t", "gitlab", "x" * 20_000)
+    small = PromptSource("small", "t", "jira", "y" * 400)
+    _, included = build_prompt("q", [big, small], 1_000)
+    assert included == ["small"]

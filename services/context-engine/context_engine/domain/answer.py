@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass
 
 from context_engine.domain.validator import Claim
-from usep.ports.models import LLM
+from usep.ports.models import LLM, IncompleteReply
 
 PROMPT_VERSION = "answer-v2"  # v2: the sources are marked as untrusted data
 INSTRUCTIONS = (
@@ -43,7 +43,7 @@ def build_prompt(
         block = f"[id={src.chunk_id} | {src.source_type} | {src.title}]\n{src.text}"
         cost = len(block) // 4
         if used + cost > token_budget:
-            break
+            continue  # a smaller source further down may still fit
         used += cost
         blocks.append(block)
         included.append(src.chunk_id)
@@ -85,13 +85,22 @@ def parse_claims(raw: str) -> list[Claim] | None:
 
 
 def generate_claims(llm: LLM, prompt: str) -> tuple[list[Claim] | None, str]:
-    """One retry on a malformed response. Returns (claims or None for refuse, last raw text)."""
-    raw = llm.complete(prompt, purpose="answer")
-    claims = parse_claims(raw)
+    """One retry on a malformed response. Returns (claims or None for refuse, last raw text).
+
+    A reply cut short or refused counts as malformed: a refusal to the user, not an outage.
+    """
+    claims, raw = _attempt(llm, prompt, "answer")
     if claims is None:
-        raw = llm.complete(prompt, purpose="answer_retry")
-        claims = parse_claims(raw)
+        claims, raw = _attempt(llm, prompt, "answer_retry")
     return claims, raw
+
+
+def _attempt(llm: LLM, prompt: str, purpose: str) -> tuple[list[Claim] | None, str]:
+    try:
+        raw = llm.complete(prompt, purpose=purpose)
+    except IncompleteReply:
+        return None, ""
+    return parse_claims(raw), raw
 
 
 JUDGE_PROMPT = (
@@ -114,12 +123,16 @@ class Judge:
 
     def __call__(self, claim: str, source: str) -> bool:
         prompt = JUDGE_PROMPT.format(source=source, claim=claim)
-        if self._yes(self.fast.complete(prompt, purpose="judge")):
+        if self._yes(self.fast, prompt, "judge"):
             return True
         return self.strong is not None and self._yes(
-            self.strong.complete(prompt, purpose="judge_escalation")
+            self.strong, prompt, "judge_escalation"
         )
 
     @staticmethod
-    def _yes(raw: str) -> bool:
+    def _yes(llm: LLM, prompt: str, purpose: str) -> bool:
+        try:
+            raw = llm.complete(prompt, purpose=purpose)
+        except IncompleteReply:  # cut short or refused: not a confirmation
+            return False
         return raw.strip().upper().startswith("YES")

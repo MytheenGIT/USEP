@@ -144,10 +144,12 @@ def process_item(
     chunks = _chunk(replace(item, payload=clean), source, identity, deps)
     for chunk in chunks:
         chunk.source_object_key = object_key
-        result = redact(chunk.text)
-        chunk.text = result.text
-        for kind, n in result.counts.items():
-            counts[kind] = counts.get(kind, 0) + n
+        # the context (a title, a file name) is stored, embedded and sent as the source title too
+        text, context = redact(chunk.text), redact(chunk.context)
+        chunk.text, chunk.context = text.text, context.text
+        for result in (text, context):
+            for kind, n in result.counts.items():
+                counts[kind] = counts.get(kind, 0) + n
     return ProcessedItem(chunks=chunks, redactions=counts)
 
 
@@ -317,18 +319,23 @@ def _store_claims(
     """Extract and replace the claims of a story or decision record, from its redacted chunk text.
 
     A model that leaves our network sees only chunks marked as allowed to leave. A failure of the model never fails the
-    message (the chunks are already stored): it is audited and the object's earlier claims stay until the next version.
+    message (the chunks are already stored): it is audited. On every path that does not derive claims from this
+    version's text (nothing may leave, the model failed, the page is no longer a decision record), the earlier claims
+    are cleared, since they may quote text this version no longer has or no longer lets leave.
     """
     llm = deps.llm
-    if (
-        llm is None
-        or deps.claim_store_factory is None
-        or not wants_claims(event.source, event.object_type, payload, deps.adr_title)
-    ):
+    if llm is None or deps.claim_store_factory is None:
+        return
+    if not wants_claims(event.source, event.object_type, payload, deps.adr_title):
+        if event.source == "confluence" and event.object_type == "page":
+            _replace_claims(
+                event, [], "", deps
+            )  # it may have been a decision record before
         return
     audit = deps.audit_factory("pipeline", event.tenant_id)
     allowed = [c for c in chunks if c.external_model_allowed or not llm.external]
     if not allowed:
+        _replace_claims(event, [], "", deps)
         audit.record(
             trace_id,
             "system:pipeline",
@@ -363,6 +370,7 @@ def _store_claims(
             llm, event.origin, str(title), [c.text for c in allowed]
         )
     except Exception as error:  # noqa: BLE001 - any model failure: audit it, keep the stored chunks
+        _replace_claims(event, [], "", deps)
         audit.record(
             trace_id,
             "system:pipeline",
@@ -373,6 +381,7 @@ def _store_claims(
         )
         return
     if extraction is None:
+        _replace_claims(event, [], "", deps)
         audit.record(
             trace_id,
             "system:pipeline",
@@ -382,12 +391,7 @@ def _store_claims(
             error="invalid reply",
         )
         return
-    store = deps.claim_store_factory(event.tenant_id)
-    try:
-        store.replace_object_claims(event.origin, extraction.claims, digest)
-        store.commit()
-    finally:
-        store.close()
+    _replace_claims(event, extraction.claims, digest, deps)
     audit.record(
         trace_id,
         "system:pipeline",
@@ -401,18 +405,23 @@ def _store_claims(
     )
 
 
-def _clear_derived(event: RawObjectEvent, deps: PipelineDeps) -> None:
-    """The live version was erased: the claims (which quote its text) and links made from it go too.
+def _replace_claims(
+    event: RawObjectEvent, claims: list[Any], digest: str, deps: PipelineDeps
+) -> None:
+    """The empty digest never equals a real one, so after a clear a later version is extracted again."""
+    if deps.claim_store_factory is None:
+        return
+    store = deps.claim_store_factory(event.tenant_id)
+    try:
+        store.replace_object_claims(event.origin, claims, digest)
+        store.commit()
+    finally:
+        store.close()
 
-    The empty digest never equals a real one, so a later version is extracted again.
-    """
-    if deps.claim_store_factory is not None:
-        claims = deps.claim_store_factory(event.tenant_id)
-        try:
-            claims.replace_object_claims(event.origin, [], "")
-            claims.commit()
-        finally:
-            claims.close()
+
+def _clear_derived(event: RawObjectEvent, deps: PipelineDeps) -> None:
+    """The live version was erased: the claims (which quote its text) and links made from it go too."""
+    _replace_claims(event, [], "", deps)
     if deps.link_store_factory is not None:
         links = deps.link_store_factory(event.tenant_id)
         try:
@@ -433,6 +442,11 @@ def process_raw_event(
 
     Order: text first, rows second, stale texts last. A crash in between leaves at most an unused text, never a row that
     points at missing text.
+
+    All of that runs under the chunk store's lock on the origin (`ChunkStore.lock_origin`), held until the store is
+    closed: evidence refs are shared across versions (same content, same chunk ID), so two versions of one origin
+    processed at once could otherwise delete a text that the other has just made live again. Links and claims are
+    stored after the lock is released, so a slow model call never holds it.
     """
     if (
         deps.raw_reader_factory is None
@@ -450,13 +464,16 @@ def process_raw_event(
     ):  # this raw object was erased: the chunks made from it, their texts and vectors go too, and no others
         store = deps.chunk_store_factory(tenant)
         try:
+            store.lock_origin(event.origin)
             removed = store.delete_object_chunks(event.origin, event.object_key)
+            # texts and derived data go before the row delete commits: if either fails, the rows are still there
+            # for the retry, which then finds the same refs again
+            text_store.delete(removed)
+            if removed:  # the live version was erased; an older version's erasure leaves the live claims alone
+                _clear_derived(event, deps)
             store.commit()
         finally:
             store.close()
-        text_store.delete(removed)
-        if removed:  # the live version was erased; an older version's erasure leaves the live claims alone
-            _clear_derived(event, deps)
         audit.record(
             trace_id,
             "system:pipeline",
@@ -523,13 +540,25 @@ def process_raw_event(
             counts=redactions,
         )
     tag_entities(chunks, tenant, deps)
-    if chunks:
-        write_chunk_text(chunks, tenant, trace_id, deps)
 
     store = deps.chunk_store_factory(tenant)
     try:
+        store.lock_origin(event.origin)
+        if chunks:
+            write_chunk_text(chunks, tenant, trace_id, deps)
         result = store.replace_object_chunks(event.origin, raw.version, chunks)
         store.commit()
+        if result.status == "stale":
+            # this attempt wrote texts before the store said it was stale; the store names those no live row uses
+            unused = result.removed_refs
+        else:
+            kept = {c.evidence_ref for c in chunks}
+            unused = [
+                ref for ref in result.removed_refs if ref not in kept
+            ]  # never delete a text the new chunks still use
+        text_store.delete(
+            unused
+        )  # still under the lock: no other version can make these live meanwhile
     finally:
         store.close()
     if result.status == "stale":
@@ -544,11 +573,6 @@ def process_raw_event(
         return RawResult("stale")
     _store_links(event, raw.payload, deps)
     _store_claims(event, raw.payload, chunks, trace_id, deps)
-    kept = {c.evidence_ref for c in chunks}
-    unused = [
-        ref for ref in result.removed_refs if ref not in kept
-    ]  # never delete a text the new chunks still use
-    text_store.delete(unused)
     audit.record(
         trace_id,
         "system:pipeline",
