@@ -330,9 +330,14 @@ def _store_claims(
         return
     if not wants_claims(event.source, event.object_type, payload, deps.adr_title):
         if event.source == "confluence" and event.object_type == "page":
-            _replace_claims(
-                event, [], "", deps, version
-            )  # it may have been a decision record before
+            # it may have been a decision record before; most pages never were, so look before locking and writing
+            check = deps.claim_store_factory(event.tenant_id)
+            try:
+                had_claims = bool(check.claims_digest(event.origin))
+            finally:
+                check.close()
+            if had_claims:
+                _replace_claims(event, [], "", deps, version)
         return
     audit = deps.audit_factory("pipeline", event.tenant_id)
     allowed = [c for c in chunks if c.external_model_allowed or not llm.external]
@@ -528,12 +533,12 @@ def process_raw_event(
     Order: text first, rows second, stale texts last. A crash in between leaves at most an unused text, never a row that
     points at missing text.
 
-    All of that, from reading the raw object to storing links, runs under the chunk store's lock on the origin
-    (`ChunkStore.lock_origin`), held until the store is closed: evidence refs are shared across versions (same content,
-    same chunk ID), so two versions of one origin processed at once could otherwise delete a text that the other has
-    just made live again, and an erasure could run between an ingest's read and its write. Claims are extracted after
-    the lock is released, so a slow model call never holds it; they are written under the lock again, and only while
-    this version is still the live one.
+    The writes, from texts to links, run under the chunk store's lock on the origin (`ChunkStore.lock_origin`), held
+    until the store is closed: evidence refs are shared across versions (same content, same chunk ID), so two versions
+    of one origin processed at once could otherwise delete a text that the other has just made live again. The slow
+    part (reading, OCR, parsing, chunking) runs before the lock; the object is read again under the lock, so an erasure
+    that ran in between is applied instead of being undone. Claims are extracted after the lock is released, so a slow
+    model call never holds it; they are written under the lock again, and only while this version is still live.
 
     A ValueError while normalizing or chunking (a malformed object, a page over a size limit) fails the same way on
     every retry: the object's chunks are closed (no readers, not for external models) before it is raised, so the last
@@ -549,12 +554,37 @@ def process_raw_event(
     tenant = event.tenant_id
     audit = deps.audit_factory("pipeline", tenant)
     text_store = deps.text_store_factory(tenant)
+    reader = deps.raw_reader_factory(tenant)
+    raw = reader.read(event)
+    items: list[SourceItem] = []
+    chunks: list[Chunk] = []
+    redactions: dict[str, int] = {}
+    unprocessable: ValueError | None = None
+    if raw is not None:
+        # the slow part (OCR, transcription, parsing) runs before the lock, so it never holds up another version
+        _capture_review_events(event, raw.payload, deps)
+        try:
+            items = (
+                attachment_items(
+                    event.source, event.object_id, raw.payload, deps.attachment_tools
+                )
+                if event.object_type == "attachment"
+                else normalize(
+                    event.source, event.object_type, event.object_id, raw.payload
+                )
+            )
+            chunks, redactions = _process_items(items, event, deps)
+        except ValueError as error:
+            unprocessable = error  # handled under the lock below
+        tag_entities(chunks, tenant, deps)
+
     store = deps.chunk_store_factory(tenant)
     try:
-        # the lock comes before the read: an ingest that read the object just before its erasure would otherwise
-        # store it again after the erasure had found nothing to delete
         store.lock_origin(event.origin)
-        raw = deps.raw_reader_factory(tenant).read(event)
+        # read again under the lock: an erasure that ran after the first read found nothing to delete, so storing
+        # what was read would bring the erased object back (shortcut: one more read per message)
+        if raw is not None and reader.read(event) is None:
+            raw = None
 
         if (
             raw is None
@@ -576,23 +606,11 @@ def process_raw_event(
             )
             return RawResult("erased", removed=len(removed))
 
-        _capture_review_events(event, raw.payload, deps)
-        try:
-            items = (
-                attachment_items(
-                    event.source, event.object_id, raw.payload, deps.attachment_tools
-                )
-                if event.object_type == "attachment"
-                else normalize(
-                    event.source, event.object_type, event.object_id, raw.payload
-                )
-            )
-            chunks, redactions = _process_items(items, event, deps)
-        except ValueError:
+        if unprocessable is not None:
             # the same input fails the same way on every retry: close the object instead of leaving the last
             # version readable under access its source may have tightened since
             _fail_closed(event, raw.version, store, trace_id, deps)
-            raise
+            raise unprocessable
         if not items:  # a type nobody maps: leave what is stored alone, and say so
             audit.record(
                 trace_id,
@@ -614,8 +632,6 @@ def process_raw_event(
                 event.object_key,
                 counts=redactions,
             )
-        tag_entities(chunks, tenant, deps)
-
         if chunks:
             write_chunk_text(chunks, tenant, trace_id, deps)
         result = store.replace_object_chunks(event.origin, raw.version, chunks)
@@ -694,6 +710,11 @@ def check_conformance(
     return counts
 
 
+MISSING_TEXT_ALARM = (
+    10  # a batch of at least this many chunks with no text at all stops the run
+)
+
+
 def embed_pending(deps: PipelineDeps, tenant_id: str, trace_id: str) -> int:
     """Embeds one tenant's chunks that are missing a vector under the active profile. Returns the count.
 
@@ -701,8 +722,8 @@ def embed_pending(deps: PipelineDeps, tenant_id: str, trace_id: str) -> int:
     propagates, and batches already stored stay stored. The one exception is an input the embedding service rejects
     (`EmbeddingInputError`, for example a chunk that is too long): that chunk is set aside with an
     `embedding_skipped` audit event and the rest are embedded, so one bad chunk cannot stop the tenant's queue.
-    A chunk whose text is missing is set aside the same way. A network or server error is not that: it propagates
-    and nothing is skipped.
+    A chunk whose text is missing is set aside the same way, unless a whole batch (MISSING_TEXT_ALARM or more) has
+    no text, which raises. A network or server error is not that: it propagates and nothing is skipped.
     """
     profile = deps.active_profile
     if profile is None:
@@ -738,8 +759,15 @@ def embed_pending(deps: PipelineDeps, tenant_id: str, trace_id: str) -> int:
                 if not pending:
                     continue
             texts = text_store.read([c.evidence_ref for c in pending])
-            # never embed a chunk without its text, and never skip it silently; but one such row (an erasure whose
-            # commit failed after its texts were deleted) must not stop the tenant's queue either
+            # never embed a chunk without its text, and never skip it silently; one such row (an erasure whose commit
+            # failed after its texts were deleted) must not stop the tenant's queue, but a batch with no text at all
+            # means the text store is wrong (another bucket or prefix), so that stops the run
+            if len(pending) >= MISSING_TEXT_ALARM and not any(
+                c.evidence_ref in texts for c in pending
+            ):
+                raise RuntimeError(
+                    f"chunk text missing for all {len(pending)} chunks of a batch; check the text store"
+                )
             for chunk in pending:
                 if chunk.evidence_ref not in texts:
                     skipped.append(chunk.chunk_id)

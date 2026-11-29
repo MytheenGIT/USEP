@@ -434,16 +434,23 @@ def test_questions_are_embedded_with_the_configured_model_and_size():
     assert type(deps.embedder_for(profile)).__name__ == "OpenAIEmbedder"
 
 
-def test_wrong_passwords_sent_at_the_same_time_still_get_only_five_checks():
+def test_wrong_passwords_sent_at_the_same_time_get_a_bounded_number_of_checks():
     from concurrent.futures import ThreadPoolExecutor
 
-    client, _, _ = make_client()
+    from gateway.api import LOGIN_MAX_FAILURES, LOGIN_MAX_IN_FLIGHT
+
+    app = make_client()[0].app
     wrong = {"username": "alice", "password": "nope"}
+
+    def attempt(_):
+        with TestClient(app) as own:  # one client per thread
+            return own.post("/login", json=wrong).status_code
+
     with ThreadPoolExecutor(max_workers=20) as pool:
-        codes = list(
-            pool.map(lambda _: client.post("/login", json=wrong).status_code, range(20))
-        )
-    assert codes.count(401) == 5 and codes.count(429) == 15
+        codes = list(pool.map(attempt, range(20)))
+    checked = codes.count(401)
+    assert LOGIN_MAX_FAILURES <= checked <= LOGIN_MAX_IN_FLIGHT  # not 20
+    assert codes.count(429) == 20 - checked
 
 
 def test_the_app_does_not_start_without_the_selected_embedding_providers_key():

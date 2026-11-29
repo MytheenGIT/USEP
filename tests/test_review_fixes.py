@@ -274,3 +274,100 @@ def test_a_short_line_after_a_redacted_key_is_kept_but_a_short_last_key_line_is_
     assert (
         long_line not in joined and short_line not in joined and "END RSA" not in joined
     )
+
+
+def test_a_card_after_a_word_or_underscore_is_redacted_but_not_inside_a_sha():
+    card = _luhn_card("4")
+    for text in (f"card_{card}", f"acct{card} ", f"cc: {card}"):
+        assert redact(text).counts == {"card_number": 1}, text
+    assert redact(f"commit 9f{card}e0 merged").counts == {}  # inside a SHA
+
+
+def test_an_embedding_dimension_outside_the_models_range_stops_the_start(monkeypatch):
+    from gateway.settings import load_settings
+
+    monkeypatch.setenv("USEP_EMBEDDING_PROVIDER", "openai")
+    for bad in ("0", "3072"):
+        monkeypatch.setenv("USEP_EMBEDDING_DIMENSION", bad)
+        with pytest.raises(ValueError, match="USEP_EMBEDDING_DIMENSION"):
+            load_settings()
+    monkeypatch.setenv("USEP_EMBEDDING_DIMENSION", "1536")
+    assert load_settings().embedding_dimension == 1536
+
+
+def test_bedrock_retries_a_request_that_never_connected():
+    from context_engine.adapters.bedrock import BedrockLLM
+
+    class EndpointConnectionError(
+        Exception
+    ):  # the botocore error's name is what counts
+        pass
+
+    class Client:
+        calls = 0
+
+        def converse(self, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                raise EndpointConnectionError("no route")
+            return {"output": {"message": {"content": [{"text": "ok"}]}}}
+
+    client = Client()
+    assert (
+        BedrockLLM("m", client=client, sleep=lambda s: None).complete("p", "answer")
+        == "ok"
+    )
+    assert client.calls == 2
+
+
+def test_a_whole_batch_without_text_stops_the_embedding_run():
+    from pipeline.service import MISSING_TEXT_ALARM, embed_pending
+
+    from tests.test_pipeline import (
+        PROFILE,
+        Audit,
+        FakeStore,
+        deps_with,
+        local_embedder,
+        with_text,
+    )
+
+    store = FakeStore([(f"c{i}", "ctx", f"gone{i}") for i in range(MISSING_TEXT_ALARM)])
+    extra, _ = with_text()  # a text store that has none of them: the wrong bucket
+    deps = deps_with(
+        store, Audit(), active_profile=PROFILE, embedder_for=local_embedder, **extra
+    )
+    with pytest.raises(RuntimeError, match="check the text store"):
+        embed_pending(deps, "tenant-1", "trace-1")
+
+
+def test_an_ordinary_page_with_no_claims_writes_nothing_to_the_claim_store():
+    from dataclasses import replace as with_
+
+    from pipeline.ports import RawObject
+    from pipeline.service import process_raw_event
+
+    from tests.test_claims import Llm, MemoryClaimStore, reply
+    from tests.test_raw_event import World, event
+
+    class Counting(MemoryClaimStore):
+        writes = 0
+
+        def replace_object_claims(self, *args):
+            Counting.writes += 1
+            super().replace_object_claims(*args)
+
+    ev = event(object_id="10", source="confluence", object_type="page", scope="ENG")
+    page = {
+        "page": {
+            "id": "10",
+            "title": "Team lunch",
+            "body": {"storage": {"value": "<p>Friday.</p>"}},
+        }
+    }
+    world = World({ev.object_key: RawObject(page, "v1")})
+    deps = with_(
+        world.deps(), llm=Llm(reply()), claim_store_factory=lambda t: Counting()
+    )
+    process_raw_event(ev, "t", deps)
+    assert Counting.writes == 0

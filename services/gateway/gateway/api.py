@@ -39,6 +39,9 @@ SESSION_MAX_AGE_SECONDS = 3600  # a session, and the access list it carries, is 
 LOGIN_MAX_FAILURES = (
     5  # wrong passwords per address and user name within the window, then HTTP 429
 )
+LOGIN_MAX_IN_FLIGHT = (
+    10  # password checks running at once per address and user name; more get HTTP 429
+)
 LOGIN_WINDOW_SECONDS = 900
 MAX_TRACKED_LOGINS = 10_000
 MAX_QUESTION_CHARS = 4000
@@ -89,9 +92,10 @@ def create_app(
     failures: dict[
         str, list[float]
     ] = {}  # shortcut: per process, so with several workers the limit multiplies; share it when OIDC replaces login
-    guard = (
-        threading.Lock()
-    )  # login runs on threadpool threads; every read and write of `failures` holds it
+    guard = threading.Lock()  # login runs on threadpool threads; every read and write of `failures` and `in_flight` holds it
+    in_flight: dict[
+        str, int
+    ] = {}  # password checks running now, per address and user name
     deps = engine_deps(
         settings,
         search_store_factory,
@@ -110,7 +114,7 @@ def create_app(
             failures.pop(key, None)
         return len(kept)
 
-    def note_failure(key: str) -> float:
+    def note_failure(key: str) -> None:
         if key not in failures and len(failures) >= MAX_TRACKED_LOGINS:
             # Keeps memory bounded when someone sprays user names. Forget the entry with the fewest recent failures
             # (a sprayed name), never the whole table, so a user who is locked out stays locked out.
@@ -122,9 +126,7 @@ def create_app(
                 failures.pop(
                     min(failures, key=lambda k: (len(failures[k]), failures[k][-1]))
                 )
-        now = time.time()
-        failures.setdefault(key, []).append(now)
-        return now
+        failures.setdefault(key, []).append(time.time())
 
     def current_user(
         session: str | None = Cookie(default=None, alias="ctx_session"),
@@ -147,11 +149,14 @@ def create_app(
     def login(body: Login, request: Request, response: Response) -> dict[str, str]:
         key = f"{request.client.host if request.client else ''}|{body.username.lower()}"
         with guard:
-            if recent_failures(key) >= LOGIN_MAX_FAILURES:
+            # attempts still being checked count too, so requests sent at the same time cannot all pass; they have
+            # their own, higher cap so a few correct logins sent at once (several tabs) are not refused
+            if (
+                recent_failures(key) >= LOGIN_MAX_FAILURES
+                or in_flight.get(key, 0) >= LOGIN_MAX_IN_FLIGHT
+            ):
                 raise HTTPException(429, "too many failed attempts; try again later")
-            # counted before the slow password check, so requests sent at the same time cannot all pass the check
-            # above; a successful login clears it below
-            attempt = note_failure(key)
+            in_flight[key] = in_flight.get(key, 0) + 1
         try:
             store = user_store_factory()
             try:
@@ -165,18 +170,15 @@ def create_app(
                 ok = row is not None
             except VerifyMismatchError:
                 ok = False
-        except Exception:
-            # not a wrong password: the user store (or the hasher) failed, so this attempt does not count, or an
-            # outage would lock out the users who retried during it
+        finally:  # a user-store outage is not a wrong password: it leaves no failure behind
             with guard:
-                attempts = failures.get(key, [])
-                if attempt in attempts:
-                    attempts.remove(attempt)
-                if not attempts:
-                    failures.pop(key, None)
-            raise
+                in_flight[key] -= 1
+                if not in_flight[key]:
+                    del in_flight[key]
         if not ok or row is None:
-            raise HTTPException(401, "bad credentials")  # already counted
+            with guard:
+                note_failure(key)
+            raise HTTPException(401, "bad credentials")
         with guard:
             failures.pop(key, None)
         tenant_id = check_tenant_id(

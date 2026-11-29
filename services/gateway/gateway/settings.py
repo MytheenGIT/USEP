@@ -33,6 +33,12 @@ _EMBEDDING_DEFAULTS = {
     "voyage": ("voyage-3", 1024),
     "local-hash": ("local-hash", 512),
 }
+# The largest size a known model returns; other models are checked only for a positive size.
+_MAX_EMBEDDING_DIMENSION = {
+    "text-embedding-3-small": 1536,
+    "text-embedding-3-large": 3072,
+    "voyage-3": 1024,
+}
 
 
 # The Anthropic API has a usable default model name. Bedrock model IDs depend on the approved endpoint (O-02), so for
@@ -49,16 +55,23 @@ def load_settings() -> Settings:
     if embedding_provider not in _EMBEDDING_DEFAULTS:
         raise ValueError(f"unknown USEP_EMBEDDING_PROVIDER: {embedding_provider}")
     embedding_model, embedding_dimension = _EMBEDDING_DEFAULTS[embedding_provider]
+    embedding_model = os.environ.get("USEP_EMBEDDING_MODEL") or embedding_model
+    embedding_dimension = int(
+        os.environ.get("USEP_EMBEDDING_DIMENSION") or embedding_dimension
+    )
+    largest = _MAX_EMBEDDING_DIMENSION.get(embedding_model, embedding_dimension)
+    if not 1 <= embedding_dimension <= largest:
+        # every embedding would be rejected later, looking like bad input; stop at start instead
+        raise ValueError(
+            f"USEP_EMBEDDING_DIMENSION {embedding_dimension} is outside 1-{largest} for {embedding_model}"
+        )
     return Settings(
         session_secret=os.environ.get("USEP_SESSION_SECRET", ""),
         embedding_provider=embedding_provider,
         voyage_api_key=os.environ.get("USEP_VOYAGE_API_KEY", ""),
         openai_api_key=os.environ.get("USEP_OPENAI_API_KEY", ""),
-        default_embedding_model=os.environ.get("USEP_EMBEDDING_MODEL")
-        or embedding_model,
-        embedding_dimension=int(
-            os.environ.get("USEP_EMBEDDING_DIMENSION") or embedding_dimension
-        ),
+        default_embedding_model=embedding_model,
+        embedding_dimension=embedding_dimension,
         llm_provider=provider,
         anthropic_api_key=os.environ.get("USEP_ANTHROPIC_API_KEY", ""),
         llm_model=model,

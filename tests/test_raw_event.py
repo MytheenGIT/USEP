@@ -373,8 +373,7 @@ def test_a_failure_raises_so_the_message_is_retried_and_nothing_half_written_rem
     world = World({ev.object_key: ConnectionError("index not ready")})
     with pytest.raises(ConnectionError):
         run(world, ev)
-    store = world.stores[TENANT_A]  # opened first, to lock the origin before the read
-    assert store.rows == {} and store.commits == 0 and store.closed == 1
+    assert world.stores == {} and world.opened == []
     deps = World({}).deps()
     deps.raw_reader_factory = None
     with pytest.raises(RuntimeError, match="no raw reader"):
@@ -510,7 +509,8 @@ def test_the_handler_hands_back_what_it_did_not_start_when_time_is_nearly_up_but
         "batchItemFailures": [{"itemIdentifier": "m1"}]
     }  # the second was not started: back to the queue
     assert (
-        world.reader.read_keys == [first.object_key]
+        world.reader.read_keys
+        == [first.object_key] * 2  # read, then re-checked under the lock
         and "jira/issue/PAY-1" in world.stores[TENANT_A].rows
     )
     assert handler({"Records": []}) == {
@@ -531,7 +531,7 @@ def test_a_function_timeout_shorter_than_the_safety_margin_still_makes_progress(
         failed = {f["itemIdentifier"] for f in response["batchItemFailures"]}
         pending = [body for i, body in enumerate(pending) if f"m{i}" in failed]
     assert (
-        pending == [] and len(world.reader.read_keys) == 3
+        pending == [] and len(world.reader.read_keys) == 2 * 3
     )  # every message was processed, once, despite the short timeout
 
 
@@ -683,30 +683,32 @@ def test_two_versions_at_once_never_delete_a_text_the_other_made_live():
     assert rows[0] == "v3" and all(c.evidence_ref in texts.objects for c in rows[1])
 
 
-def test_an_erasure_waits_for_an_ingest_that_already_read_the_object():
+def test_an_ingest_whose_object_is_erased_while_it_works_stores_nothing():
     ev = event()
     world = World({ev.object_key: RawObject(jira_raw(), "v1")})
     read, inside, go = world.reader.read, threading.Event(), threading.Event()
+    results = []
 
     def slow_read(e):
         result = read(e)
-        if threading.current_thread().name == "ingest":
+        if threading.current_thread().name == "ingest" and not go.is_set():
             inside.set()
             go.wait(5)
         return result
 
     world.reader.read = slow_read
-    ingest = threading.Thread(target=run, args=(world, ev), name="ingest")
+    ingest = threading.Thread(
+        target=lambda: results.append(run(world, ev).status), name="ingest"
+    )
     ingest.start()
-    assert inside.wait(5)
-    world.reader.objects[ev.object_key] = None  # erased while the ingest works on it
-    erasure = threading.Thread(target=run, args=(world, ev), name="erasure")
-    erasure.start()
-    erasure.join(0.5)
-    assert erasure.is_alive()  # it waits for the ingest's lock on the origin
+    assert inside.wait(5)  # the ingest has read the object and is working on it
+    world.reader.objects[ev.object_key] = None
+    assert (
+        run(world, ev).status == "erased"
+    )  # the erasure doesn't wait: nothing is locked yet
     go.set()
     ingest.join(5)
-    erasure.join(5)
+    assert results == ["erased"]  # the re-read under the lock saw the erasure
     assert "jira/issue/PAY-1" not in world.stores[TENANT_A].rows
     assert world.texts[TENANT_A].objects == {}  # nothing of the erased object is left
 

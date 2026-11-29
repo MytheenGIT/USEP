@@ -45,8 +45,8 @@ class ChunkStore(Protocol):
 
     def lock_origin(self, origin: str) -> None:
         """Waits until no other instance holds this origin, then holds it until `close()`, across commits. The worker
-        takes it first, so reading the raw object, writing texts, replacing rows, deleting the texts no longer used and
-        writing links and claims happen for one version of an origin at a time: evidence refs are shared across
+        takes it before it writes, so re-checking the raw object, writing texts, replacing rows, deleting the texts no
+        longer used and writing links and claims happen for one version of an origin at a time: evidence refs are shared across
         versions, and without it one version can delete a text another has just made live again.
 
         In Postgres: a session advisory lock on the origin's hash, released in close. The lock lives on one server
