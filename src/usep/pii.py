@@ -23,9 +23,43 @@ _PATTERNS: dict[str, re.Pattern[str]] = {
     "card_number": re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)"),
     "ssn": re.compile(r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)"),
     "pan": re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b"),
-    # 12 digits; not part of a longer digit run (so a 16-digit number is not read as 12 digits + 4)
-    "aadhaar": re.compile(r"(?<!\d)(?<!\d[ -])\d{4}[ -]?\d{4}[ -]?\d{4}(?![\d -]?\d)"),
+    # 12 digits starting 2-9, not part of a longer digit run (so a 16-digit number is not read as 12 digits + 4);
+    # the Verhoeff checksum is checked on each match, as Aadhaar numbers carry one
+    "aadhaar": re.compile(
+        r"(?<!\d)(?<!\d[ -])[2-9]\d{3}[ -]?\d{4}[ -]?\d{4}(?![\d -]?\d)"
+    ),
 }
+
+
+_VERHOEFF_D = (
+    (0, 1, 2, 3, 4, 5, 6, 7, 8, 9),
+    (1, 2, 3, 4, 0, 6, 7, 8, 9, 5),
+    (2, 3, 4, 0, 1, 7, 8, 9, 5, 6),
+    (3, 4, 0, 1, 2, 8, 9, 5, 6, 7),
+    (4, 0, 1, 2, 3, 9, 5, 6, 7, 8),
+    (5, 9, 8, 7, 6, 0, 4, 3, 2, 1),
+    (6, 5, 9, 8, 7, 1, 0, 4, 3, 2),
+    (7, 6, 5, 9, 8, 2, 1, 0, 4, 3),
+    (8, 7, 6, 5, 9, 3, 2, 1, 0, 4),
+    (9, 8, 7, 6, 5, 4, 3, 2, 1, 0),
+)
+_VERHOEFF_P = (
+    (0, 1, 2, 3, 4, 5, 6, 7, 8, 9),
+    (1, 5, 7, 6, 2, 8, 3, 0, 9, 4),
+    (5, 8, 0, 3, 7, 9, 6, 1, 4, 2),
+    (8, 9, 1, 6, 0, 4, 3, 5, 2, 7),
+    (9, 4, 5, 3, 1, 2, 6, 8, 7, 0),
+    (4, 2, 8, 6, 5, 7, 3, 9, 0, 1),
+    (2, 7, 9, 3, 8, 0, 6, 4, 1, 5),
+    (7, 0, 4, 6, 9, 1, 3, 2, 5, 8),
+)
+
+
+def _verhoeff_ok(digits: str) -> bool:
+    check = 0
+    for i, ch in enumerate(reversed(digits)):
+        check = _VERHOEFF_D[check][_VERHOEFF_P[i % 8][int(ch)]]
+    return check == 0
 
 
 def _luhn_ok(digits: str) -> bool:
@@ -103,6 +137,8 @@ def redact(text: str) -> FilterResult:
                 digits = re.sub(r"\D", "", value)
                 if not (13 <= len(digits) <= 19 and _luhn_ok(digits)):
                     return value
+            if kind == "aadhaar" and not _verhoeff_ok(re.sub(r"\D", "", value)):
+                return value
             counts[kind] = counts.get(kind, 0) + 1
             return f"[REDACTED:{kind}]"
 

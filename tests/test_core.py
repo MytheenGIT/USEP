@@ -318,3 +318,12 @@ def test_generated_ids_are_uuid_v7_and_sort_by_time():
     assert first.version == 7 and first.variant == "specified in RFC 4122"
     assert first < second
     assert utc_iso().endswith("Z") and len(utc_iso().split(".")[1]) == len("123Z")
+
+
+def test_only_a_twelve_digit_number_with_a_valid_aadhaar_checksum_counts_as_personal_data():
+    assert redact("id 2341 2341 2346 here").counts == {"aadhaar": 1}  # checksum valid
+    assert redact("id 2341 2341 2345 here").counts == {}  # checksum wrong
+    assert (
+        redact("account 123412341234").counts == {}
+    )  # starts with 1: never an Aadhaar
+    assert redact("aws account 512345678901 in terraform").counts == {}
