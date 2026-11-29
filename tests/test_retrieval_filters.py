@@ -189,7 +189,9 @@ class CitingLLM:
             )  # stores still open while the model runs
         first = re.search(r"\[id=([^ |\]]+)[^\]]*\]\n([^\n]+)", prompt)
         words = " ".join(first.group(2).split()[:4])
-        return f'{{"claims": [{{"text": "{words}", "chunk_ids": ["{first.group(1)}"]}}]}}'
+        return (
+            f'{{"claims": [{{"text": "{words}", "chunk_ids": ["{first.group(1)}"]}}]}}'
+        )
 
 
 def ask(
@@ -463,3 +465,20 @@ def test_a_row_that_does_not_say_whether_it_may_leave_is_treated_as_blocked():
     assert answer.refused and answer.withheld == 4
     in_network, _, _ = ask("invoice", omit_egress=True, external_llm=False)
     assert not in_network.refused  # an in-network model is not restricted
+
+
+def test_a_chunk_deleted_between_search_and_fetch_is_left_out_instead_of_failing_the_answer(
+    monkeypatch,
+):
+    original = MemoryStore.semantic_ids
+
+    def with_gone_chunk(self, *args, **kwargs):
+        return [
+            "c-gone",
+            *original(self, *args, **kwargs),
+        ]  # re-chunked away: no row any more
+
+    monkeypatch.setattr(MemoryStore, "semantic_ids", with_gone_chunk)
+    answer, _, _ = ask("which merge request implemented PAY-123?")
+    assert not answer.failed and not answer.refused
+    assert "c-gone" not in source_ids(answer)

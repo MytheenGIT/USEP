@@ -251,13 +251,18 @@ def _answer(
         else set()
     )
     parent_of = {r["chunk_id"]: r["parent_entity_id"] for r in rows}
+
+    def usable(ids: list[str]) -> list[str]:
+        # A lane may name a chunk that has no row by now (re-chunked or deleted between the two reads): leave it out.
+        return [c for c in ids if c in parent_of and c not in blocked]
+
     ranked = fuse_and_dedupe(
-        [c for c in semantic_ids if c not in blocked],
-        [c for c in keyword_ids if c not in blocked],
+        usable(semantic_ids),
+        usable(keyword_ids),
         parent_of,
         deps.top_k,
-        code=[c for c in code_ids if c not in blocked],
-        entity=[c for c in entity_ids if c not in blocked],
+        code=usable(code_ids),
+        entity=usable(entity_ids),
     )
     # The rows passed the tenant and access predicate. Only now is text read, and only for the chunks that made the
     # cut, so a reference the caller may not see is never fetched. A chunk whose text cannot be read is dropped.
