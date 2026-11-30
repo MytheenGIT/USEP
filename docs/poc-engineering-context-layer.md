@@ -17,10 +17,13 @@ them through interfaces (see `docs/poc-handoff-interfaces.md`).
 | Embedding worker | `services/pipeline/pipeline/service.py` (`embed_pending`) |
 | Retrieval (hybrid: semantic, keyword, code lane, with caller-supplied source, repo and story filters), prompt assembly, answer generation, citation validator, claim judge | `services/context-engine/context_engine/` |
 | Admin login, Ask page, app shell (partial) | `services/gateway/gateway/` |
+| Normalizer and raw-object worker (SQS Lambda) | `services/pipeline/pipeline/domain/normalizer.py`, `.../raw_event.py`, `.../adapters/sqs_lambda` |
+| Attachment processor | `services/pipeline/pipeline/domain/attachments.py` |
+| Review-event capture | `services/pipeline/pipeline/domain/review_events.py` |
+| Link resolver, claim extractor, conformance checker (owner to confirm: the ownership document names Prasanth) | `services/pipeline/pipeline/domain/links.py`, `.../claims.py`, `.../conformance.py` |
 
 Not built (assigned to Saurav, still to do): other model adapters, gateway configuration, LLM and embedding cost
-tracking, normalizer, attachment processor, link resolver, review-event capture, claim extractor, conformance checker,
-and the Intake, Metrics, Context explorer and Conflicts tabs. The Runs and Trace sections were removed from the page
+tracking, and the Intake, Metrics, Context explorer and Conflicts tabs. The Runs and Trace sections were removed from the page
 because their endpoints belong to the connector and audit owners.
 
 ## Layout

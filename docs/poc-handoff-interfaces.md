@@ -394,7 +394,8 @@ limit %(limit)s
 - **Cost tracking:** my row says LLM and embedding cost tracking; Akhil's logging row lists token and cost accounting.
   Who builds it? The model adapters do not yet report token counts.
 - **Link resolver, claim extractor, conformance checker:** the task sheet gives them to Saurav; the ownership document
-  names Prasanth for linking, claims and conformance. Not built here until confirmed.
+  names Prasanth for linking, claims and conformance. They are built in this branch
+  (`pipeline/domain/links.py`, `claims.py`, `conformance.py`); confirm who owns them from here on.
 - **Embeddings:** these use OpenAI `text-embedding-3-small` at 512 dimensions over the internet (Voyage is the alternative); ADR-024 (proposed) wants in-network open-source embeddings for
   restricted data. Needs a decision before Sprint 4 (O-03).
 - **Model gateway:** Bedrock is the accepted gateway (ADR-022, with conditions; O-02 open). The Bedrock adapter is there;
