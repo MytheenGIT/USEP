@@ -29,7 +29,7 @@ service gives HTTP 503 with the trace ID, not a refusal.
 Run from the repository root (no database needed):
 
 ```
-python -m pytest tests -q
+python -m pytest tests -q --ignore=tests/unit
 ```
 
 Covered by:

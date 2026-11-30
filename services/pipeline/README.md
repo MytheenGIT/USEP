@@ -10,7 +10,7 @@ See `docs/poc-engineering-context-layer.md` and `docs/poc-handoff-interfaces.md`
 Run from the repository root (no database needed):
 
 ```
-python -m pytest tests -q
+python -m pytest tests -q --ignore=tests/unit
 ```
 
 Covered by:

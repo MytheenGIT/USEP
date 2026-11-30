@@ -49,10 +49,11 @@ From the repository root, in a Python 3.12 or newer virtual environment:
 
 ```
 pip install -r requirements-poc-dev.txt
-python -m pytest tests -q
+python -m pytest tests -q --ignore=tests/unit
 ```
 
-All tests use fakes. No database, network or API key is needed.
+All tests use fakes. No database, network or API key is needed. `tests/unit` belongs to another team on `main` and
+needs packages these requirements do not install, so it is left out.
 
 ## Known gaps
 
