@@ -1,25 +1,47 @@
+import { useState } from "react";
 import { Link, navigate, paths } from "../../app/router";
-import { ConnectorSummary } from "../../shared/api/types";
+import { api } from "../../shared/api/client";
+import { ApiError, ConnectorKey, ConnectorSummary } from "../../shared/api/types";
 import { formatDateTime, sourceLabel } from "../../shared/lib/format";
 import { Badge, Button, Card, ErrorMessage, Spinner } from "../../shared/ui";
+import { useSession } from "../auth/AuthContext";
 import { ConnectorLogo } from "./connectors/ConnectorLogo";
 import { useConfiguration, isPending } from "./hooks";
 import { SourceStatusList } from "./SourceStatusList";
 import { StatusBadge } from "./StatusBadge";
 
 const CREDENTIALS: Record<ConnectorSummary["credentials"], string> = {
-  provided: "Token entered for this run (not stored)",
+  provided: "Token entered in the form",
   server: "Server credentials",
   none: "No credentials",
 };
 
 export function ConfigDetailPage({ id }: { id: string }) {
   const { config, error, refresh } = useConfiguration(id);
+  const { session, guard } = useSession();
+  const [starting, setStarting] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+
+  const refreshConnector = async (key: ConnectorKey) => {
+    setStarting(key);
+    setRefreshError(null);
+    try {
+      await guard(api.refreshConnector(session.token, id, key));
+      await refresh(); // the configuration is now "processing", so the page keeps polling until it is ready again
+    } catch (e) {
+      setRefreshError(e instanceof Error ? e.message : "Could not start the refresh");
+    } finally {
+      setStarting(null);
+    }
+  };
 
   if (error && !config) {
+    const gone = error instanceof ApiError && error.status === 404; // trying again cannot bring it back
     return (
       <>
-        <ErrorMessage onRetry={() => void refresh()}>{error.message}</ErrorMessage>
+        <ErrorMessage onRetry={gone ? undefined : () => void refresh()}>
+          {gone ? "This configuration was not found. It was removed, or it belongs to a different tenant than the one this server runs with." : error.message}
+        </ErrorMessage>
         <p><Link to={paths.configurations()}>Back to configurations</Link></p>
       </>
     );
@@ -43,6 +65,7 @@ export function ConfigDetailPage({ id }: { id: string }) {
         </div>
       </div>
 
+      {refreshError && <ErrorMessage>{refreshError}</ErrorMessage>}
       {isPending(config) && <div className="alert alert-info" role="status"><span className="spinner" aria-hidden="true" /> Reading sources. This page updates by itself.</div>}
       {config.status === "failed" && <ErrorMessage>{config.status_detail ?? "Processing failed."}</ErrorMessage>}
       {config.status === "ready" && config.status_detail && <div className="alert alert-warning" role="status">{config.status_detail}</div>}
@@ -53,7 +76,15 @@ export function ConfigDetailPage({ id }: { id: string }) {
           <ul className="source-list">
             {enabled.map(([key, s]) => (
               <li key={key} className="source-row">
-                <div className="source-name"><ConnectorLogo connector={key} size={26} /><strong>{sourceLabel(key)}</strong><Badge>{CREDENTIALS[s.credentials]}</Badge></div>
+                <div className="source-name"><ConnectorLogo connector={key} size={26} /><strong>{sourceLabel(key)}</strong><Badge>{CREDENTIALS[s.credentials]}</Badge>
+                  <Button
+                    loading={starting === key}
+                    disabled={config.status !== "ready"}
+                    onClick={() => void refreshConnector(key as ConnectorKey)}
+                    title={config.status === "ready" ? "Read this connector again now" : "Available once the configuration is ready"}
+                    aria-label={`Refresh ${sourceLabel(key)}`}
+                    style={{ marginLeft: "auto" }}
+                  >Refresh</Button></div>
                 {s.base_url && <div className="mono">{s.base_url}</div>}
                 {s.email && <div className="muted small">{s.email}</div>}
                 <div className="chips">
@@ -64,7 +95,7 @@ export function ConfigDetailPage({ id }: { id: string }) {
               </li>
             ))}
           </ul>
-          <p className="muted small">Tokens are not kept after a run. Use Edit and resubmit to run again with fresh ones.</p>
+          <p className="muted small">Refresh reads one connector again now. A token typed into the form is not kept after a run (unless the vault is on), so refresh works for connectors that use server credentials; otherwise use Edit and resubmit.</p>
         </Card>
       </div>
     </>

@@ -1,10 +1,11 @@
 """Runs a configuration: one sync per connector the admin selected, with what they entered or the server's credentials.
 
 A run goes through the same ingestion path as a scheduled one (rate limit and retry, the raw payload writer into the
-raw store, the audit trail), but its cursors start empty so the whole configuration is read and the graph is complete.
-A source that cannot run is reported with a reason; it never fails the others. No source is mandatory: only the ones
-selected are read, and the configuration is ready when every selected one was read. Typed credentials are held in
-memory only and dropped when the run ends.
+raw store, the audit trail, and a persistent cursor per source and scope — see ``Container.new_sync_service``). The
+first read of a scope is full, since it has no cursor yet; a later Refresh, or resubmitting with the same scopes,
+reads only what changed since that scope was last read. A source that cannot run is reported with a reason; it never
+fails the others. No source is mandatory: only the ones selected are read, and the configuration is ready when every
+selected one was read. Typed credentials are held in memory only and dropped when the run ends.
 """
 
 from __future__ import annotations
@@ -63,20 +64,20 @@ class ConfigProcessor:
         self._pipeline = pipeline  # container.new_sync_service
         self._runtime_for = runtime_for
 
-    def _credentials(self, config: Configuration, key: str) -> Credentials | None:
+    async def _credentials(self, config: Configuration, key: str) -> Credentials | None:
         mode = config.connectors[key].credentials
         if mode == "server":
             return server_credentials(self._s, key)
         if mode == "provided":
-            return self._secrets.get(config.id, key)
+            return await self._secrets.get(config.id, key)
         return None
 
-    def _plan(self, config: Configuration) -> list[_Plan]:
+    async def _plan(self, config: Configuration) -> list[_Plan]:
         plans: list[_Plan] = []
         for key, summary in config.connectors.items():
             if not summary.enabled:
                 continue  # not selected: nothing to read, nothing to report
-            creds = self._credentials(config, key)
+            creds = await self._credentials(config, key)
             if creds is None:
                 plans.append(_Plan(key, skip_reason="Credentials are not available to the server. Submit the configuration again."))
                 continue
@@ -98,6 +99,7 @@ class ConfigProcessor:
         }
         service = self._pipeline(
             {p.key: p.connector for p in runnable},
+            config_id=config.id,
             json_sink=JsonFileSink(str(self._store.directory(config.id) / "runs")) if self._s.json_sink_enabled else None,
             snapshot_extra=extra,
         )
@@ -135,7 +137,7 @@ class ConfigProcessor:
         try:
             config.status = "processing"
             self._store.save(config)
-            statuses, documents = await self._read(config, self._plan(config))
+            statuses, documents = await self._read(config, await self._plan(config))
             for source, items in documents.items():
                 self._store.save_documents(config.id, source, items)  # kept, so another connector can be added later
 
@@ -154,7 +156,7 @@ class ConfigProcessor:
             config.status = "failed"
             config.status_detail = "Processing failed unexpectedly. See the service log."
         finally:
-            self._secrets.drop(config.id)
+            await self._secrets.release(config.id)
         self._store.save(config)
         await self._record(config, "configuration.process")
 
@@ -176,7 +178,7 @@ class ConfigProcessor:
                     return await self._finish_added(config, old_statuses)
                 saved[key] = items
 
-            plans = self._plan(config)
+            plans = await self._plan(config)
             for unused in (p for p in plans if p.key not in added and p.client is not None):
                 await unused.client.aclose()  # type: ignore[union-attr] -- an earlier connector that uses the server's credentials
             statuses, documents = await self._read(config, [p for p in plans if p.key in added])
@@ -194,7 +196,38 @@ class ConfigProcessor:
             self._revert(config, added, "Adding a connector failed unexpectedly. See the service log.")
             return await self._finish_added(config, old_statuses)
         finally:
-            self._secrets.drop(config.id)
+            await self._secrets.release(config.id)
+
+    async def refresh(self, config: Configuration, key: str) -> None:
+        """Read one connector of a ready configuration again. Never raises.
+
+        The configuration stays ready whatever happens. If the read works, that connector's saved results are replaced and
+        the graph is rebuilt from all saved results. If it does not work, the saved results and the graph stay as they were
+        and ``status_detail`` says why.
+        """
+        note: str | None = None
+        try:
+            only = config.model_copy(update={"connectors": {key: config.connectors[key]}})  # builds one client, not all
+            statuses, documents = await self._read(only, await self._plan(only))
+            status = statuses[0]
+            if status.state == "success":
+                self._store.save_documents(config.id, key, documents[key])
+                saved = {k: self._store.load_documents(config.id, k) for k, c in config.connectors.items() if c.enabled}
+                if all(items is not None for items in saved.values()):
+                    self._store.save_graph(build_graph(config.id, [d for items in saved.values() for d in items or []]))
+                else:
+                    note = "Refreshed, but the saved results of another connector are missing, so the graph was not rebuilt."
+                config.sources = [status if s.source == key else s for s in config.sources or []] or [status]
+            else:
+                note = f"Could not refresh {SPECS[key].label}: {status.detail}"
+        except Exception as exc:  # fail closed: what was saved stays, nothing half-written is shown
+            logger.error("config.refresh_failed", configuration_id=config.id, connector=key, error=type(exc).__name__)
+            note = f"Refreshing {SPECS[key].label} failed unexpectedly. See the service log."
+        finally:
+            await self._secrets.release(config.id)
+        config.status, config.status_detail = "ready", _short(note) if note else None
+        self._store.save(config)
+        await self._record(config, "configuration.refresh_connector")
 
     @staticmethod
     def _revert(config: Configuration, keys: list[str], detail: str) -> None:

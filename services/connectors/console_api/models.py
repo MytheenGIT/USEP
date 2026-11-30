@@ -108,6 +108,13 @@ class RepositoryChoice(BaseModel):
     description: str | None = None
 
 
+class SchedulerSettings(BaseModel):
+    """Settings page > Scheduler: whether automatic updates are on, and a cron expression per connector."""
+
+    enabled: bool
+    cron: dict[str, str]
+
+
 class RepositoryList(BaseModel):
     """The repositories the token's user can reach, for choosing from. ``truncated`` is true when there were more."""
 

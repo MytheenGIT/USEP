@@ -2,7 +2,7 @@ import { AnchorHTMLAttributes, useEffect, useState } from "react";
 
 /**
  * Tiny hash router (no dependency): #/configurations, #/configurations/new[?from=:id], #/configurations/:id,
- * #/configurations/:id/add, #/configurations/:id/processing, #/configurations/:id/graph, #/agent[/:id], #/profile
+ * #/configurations/:id/add, #/configurations/:id/processing, #/configurations/:id/graph, #/agent[/:id], #/profile, #/settings
  */
 export type Route =
   | { name: "configurations" }
@@ -13,6 +13,7 @@ export type Route =
   | { name: "graph"; id: string }
   | { name: "agent"; id?: string }
   | { name: "profile" }
+  | { name: "settings" }
   | { name: "notfound" };
 
 export function parseRoute(hash: string): Route {
@@ -29,6 +30,7 @@ export function parseRoute(hash: string): Route {
   if (parts[0] === "configurations" && parts.length === 3 && parts[2] === "processing") return { name: "processing", id: parts[1] };
   if (parts[0] === "agent" && parts.length <= 2) return parts[1] ? { name: "agent", id: parts[1] } : { name: "agent" };
   if (parts.length === 1 && parts[0] === "profile") return { name: "profile" };
+  if (parts.length === 1 && parts[0] === "settings") return { name: "settings" };
   return { name: "notfound" };
 }
 
@@ -41,6 +43,7 @@ export const paths = {
   graph: (id: string) => `#/configurations/${encodeURIComponent(id)}/graph`,
   agent: (id?: string) => (id ? `#/agent/${encodeURIComponent(id)}` : "#/agent"),
   profile: () => "#/profile",
+  settings: () => "#/settings",
 };
 
 export function useRoute(): Route {

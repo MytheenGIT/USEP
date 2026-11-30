@@ -34,9 +34,8 @@ from urllib.parse import urlparse
 
 from common.client_base import ClientRuntime
 from common.event_publisher import LogEventPublisher
-from common.memory_cursor_store import InMemoryCursorStore
 from common.observer import StructlogObserver
-from db.ports_sql import SqlCursorStore, SqlQuarantine, SqlRawIndex, SqlRunSnapshots
+from db.ports_sql import ConfigScopedCursorStore, SqlCursorStore, SqlQuarantine, SqlRawIndex, SqlRunSnapshots
 from raw_store import make_audit_factory, make_object_store
 from scheduler import IngestionScheduler
 from sync_service import SyncService
@@ -89,6 +88,7 @@ class Container:
         engine = create_engine(settings.database_url)
         self._engine = engine
         session_factory = create_session_factory(engine)
+        self.session_factory = session_factory
         self.sync_run_repository = SyncRunRepository(session_factory)
 
         clock = SystemClock()
@@ -221,7 +221,7 @@ class Container:
 
         raw_index = SqlRawIndex(session_factory)
         quarantine = SqlQuarantine(session_factory)
-        object_store = make_object_store(settings)
+        object_store = make_object_store(settings, session_factory)
         self._object_store = object_store
         key_store = LocalKeyEncryption(_kek(settings))
         event_publisher = LogEventPublisher()
@@ -273,10 +273,19 @@ class Container:
         return self._runtime(source, base_url, getattr(self.settings, source).requests_per_second)
 
     def new_sync_service(
-        self, connectors: dict[str, Any], *, json_sink: JsonFileSink | None = None, snapshot_extra: dict[str, dict[str, Any]] | None = None
+        self,
+        connectors: dict[str, Any],
+        *,
+        config_id: str,
+        json_sink: JsonFileSink | None = None,
+        snapshot_extra: dict[str, dict[str, Any]] | None = None,
     ) -> SyncService:
-        """A service for one console configuration: the same writer, raw store and audit as everything else, but
-        cursors that start empty, so the whole configuration is read in full and the graph is complete."""
+        """A service for one console configuration: the same writer, raw store and audit as everything else, and the
+        same persistent, per-scope cursor as a scheduled run (keyed by configuration, source and scope, e.g. one
+        Jira project or JQL query). A scope read for the first time by this configuration has no cursor yet and is
+        read in full; pressing Refresh reads only what changed since this configuration last read that scope.
+        The configuration id is part of the key so two configurations that read the same scope -- including a
+        resubmitted configuration, which gets a new id -- never share a cursor and each starts with a full read."""
         extra = snapshot_extra or {}
 
         async def record_snapshot(run_id, source: str, scopes: list[str]) -> None:
@@ -284,7 +293,10 @@ class Container:
 
         return SyncService(
             connectors=connectors,
-            cursor_manager=CursorManager(InMemoryCursorStore(), overlap_seconds=0),
+            cursor_manager=CursorManager(
+                ConfigScopedCursorStore(SqlCursorStore(self._session_factory, self._tenant_id), config_id),
+                overlap_seconds=self.settings.cursor_overlap_seconds,
+            ),
             writer_factory=self._writer_factory,
             audit_writer_factory=self._audit_factory,
             record_snapshot=record_snapshot,

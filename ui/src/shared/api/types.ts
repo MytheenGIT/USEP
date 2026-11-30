@@ -134,6 +134,12 @@ export interface Session {
   username: string;
 }
 
+/** How often the platform re-reads each source to keep the knowledge graph current. A 5-field cron expression per connector. */
+export interface SchedulerSettings {
+  enabled: boolean;
+  cron: Record<ConnectorKey, string>;
+}
+
 export interface Api {
   connectorDefaults(token: string): Promise<Record<string, ConnectorDefault>>;
   testConnector(token: string, key: ConnectorKey, input: ConnectorInput): Promise<ConnectionCheck>;
@@ -145,8 +151,12 @@ export interface Api {
   createConfiguration(token: string, input: ConfigInput): Promise<Configuration>;
   /** Add connectors to a configuration that is ready. Only the new ones are read; the graph is rebuilt from saved results. */
   addConnectors(token: string, id: string, connectors: ConfigInput["connectors"]): Promise<Configuration>;
+  /** Read one connector of a ready configuration again, now. Answers at once with the configuration "processing". */
+  refreshConnector(token: string, id: string, key: ConnectorKey): Promise<Configuration>;
   getConfiguration(token: string, id: string): Promise<Configuration>;
   getGraph(token: string, id: string): Promise<GraphDto>;
+  getSchedulerSettings(token: string): Promise<SchedulerSettings>;
+  saveSchedulerSettings(token: string, settings: SchedulerSettings): Promise<SchedulerSettings>;
 }
 
 /** Field errors keyed "name", "connectors", or "<connector>.<field>" such as "jira.project_keys". */

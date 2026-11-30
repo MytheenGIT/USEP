@@ -256,6 +256,34 @@ async def test_audit_writer_copes_with_details_that_are_not_json(make_stack) -> 
     assert await verify_audit_chain(stack.session_factory, TENANT, None)
 
 
+async def test_objects_land_in_postgres_with_the_same_keys_as_s3(make_stack, tmp_path) -> None:
+    from db.ports_sql import PostgresObjectStore
+
+    engine = create_engine(f"sqlite+aiosqlite:///{tmp_path}/pg_store.db")
+    await create_tables(engine)
+    pg_store = PostgresObjectStore(create_session_factory(engine))
+    stack = make_stack(FakeConnector(SourceType.JIRA, [_doc(summary="in the database")], scopes=[SCOPE]), pg_store)
+
+    result = await stack.service.sync_source("jira")
+
+    assert result.status == SyncStatus.SUCCESS and result.documents_count == 1
+    [ref] = await stack.index.list_extant_by_scope(TENANT, "jira", scope_id(SCOPE))
+    assert ref.object_key.startswith(f"raw/{TENANT}/jira/{scope_id(SCOPE)}/issue/ABC-1/")
+    assert await pg_store.exists(ref.object_key)
+    blob = await pg_store.get(ref.object_key)
+    assert b"in the database" not in blob  # ciphertext only, same as the file and S3 adapters
+    assert stack.object_keys() == []  # nothing went to the (mocked) S3 bucket
+
+    data_key = await stack.keys.unwrap(TENANT, ref.wrapped_dek, ref.kek_id)
+    plain = decrypt(unpack(blob), data_key, aad=ref.object_key.encode() + str(TENANT).encode())
+    assert json.loads(plain) == {"key": "ABC-1", "summary": "in the database"}
+
+    with pytest.raises(FileNotFoundError):
+        await pg_store.get("raw/does-not-exist")
+
+    await engine.dispose()
+
+
 async def test_objects_land_as_files_in_the_repo_folder_with_the_same_keys_as_s3(make_stack, tmp_path) -> None:
     from tools.read_raw import read_raw_object
     from usep.adapters.local_files.object_store import FileObjectStore

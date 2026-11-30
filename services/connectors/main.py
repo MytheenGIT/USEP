@@ -15,7 +15,9 @@ from console_api.auth import LoginThrottle, SessionStore
 from console_api.errors import ConsoleError, console_error_handler
 from console_api.processor import ConfigProcessor
 from console_api.routes import router as console_router
-from console_api.secrets_store import SecretStore
+from console_api.scheduler_store import SchedulerSettingsStore
+from common.infisical import InfisicalClient, VaultSettings
+from console_api.secrets_store import SecretStore, VaultSecretStore
 from console_api.store import ConfigurationStore
 from container import Container
 from logging_setup import configure_logging
@@ -40,7 +42,9 @@ def create_app() -> FastAPI:
         app.state.audit = container.console_audit
         app.state.store = ConfigurationStore(settings.output_dir)
         app.state.store.mark_interrupted()
-        app.state.secrets = SecretStore()
+        app.state.scheduler_settings = SchedulerSettingsStore(container.session_factory)
+        vault = VaultSettings()
+        app.state.secrets = VaultSecretStore(InfisicalClient(vault), vault.console_path) if vault.enabled else SecretStore()
         app.state.runtime_for = container.runtime_for
         app.state.processor = ConfigProcessor(
             settings, app.state.store, app.state.audit, app.state.secrets, container.new_sync_service, container.runtime_for

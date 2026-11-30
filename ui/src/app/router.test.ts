@@ -12,6 +12,7 @@ describe("parseRoute", () => {
     expect(parseRoute("#/agent")).toEqual({ name: "agent" });
     expect(parseRoute("#/agent/abc")).toEqual({ name: "agent", id: "abc" });
     expect(parseRoute("#/profile")).toEqual({ name: "profile" });
+    expect(parseRoute("#/settings")).toEqual({ name: "settings" });
     expect(parseRoute("#/agent/a/b")).toEqual({ name: "notfound" });
   });
   it("parses detail and graph routes", () => {

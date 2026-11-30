@@ -57,7 +57,7 @@ async def _main(argv: list[str]) -> int:
                 for row in rows:
                     print(f"{row.imported_at:%Y-%m-%d %H:%M:%S}  {row.source:<10} {row.object_id:<24} {row.object_key}")
             return 0
-        store = make_object_store(settings)
+        store = make_object_store(settings, session_factory)
         keys = LocalKeyEncryption(base64.b64decode(settings.dev_kek_b64))
         print(json.dumps(await read_raw_object(SqlRawIndex(session_factory), store, keys, settings.tenant_id, argv[0]), indent=2))
         return 0

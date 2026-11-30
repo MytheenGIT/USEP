@@ -16,11 +16,12 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from db.models import AuditEventRow, CursorRow, QuarantineRow, RawObjectRow, RunSnapshotRow
+from db.models import AuditEventRow, CursorRow, QuarantineRow, RawBlobRow, RawObjectRow, RunSnapshotRow
 from usep.core.ids import new_id
 from usep.ingestion.domain.events import QuarantineRecord
 from usep.ingestion.domain.raw_object import RawObjectRef
 from usep.ingestion.ports.audit import AuditEvent
+from usep.ingestion.ports.cursor_store import CursorStorePort
 
 SessionFactory = async_sessionmaker[AsyncSession]
 
@@ -127,6 +128,42 @@ class SqlRawIndex:
         await self._update(ref, tombstoned_at=at, wrapped_dek=None)  # dropping the key shreds the object
 
 
+class PostgresObjectStore:
+    """``ObjectStorePort`` over a Postgres table (``raw_store=postgres``): the same ``put``/``get``/``exists`` as
+    the file and S3 adapters, same encrypted bytes, so nothing else in the pipeline changes. A stand-in for S3
+    that needs nothing beyond the database you already have; move to S3 later by changing one setting."""
+
+    def __init__(self, session_factory: SessionFactory) -> None:
+        self._sf = session_factory
+
+    async def put(self, key: str, data: bytes) -> None:
+        now = datetime.now(UTC)
+        async with self._sf() as session:
+            await session.execute(
+                _insert(session, RawBlobRow)
+                .values(key=key, data=data, created_at=now)
+                .on_conflict_do_update(index_elements=[RawBlobRow.key], set_={"data": data})
+            )
+            await session.commit()
+
+    async def get(self, key: str) -> bytes:
+        async with self._sf() as session:
+            row = await session.get(RawBlobRow, key)
+        if row is None:
+            raise FileNotFoundError(key)
+        return row.data
+
+    async def exists(self, key: str) -> bool:
+        async with self._sf() as session:
+            return await session.get(RawBlobRow, key) is not None
+
+    async def check(self) -> list[str]:
+        """Fail fast if the table cannot be reached. Selects only the key: a row's data can be megabytes."""
+        async with self._sf() as session:
+            await session.execute(select(RawBlobRow.key).limit(1))
+        return []
+
+
 class SqlCursorStore:
     def __init__(self, session_factory: SessionFactory, tenant_id: UUID) -> None:
         self._sf = session_factory
@@ -148,6 +185,22 @@ class SqlCursorStore:
                 )
             )
             await session.commit()
+
+
+class ConfigScopedCursorStore:
+    """Prefixes every cursor key with a configuration id, so two configurations -- or two
+    generations of the same one, "Edit and resubmit" included -- never share a cursor even
+    when they read the same scope (the same Jira project, the same GitHub repository)."""
+
+    def __init__(self, inner: CursorStorePort, config_id: str) -> None:
+        self._inner = inner
+        self._prefix = f"{config_id}:"
+
+    async def get_cursor(self, source: str) -> str | None:
+        return await self._inner.get_cursor(self._prefix + source)
+
+    async def set_cursor(self, source: str, cursor: str) -> None:
+        await self._inner.set_cursor(self._prefix + source, cursor)
 
 
 class SqlQuarantine:

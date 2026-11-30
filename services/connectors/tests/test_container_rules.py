@@ -33,6 +33,16 @@ def test_the_file_store_needs_no_bucket_and_s3_is_a_switch_away(tmp_path) -> Non
     assert isinstance(make_object_store(Settings(raw_store="s3", s3_bucket="b")), S3ObjectStore)
 
 
+def test_postgres_is_also_a_switch_away_and_needs_a_session_factory() -> None:
+    from db.ports_sql import PostgresObjectStore
+    from raw_store import make_object_store
+
+    with pytest.raises(ConfigError, match="session factory"):
+        make_object_store(Settings(raw_store="postgres"))
+
+    assert isinstance(make_object_store(Settings(raw_store="postgres"), session_factory=object()), PostgresObjectStore)
+
+
 def test_no_source_is_mandatory(tmp_path) -> None:
     container = Container(_settings(tmp_path))
 

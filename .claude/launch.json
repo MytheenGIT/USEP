@@ -7,6 +7,13 @@
       "runtimeArgs": ["run", "demo"],
       "cwd": "ui",
       "port": 5173
+    },
+    {
+      "name": "live",
+      "runtimeExecutable": "env",
+      "runtimeArgs": ["VITE_USE_MOCK=false", "VITE_API_TARGET=http://localhost:8000", "npx", "vite", "--port", "5175"],
+      "cwd": "ui",
+      "port": 5175
     }
   ]
 }

@@ -55,6 +55,18 @@ class RawObjectRow(Base):
     first_seen_extra_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class RawBlobRow(Base):
+    """The encrypted bytes of one raw object (``ObjectStorePort``), keyed the same way a file path or an S3 key
+    would be. Used when ``raw_store=postgres``: a stand-in for S3 that needs nothing beyond the database you
+    already have. ``RawObjectRow`` is the index (hash, size, who can decrypt it); this table is only the bytes."""
+
+    __tablename__ = "raw_blob"
+
+    key: Mapped[str] = mapped_column(String(1024), primary_key=True)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class CursorRow(Base):
     """Resume position per tenant and ``<source>:<scope>:<lane>`` key (``CursorStorePort``)."""
 
@@ -100,6 +112,19 @@ class AuditEventRow(Base):
     app_version: Mapped[str] = mapped_column(String(32), nullable=False)
     prev_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     hash: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class SchedulerSettingsRow(Base):
+    """The admin's scheduler choices from the Settings page (Settings > Scheduler): whether automatic
+    updates are on, and a cron expression per connector. One row per tenant. Not yet read by
+    ``IngestionScheduler`` (O-18 is still open): this is storage and display only for now."""
+
+    __tablename__ = "console_scheduler_settings"
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    enabled: Mapped[bool] = mapped_column(nullable=False, default=False)
+    cron: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class RunSnapshotRow(Base):

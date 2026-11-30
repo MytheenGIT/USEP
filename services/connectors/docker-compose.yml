@@ -1,7 +1,7 @@
 # Local stack: Postgres for the indexes and the audit trail, and the ingestion service.
-# Raw objects land as encrypted files in ./output/raw (git-ignored) until USEP_INGESTION_RAW_STORE=s3 is set in .env.
-#   cp .env.example .env   # fill in the values, then:
-#   docker compose up --build
+# Raw objects land as encrypted files in ./output/raw (git-ignored) by default; set USEP_INGESTION_RAW_STORE=postgres
+# in .env to keep them in this Postgres instead (no S3 needed), or =s3 once a bucket is connected.
+#   docker compose up --build   # reads the values from .env in this folder
 services:
   postgres:
     image: postgres:16
