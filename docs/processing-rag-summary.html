@@ -114,7 +114,7 @@
   <p class="lead"><b>In one line:</b> the part of USEP that turns raw Jira, Confluence and GitLab objects into safe, access-controlled, searchable chunks, and answers a question from them with every claim cited, or refuses. It is built and tested end to end with fakes, but <b>not yet run against real services</b>.</p>
 
   <div class="grid" style="margin-top:18px">
-    <div class="card stat"><div class="k">Code</div><div class="v">83 files</div><div class="d">12,802 lines, all new. No existing file on <code>main</code> is changed</div></div>
+    <div class="card stat"><div class="k">Code</div><div class="v">83 files</div><div class="d">Code, tests and docs, not counting this page: 12,802 lines, all new. No existing file on <code>main</code> is changed</div></div>
     <div class="card stat"><div class="k">Tests</div><div class="v">366 pass</div><div class="d">No database, network or API key needed</div></div>
     <div class="card stat"><div class="k">Services</div><div class="v">3 + shared</div><div class="d">Pipeline, context engine, gateway, plus <code>src/usep</code></div></div>
     <div class="card stat"><div class="k">Real services</div><div class="v"><span class="tag t-warn">Not yet</span></div><div class="d">S3, SQS, Postgres and the model APIs are tested through fakes only</div></div>
@@ -141,7 +141,7 @@
         <div class="box mine"><b>Gateway</b>Login, session, <code>/query</code></div>
         <div class="box mine"><b>Retrieval</b>4 lanes at once, fused by rank</div>
         <div class="box mine"><b>Prompt</b>Sources marked as untrusted data</div>
-        <div class="box other"><b>Answer model</b>Anthropic or Bedrock adapter</div>
+        <div class="box other"><b>Answer model</b>Claude, through the Anthropic API or Bedrock</div>
         <div class="box mine"><b>Validator</b>Each claim checked against its citation</div>
       </div>
     </div>
@@ -159,7 +159,7 @@
         <li><span><b>Normalize.</b> The connector's raw shape becomes one issue item with all its comments.</span></li>
         <li><span><b>Filter.</b> Card, SSN, PAN and Aadhaar numbers, private keys and access tokens are replaced with placeholders. Only the counts are kept.</span></li>
         <li><span><b>Access.</b> The Jira project and security level become the readers, such as <code>project:PAY:security_level:&lt;name&gt;</code>. Unknown access means no readers and no external model.</span></li>
-        <li><span><b>Chunk.</b> One chunk for summary, facts line and description, one for the acceptance criteria, one per comment.</span></li>
+        <li><span><b>Chunk.</b> One chunk for summary, facts line and the description before the criteria, one for the acceptance criteria, one for what follows, one per comment.</span></li>
         <li><span><b>Store under a lock.</b> Text goes to S3 first, then the rows, so a row never points at missing text. A late, older version changes nothing.</span></li>
         <li><span><b>Embed.</b> Later, only chunks allowed to leave the network are sent to the embedding service.</span></li>
       </ol>
@@ -315,7 +315,7 @@
   <details>
     <summary>Where the code is <span class="tag t-info">pull request 5, open</span></summary>
     <div><ul>
-      <li>20 commits on top of <code>main</code>, in Conventional Commits form: shared code, pipeline, context engine, gateway, docs, then review fixes.</li>
+      <li>20 commits of code and docs on top of <code>main</code>, plus the commit that adds this page, in Conventional Commits form: shared code, pipeline, context engine, gateway, docs, then review fixes.</li>
       <li>Every file is new. <code>tests/conftest.py</code> also exists on the <code>ontology-ui-graphify</code> branch, so the two will need merging.</li>
       <li>Still to do per the standards: the build record in <code>docs/builds/</code>, which the pull request description promises.</li>
     </ul></div>
