@@ -90,7 +90,6 @@
   .checks li::before { content:"\2713"; position:absolute; left:0; color:var(--ok); font-weight:800; }
 
   .path { margin:0; padding-left:20px; } .path li { margin-bottom:8px; font-size:14px; }
-  h3 code { font-size:12px; }
   .decide li { margin-bottom:8px; font-size:14px; }
   details { border:1px solid var(--border); border-radius:10px; background:var(--surface); margin-bottom:10px; }
   summary { cursor:pointer; padding:12px 16px; font-weight:600; list-style:none; display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
@@ -142,7 +141,7 @@
         <div class="box mine"><b>Gateway</b>Login, session, <code>/query</code></div>
         <div class="box mine"><b>Retrieval</b>4 lanes at once, fused by rank</div>
         <div class="box mine"><b>Prompt</b>Sources marked as untrusted data</div>
-        <div class="box other"><b>Answer model</b>Claude, through the Anthropic API or Bedrock</div>
+        <div class="box other"><b>Answer model</b>A language model through the Anthropic API or Bedrock</div>
         <div class="box mine"><b>Validator</b>Each claim checked against its citation</div>
       </div>
     </div>
@@ -156,10 +155,10 @@
     <div class="card">
       <h3>Ingest: the story becomes chunks</h3>
       <ol class="steps">
-        <li><span>A connector stores the issue in S3 and an event arrives on SQS. The Lambda handler checks it strictly; a malformed message goes to the dead-letter queue, with no guessing.</span></li>
+        <li><span>A connector stores the issue in S3 and an event arrives on SQS. The Lambda handler checks it strictly; a malformed message is marked failed and, after the queue's retries, ends in the dead-letter queue, with no guessing.</span></li>
         <li><span><b>Normalize.</b> The connector's raw shape becomes one issue item with all its comments.</span></li>
         <li><span><b>Filter.</b> Card, SSN, PAN and Aadhaar numbers, private keys and access tokens are replaced with placeholders. Only the counts are kept.</span></li>
-        <li><span><b>Access.</b> The Jira project and security level become the readers, such as <code>project:PAY:security_level:&lt;name&gt;</code>. Unknown access means no readers and no external model.</span></li>
+        <li><span><b>Access.</b> Once the event says the source permissions are mapped (<code>acl_ref</code> is not <code>owners-only</code>), a Jira security level becomes the readers, such as <code>project:PAY:security_level:&lt;name&gt;</code>. Until then, or when access is unknown, the chunks have no readers and no external model.</span></li>
         <li><span><b>Chunk.</b> One chunk for summary, facts line and the description before the criteria, one for the acceptance criteria, one for what follows, one per comment.</span></li>
         <li><span><b>Store under a lock.</b> Text goes to S3 first, then the rows, so a row never points at missing text. A late, older version changes nothing.</span></li>
         <li><span><b>Embed.</b> Later, only chunks allowed to leave the network are sent to the embedding service.</span></li>
@@ -186,7 +185,7 @@
       <tbody>
         <tr><td>Raw-object worker</td><td>The SQS Lambda handler and <code>process_raw_event</code>: strict message checks, per-origin lock, re-read to catch an erasure, stale versions ignored, failed messages returned to the queue one by one.</td><td><code>services/pipeline/pipeline/service.py</code>, <code>services/pipeline/pipeline/adapters/sqs_lambda/</code></td><td class="files">raw_event</td></tr>
         <tr><td>Normalizer</td><td>Maps what the connectors actually write today (Jira issue, Confluence page, GitLab merge request and its commits) onto one input shape.</td><td><code>services/pipeline/pipeline/domain/normalizer.py</code></td><td class="files">normalizer</td></tr>
-        <tr><td>Sensitive-data filter</td><td>Removes card, SSN, PAN and Aadhaar numbers (with checksum checks), private keys, AWS, GitLab and Atlassian tokens, and bearer tokens. Records counts, never values.</td><td><code>src/usep/pii.py</code></td><td class="files">core, rules, retry_and_secrets</td></tr>
+        <tr><td>Sensitive-data filter</td><td>Removes card, SSN, PAN and Aadhaar numbers (card and Aadhaar only when their checksum holds), private keys, AWS, GitLab and Atlassian tokens, and bearer tokens. Records counts, never values.</td><td><code>src/usep/pii.py</code></td><td class="files">core, rules, retry_and_secrets</td></tr>
         <tr><td>Access rules</td><td>Turns source permissions into readers on every chunk, a sensitivity level, and whether the text may go to an external model. Closed by default.</td><td><code>services/pipeline/pipeline/domain/access.py</code></td><td class="files">access</td></tr>
         <tr><td>Chunker and code parser</td><td>Heading-based chunks for pages, acceptance-criteria chunks for stories, one chunk per code definition (tree-sitter, 7 languages), diff hunks, dependency manifests.</td><td><code>services/pipeline/pipeline/domain/chunking.py</code>, <code>services/pipeline/pipeline/domain/manifests.py</code>, <code>services/pipeline/pipeline/adapters/treesitter/</code>, <code>src/usep/chunk.py</code></td><td class="files">chunking, manifests, code_lane</td></tr>
         <tr><td>Attachment processor</td><td>Text from PDFs, images, audio and video, through ports. The OCR and speech-to-text engines are not chosen yet.</td><td><code>services/pipeline/pipeline/domain/attachments.py</code></td><td class="files">attachments</td></tr>
@@ -204,83 +203,7 @@
   <p class="muted small" style="margin-top:8px">Test files are under <code>tests/</code> with a <code>test_</code> prefix. <code>test_review_fixes.py</code> (23 tests) holds the regression tests from the code reviews, and <code>test_architecture.py</code> enforces the layer rules.</p>
 
   <!-- 4 -->
-  <h2><span class="n">4</span>Specification for review</h2>
-  <p class="muted small">The contracts the code implements, for checking it line by line. Fuller detail is in <code>docs/poc-handoff-interfaces.md</code> (sections 1, 2c and 3).</p>
-
-  <h3 style="margin-top:16px">4a. HTTP API (gateway)</h3>
-  <div class="card" style="padding:6px 8px">
-    <div class="scroll"><table>
-      <thead><tr><th style="width:15%">Call</th><th style="width:30%">Request</th><th>Response and status codes</th></tr></thead>
-      <tbody>
-        <tr><td><code>GET /</code></td><td>None</td><td>The Ask page (<code>services/gateway/gateway/ui/index.html</code>).</td></tr>
-        <tr><td><code>POST /login</code></td><td>JSON <code>username</code> (up to 200 characters), <code>password</code> (up to 1,000)</td><td><b>200</b> <code>{"status": "ok"}</code> and an HTTP-only, same-site strict <code>ctx_session</code> cookie valid for 1 hour (secure unless <code>USEP_COOKIE_SECURE=false</code>). <b>401</b> bad credentials. <b>429</b> 5 wrong passwords for this address and user name in 15 minutes, or 10 checks already running. <b>422</b> a malformed body.</td></tr>
-        <tr><td><code>POST /query</code></td><td>Session cookie; JSON <code>question</code> (up to 4,000 characters) and optional <code>sources</code>, <code>repos</code>, <code>stories</code> (up to 100 each; empty means no restriction)</td><td><b>200</b> <code>trace_id</code>, <code>refused</code>, <code>partially_supported</code>, <code>answer</code> (the supported claims with their citations), <code>unsupported</code> (dropped claims), <code>sources</code>, <code>withheld</code> (matching chunks kept from an external model). A refusal is a 200 with <code>refused: true</code>. <b>401</b> no, invalid or expired session. <b>422</b> an unknown source, a malformed filter value or a too-long question. <b>503</b> a search, embedding or model service failed; the message carries the trace ID.</td></tr>
-      </tbody>
-    </table></div>
-  </div>
-
-  <h3 style="margin-top:16px">4b. Settings (read by <code>services/gateway/gateway/settings.py</code>)</h3>
-  <div class="card" style="padding:6px 8px">
-    <div class="scroll"><table>
-      <thead><tr><th style="width:28%">Setting</th><th style="width:22%">Default</th><th>What it controls, and when start-up fails</th></tr></thead>
-      <tbody>
-        <tr><td><code>USEP_SESSION_SECRET</code></td><td>None</td><td>Signs the session cookie. <b>Start-up fails</b> when it is not set.</td></tr>
-        <tr><td><code>USEP_COOKIE_SECURE</code></td><td><code>true</code></td><td>Send the cookie over HTTPS only; <code>false</code> for local HTTP.</td></tr>
-        <tr><td><code>USEP_EMBEDDING_PROVIDER</code></td><td><code>openai</code></td><td><code>openai</code>, <code>voyage</code> or <code>local-hash</code> (tests). <b>Start-up fails</b> on any other value.</td></tr>
-        <tr><td><code>USEP_EMBEDDING_MODEL</code></td><td>By provider: <code>text-embedding-3-small</code>, <code>voyage-3</code></td><td>The model for chunks and questions alike.</td></tr>
-        <tr><td><code>USEP_EMBEDDING_DIMENSION</code></td><td>By provider: 512 (OpenAI), 1024 (Voyage)</td><td>Vector size; a change needs every chunk embedded again. <b>Start-up fails</b> outside 1 to the model's largest size (1,536 for <code>text-embedding-3-small</code>).</td></tr>
-        <tr><td><code>USEP_OPENAI_API_KEY</code>, <code>USEP_VOYAGE_API_KEY</code></td><td>None</td><td>The embedding provider's key. <b>Start-up fails</b> when the chosen provider's key is not set.</td></tr>
-        <tr><td><code>USEP_LLM_PROVIDER</code></td><td><code>anthropic</code></td><td><code>anthropic</code>, <code>bedrock</code> or <code>none</code>. With no answer model, every question is refused.</td></tr>
-        <tr><td><code>USEP_LLM_MODEL</code></td><td><code>claude-sonnet-5-5</code> for Anthropic; none for Bedrock</td><td>The answer model. <b>Start-up fails</b> on Bedrock when it is not set.</td></tr>
-        <tr><td><code>USEP_LLM_JUDGE_MODEL</code></td><td>Same as <code>USEP_LLM_MODEL</code></td><td>The claim judge; set a cheaper model only after measuring misses.</td></tr>
-        <tr><td><code>USEP_ANTHROPIC_API_KEY</code></td><td>None</td><td>Anthropic's key. Without it there is no answer model and every question is refused.</td></tr>
-        <tr><td><code>USEP_AWS_REGION</code></td><td>None</td><td>Bedrock's region; credentials come from the standard AWS provider chain.</td></tr>
-      </tbody>
-    </table></div>
-  </div>
-
-  <h3 style="margin-top:16px">4c. Data contracts</h3>
-  <div class="card">
-    <ul class="path" style="list-style:disc">
-      <li><b>Queue message</b> (<code>services/pipeline/pipeline/domain/raw_event.py</code>): JSON with <code>event_id</code>, <code>schema_version</code> <code>"1.0"</code>, <code>tenant_id</code> (UUID v7), <code>source</code>, <code>scope_id</code>, <code>object_type</code>, <code>object_id</code>, <code>object_key</code>, <code>content_hash</code>, <code>run_id</code>, <code>checkpoint</code>, and optionally <code>source_acl</code> (or <code>acl</code>) and <code>acl_ref</code>. An SNS wrapper is opened. <code>object_key</code> must equal <code>raw/{tenant}/{source}/{scope}/{type}/{id}/{hash}.json</code> for the message's own fields.</li>
-      <li><b>Refused messages:</b> not JSON, another schema version, a missing field, a tenant that is not UUID v7, an <code>object_key</code> that does not match, and a bare S3 notification.</li>
-      <li><b>Chunk record</b> (<code>src/usep/chunk.py</code>): metadata only; the text is in S3 and the row holds its <code>evidence_ref</code>. It carries readers (<code>visible_principals</code>, empty means nobody), <code>scopes</code>, <code>sensitivity</code>, <code>external_model_allowed</code>, symbols, paths, refs, repo, story keys and entity IDs. Columns and indexes: handoff doc, section 3.</li>
-      <li><b>Chunk IDs</b> are built from tenant, source, object type and ID, the position, and a hash of the title plus text. They do not use the raw object's key, so a chunk whose title and text did not change keeps its ID, row and vector in a new version.</li>
-      <li><b>Versions:</b> chunker <code>2.9.0</code> (<code>CHUNKER_VERSION</code>), answer prompt <code>answer-v2</code>, claim prompt <code>claims-v2</code>.</li>
-    </ul>
-  </div>
-
-  <h3 style="margin-top:16px">4d. Ingest failure handling</h3>
-  <div class="card" style="padding:6px 8px">
-    <div class="scroll"><table>
-      <thead><tr><th style="width:30%">Situation</th><th>Outcome</th><th style="width:22%">Audit event</th></tr></thead>
-      <tbody>
-        <tr><td>Malformed message</td><td>Marked failed; it returns to the queue and ends in the dead-letter queue. Logged with the error type only.</td><td>None (no trusted tenant)</td></tr>
-        <tr><td>Read or store error, e.g. an index row not there yet</td><td>Marked failed and retried by the queue. A crash after writing texts can leave an unused text (clean-up job not built).</td><td><code>raw_object_failed</code> (error type only)</td></tr>
-        <tr><td>Object erased (its key cleared)</td><td>That raw object's rows, texts and vectors are removed; newer versions stay.</td><td><code>raw_object_erased</code></td></tr>
-        <tr><td>A version that can never be processed</td><td>The object's rows are closed (no readers, no external model) but kept, then the message fails.</td><td><code>raw_object_closed</code>, <code>raw_object_failed</code></td></tr>
-        <tr><td>Object type nobody maps</td><td>Skipped; what is stored stays as it is.</td><td><code>raw_object_skipped</code></td></tr>
-        <tr><td>Older version than the stored one</td><td>Nothing changes; texts written for it are deleted.</td><td><code>raw_object_stale</code></td></tr>
-        <tr><td>Batch running out of time</td><td>Messages not started go back to the queue; the first is always processed.</td><td>None</td></tr>
-      </tbody>
-    </table></div>
-  </div>
-
-  <h3 style="margin-top:16px">4e. Audit events</h3>
-  <div class="card" style="padding:6px 8px">
-    <div class="scroll"><table>
-      <thead><tr><th style="width:22%">Component</th><th>Events</th></tr></thead>
-      <tbody>
-        <tr><td>Gateway</td><td><code>login</code></td></tr>
-        <tr><td>Context engine</td><td><code>question_asked</code>, <code>pii_filtered</code>, <code>model_called</code> (question embedding, answer, judge), <code>retrieved</code>, <code>prompt_built</code>, <code>validated</code>, <code>refused</code></td></tr>
-        <tr><td>Pipeline</td><td><code>raw_object_processed</code>, <code>raw_object_stale</code>, <code>raw_object_erased</code>, <code>raw_object_skipped</code>, <code>raw_object_closed</code>, <code>raw_object_failed</code>, <code>pii_filtered</code>, <code>evidence_written</code>, <code>model_called</code> (embedding batch), <code>embedding_skipped</code>, <code>claims_extracted</code> (the claim model call; <code>claims_failed</code> when it fails), <code>claims_skipped</code>, <code>claims_failed</code>, <code>conformance_checked</code></td></tr>
-      </tbody>
-    </table></div>
-  </div>
-  <p class="muted small" style="margin-top:8px">Every event carries the trace ID, actor, action, object type and ID; component and tenant are bound when the writer is created, and the writer adds timestamp and version. Values that were removed are never in an event, only counts.</p>
-
-  <!-- 5 -->
-  <h2><span class="n">5</span>Safeguards built in</h2>
+  <h2><span class="n">4</span>Safeguards built in</h2>
   <div class="card">
     <ul class="checks">
       <li>Closed by default: unknown access means no readers and no external model</li>
@@ -291,13 +214,13 @@
       <li>Refuses instead of guessing; a service outage returns HTTP 503</li>
       <li>Safe to run twice: chunk IDs are deterministic, an unchanged chunk keeps its vector</li>
       <li>One version per object at a time (per-origin lock); late older versions change nothing</li>
-      <li>Login rate-limited per address and user name; the app will not start with missing or invalid settings (see 4b)</li>
-      <li>An architecture test fails the build if domain code imports a vendor SDK or another service</li>
+      <li>Login rate-limited per address and user name; the app will not start without a session secret or its embedding key</li>
+      <li>An architecture test fails if domain code imports a vendor SDK or another service</li>
     </ul>
   </div>
 
-  <!-- 6 -->
-  <h2><span class="n">6</span>Key technical choices</h2>
+  <!-- 5 -->
+  <h2><span class="n">5</span>Key technical choices</h2>
   <div class="card" style="padding:6px 8px">
     <div class="scroll"><table>
       <thead><tr><th style="width:28%">Choice</th><th>Why</th><th style="width:24%">Reference</th></tr></thead>
@@ -313,8 +236,8 @@
     </table></div>
   </div>
 
-  <!-- 7 -->
-  <h2><span class="n">7</span>What other owners plug in</h2>
+  <!-- 6 -->
+  <h2><span class="n">6</span>What other owners plug in</h2>
   <p class="muted small">Each is a Python <code>Protocol</code> with a fake in the tests. The contracts are written out in <code>docs/poc-handoff-interfaces.md</code>.</p>
   <div class="card" style="padding:6px 8px">
     <div class="scroll"><table>
@@ -331,8 +254,8 @@
     </table></div>
   </div>
 
-  <!-- 8 -->
-  <h2><span class="n">8</span>Assumptions to confirm</h2>
+  <!-- 7 -->
+  <h2><span class="n">7</span>Assumptions to confirm</h2>
   <div class="card" style="padding:6px 8px">
     <div class="scroll"><table>
       <thead><tr><th style="width:4%">#</th><th style="width:30%">Assumption</th><th>Why it matters</th></tr></thead>
@@ -349,41 +272,41 @@
     </table></div>
   </div>
 
-  <!-- 9 -->
-  <h2><span class="n">9</span>Decisions and help needed</h2>
+  <!-- 8 -->
+  <h2><span class="n">8</span>Decisions and help needed</h2>
   <div class="card">
     <ol class="decide" style="margin:0; padding-left:20px">
       <li><b>Chunk store:</b> implement <code>lock_origin</code>, <code>live_version</code> and <code>close_object_chunks</code> on a direct or session-mode connection.</li>
       <li><b>Access labels:</b> agree the <code>project:&lt;key&gt;:&hellip;</code> form with pull request 4 and the user store.</li>
       <li><b>Embedding worker deployment:</b> use the same OpenAI profile and <code>USEP_OPENAI_API_KEY</code> as the gateway.</li>
       <li><b>Ownership:</b> the link resolver, claim extractor and conformance checker are built here, but the ownership document names another owner. Confirm who owns them.</li>
-      <li><b>Embeddings for restricted data:</b> ADR-024 (O-03) is due before Sprint 4. Until then, restricted chunks are found by keyword, code and entity search but not by semantic search.</li>
+      <li><b>Embeddings for restricted data:</b> ADR-024 (O-03) is due before Sprint 4. Until then, chunks that may not leave the network are never embedded, so semantic search cannot find them, and with an external answer model they are kept out of answers too.</li>
       <li><b>Bedrock:</b> the model ID and endpoint (O-02), and whether Bedrock inside the AWS account counts as external.</li>
       <li><b>Keyword search:</b> PostgreSQL 17+ with <code>pg_textsearch</code> allowed, to switch on BM25.</li>
     </ol>
     <div class="callout"><b>Connector gaps found:</b> the raw payload writer requires a <code>_usep</code> envelope the connectors do not add yet, and GitLab file contents are not fetched, so whole-file code chunking has no input.</div>
   </div>
 
-  <!-- 10 -->
-  <h2><span class="n">10</span>Suggested review path</h2>
+  <!-- 9 -->
+  <h2><span class="n">9</span>Suggested review path</h2>
   <div class="card">
     <ol class="path">
       <li><code>docs/poc-engineering-context-layer.md</code> and <code>docs/poc-handoff-interfaces.md</code>: scope and contracts.</li>
       <li><code>src/usep/chunk.py</code>, <code>src/usep/ports/</code>, <code>services/pipeline/pipeline/ports.py</code>, <code>services/context-engine/context_engine/ports.py</code>, <code>services/gateway/gateway/ports.py</code>: the data model and every interface.</li>
       <li><code>services/pipeline/pipeline/service.py</code> (<code>process_raw_event</code>, <code>embed_pending</code>): the ingest path and its locking.</li>
-      <li><code>src/usep/pii.py</code> and <code>pipeline/domain/access.py</code>: what is removed and who may read.</li>
-      <li><code>services/context-engine/context_engine/service.py</code> (<code>answer_question</code>), then <code>domain/validator.py</code>: the ask path.</li>
+      <li><code>src/usep/pii.py</code> and <code>services/pipeline/pipeline/domain/access.py</code>: what is removed and who may read.</li>
+      <li><code>services/context-engine/context_engine/service.py</code> (<code>answer_question</code>), then <code>services/context-engine/context_engine/domain/validator.py</code>: the ask path.</li>
       <li><code>services/gateway/gateway/api.py</code>: login and how everything is wired.</li>
       <li><code>tests/test_architecture.py</code>: the layer rules the build enforces.</li>
     </ol>
   </div>
 
-  <!-- 11 -->
-  <h2><span class="n">11</span>Status and housekeeping</h2>
+  <!-- 10 -->
+  <h2><span class="n">10</span>Status and housekeeping</h2>
   <details open>
     <summary>Verification <span class="tag t-ok">366 tests pass</span></summary>
     <div><ul>
-      <li>Run from the repository root: <code>python -m pytest tests -q</code> after <code>pip install -r requirements-poc-dev.txt</code>.</li>
+      <li>Run from the repository root: <code>python -m pytest tests -q --ignore=tests/unit</code> after <code>pip install -r requirements-poc-dev.txt</code>. <code>tests/unit</code> belongs to another team on <code>main</code> and needs packages this branch does not install.</li>
       <li>All tests use fakes. Bedrock is checked against botocore's service model.</li>
       <li>Several code reviews were run on the branch and their findings fixed, with regression tests (<code>test_review_fixes.py</code>, 23 tests).</li>
       <li><b>Not verified:</b> any real S3, SQS, key service, Postgres, OpenAI, Voyage, Anthropic or Bedrock call.</li>
@@ -392,7 +315,7 @@
   <details>
     <summary>Where the code is <span class="tag t-info">pull request 5, open</span></summary>
     <div><ul>
-      <li>20 commits of code and docs on top of <code>main</code>, plus the commit that adds this page, in Conventional Commits form: shared code, pipeline, context engine, gateway, docs, then review fixes.</li>
+      <li>20 commits of code and docs on top of <code>main</code>, plus the commits that add and revise this page, in Conventional Commits form: shared code, pipeline, context engine, gateway, docs, then review fixes.</li>
       <li>Every file is new. <code>tests/conftest.py</code> also exists on the <code>ontology-ui-graphify</code> branch, so the two will need merging.</li>
       <li>Still to do per the standards: the build record in <code>docs/builds/</code>, which the pull request description promises.</li>
     </ul></div>
