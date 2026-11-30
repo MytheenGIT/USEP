@@ -3,6 +3,9 @@
 # ticket at 1x over 3d. Budget = 1 - target. Audit durability (100%) has no budget, so it is a static alert.
 # usep_http_requests_total is PROPOSED (not in the HLD/LLD metric list); outcome is one of
 # error_5xx, timeout, contract_broken, ok, client_error, policy_denied. Client errors do not count (OB-06).
+# NO EMITTER YET: nothing in this repository writes usep_harness_run_total or usep_context_assembly_seconds,
+# and the context-engine service that writes usep_http_requests_total is outside it. Until a service emits them,
+# the ratios are empty and the alerts built on them cannot fire. The traffic generator is a test source only.
 groups:
   - name: usep-slo-recording
     interval: 30s

@@ -179,10 +179,11 @@ async def test_ingestion_audit_events_are_written_as_event_records() -> None:
     await _writer(store).record(event)
 
     (row,) = store.rows
-    assert (row.phase, row.action, row.details["object_id"]) == (
+    assert (row.phase, row.action, row.details["object_id"], row.details["source"]) == (
         AuditPhase.EVENT,
         "object.imported",
         "PROJ-1",
+        "jira",
     )
 
 

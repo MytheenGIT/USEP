@@ -44,6 +44,8 @@ class SendOutcome[T]:
     reason: str = ""
     # The HTTP status when the sender has it. Senders should always set it: the observer labels by it (2xx, 4xx,
     # 5xx). Without it the attempt is labelled by its classification name, which is a different vocabulary.
+    # shortcut: no sender in this repository sets it yet (the connectors that build SendOutcome live outside it),
+    # so status_class reports classification names until they do.
     http_status: int | None = None
 
 

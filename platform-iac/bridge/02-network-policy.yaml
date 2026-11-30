@@ -30,6 +30,8 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
+    # shortcut: TCP 443 is open to ANY destination, so a compromised bridge could send its credentials anywhere
+    # on HTTPS. Before production, restrict this rule to the ServiceNow instance's address range or an egress proxy.
     - ports:
         - protocol: TCP
           port: 443

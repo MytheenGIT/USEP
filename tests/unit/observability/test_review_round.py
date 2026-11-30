@@ -185,3 +185,51 @@ def test_a_payload_that_is_not_an_alertmanager_object_gets_a_400() -> None:
     assert not _is_alertmanager_payload([])
     assert not _is_alertmanager_payload({"alerts": None})
     assert not _is_alertmanager_payload({"alerts": ["not an object"]})
+
+
+def test_a_whole_number_float_hashes_the_same_after_postgres_returns_it_as_an_int() -> None:
+    from dataclasses import replace
+    from datetime import UTC, datetime
+
+    from usep.observability.audit import GENESIS_HASH, AuditPhase, ChainRecord, RecordStatus, hash_record
+
+    def sealed(cost: object) -> ChainRecord:
+        base = ChainRecord(
+            audit_id=uuid4(),
+            tenant_id=uuid4(),
+            at=datetime(2026, 11, 30, tzinfo=UTC),
+            actor="svc",
+            component="C-01",
+            action="a",
+            phase=AuditPhase.EVENT,
+            status=RecordStatus.OK,
+            version="1.0",
+            chain_seq=1,
+            prev_hash=GENESIS_HASH,
+            record_hash="",
+            run_id=None,
+            trace_id=None,
+            evidence_ref=None,
+            details={"cost_usd": cost, "nested": {"n": cost}},
+        )
+        return replace(base, record_hash=hash_record(base))
+
+    stored = sealed(1e16)  # written with a float, hashed as a float
+    read_back = replace(
+        stored, details={"cost_usd": 10**16, "nested": {"n": 10**16}}
+    )  # Postgres returns an int
+    assert hash_record(read_back) == stored.record_hash
+
+
+def test_a_plain_whole_float_keeps_its_hash_so_records_sealed_before_stay_valid() -> None:
+    from datetime import UTC, datetime
+
+    from usep.observability.audit import GENESIS_HASH, AuditPhase, ChainRecord, RecordStatus, canonical_bytes
+
+    record = ChainRecord(
+        audit_id=uuid4(), tenant_id=uuid4(), at=datetime(2026, 11, 30, tzinfo=UTC), actor="svc",
+        component="C-01", action="a", phase=AuditPhase.EVENT, status=RecordStatus.OK, version="1.0",
+        chain_seq=1, prev_hash=GENESIS_HASH, record_hash="", run_id=None, trace_id=None,
+        evidence_ref=None, details={"cost_usd": 2.0},
+    )  # fmt: skip
+    assert b'"cost_usd":2.0' in canonical_bytes(record)

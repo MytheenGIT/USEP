@@ -16,6 +16,7 @@ import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from enum import StrEnum
 from typing import Any, Protocol
 from uuid import UUID
@@ -109,6 +110,21 @@ class AuditStorePort(Protocol):
         ...
 
 
+def _integral_as_int(value: Any) -> Any:
+    """Read a whole-number float as the integer Postgres returns for it, so the hash survives the round trip.
+
+    jsonb stores `1e16` as numeric 10000000000000000 and reads it back as an int, which hashes differently.
+    """
+    # Only exponent-form floats (1e+16) change: a plain 2.0 stays "2.0" through jsonb, so it is left alone.
+    if isinstance(value, float) and value.is_integer() and "e" in repr(value):
+        return int(Decimal(repr(value)))
+    if isinstance(value, dict):
+        return {k: _integral_as_int(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_integral_as_int(v) for v in value]
+    return value
+
+
 def canonical_bytes(record: ChainRecord) -> bytes:
     """The fields that the hash covers, as canonical JSON. `record_hash` itself is excluded."""
     payload = {
@@ -126,7 +142,7 @@ def canonical_bytes(record: ChainRecord) -> bytes:
         "run_id": str(record.run_id) if record.run_id else None,
         "trace_id": record.trace_id,
         "evidence_ref": record.evidence_ref,
-        "details": dict(record.details),
+        "details": _integral_as_int(dict(record.details)),
     }
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
 
@@ -293,7 +309,7 @@ class AuditWriter:
             phase=AuditPhase.EVENT,
             status=event.status,
             at=event.at,
-            details=event.details,
+            details={**event.details, "source": event.source},
         )
 
 

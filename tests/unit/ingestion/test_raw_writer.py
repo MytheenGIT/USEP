@@ -207,7 +207,9 @@ async def test_a_writer_that_loses_the_insert_race_uses_the_winners_key() -> Non
     result = await writer.write("jira", "PROJ-1", {"summary": "s", **_envelope()})
 
     assert result.outcome == "written"
-    assert await _read_back(writer, raw_index, object_store) == {"summary": "s"}  # decrypts with the stored key
+    assert await _read_back(writer, raw_index, object_store) == {
+        "summary": "s"
+    }  # decrypts with the stored key
 
 
 @pytest.mark.asyncio
@@ -222,6 +224,36 @@ async def test_a_failing_audit_sink_does_not_hide_a_failed_write() -> None:
 
     object_store.put = broken_put  # type: ignore[method-assign]
     audit.record = broken_record  # type: ignore[method-assign]
+
+    result = await writer.write("jira", "PROJ-1", {"summary": "s", **_envelope()})
+
+    assert result.outcome == "failed"
+
+
+@pytest.mark.asyncio
+async def test_a_refused_import_audit_never_raises_after_the_object_is_published() -> None:
+    writer, _, _, event_bus, _, audit = _writer()
+
+    async def refused_record(event) -> None:
+        raise ValueError("audit detail rejected")
+
+    audit.record = refused_record  # type: ignore[method-assign]
+
+    result = await writer.write("jira", "PROJ-1", {"summary": "s", **_envelope()})
+
+    assert result.outcome == "written"
+
+
+@pytest.mark.asyncio
+async def test_an_audit_store_outage_after_publish_is_reported_as_failed() -> None:
+    from usep.observability.audit import AuditWriteError
+
+    writer, _, _, _, _, audit = _writer()
+
+    async def down_record(event) -> None:
+        raise AuditWriteError("audit write failed: OperationalError")
+
+    audit.record = down_record  # type: ignore[method-assign]
 
     result = await writer.write("jira", "PROJ-1", {"summary": "s", **_envelope()})
 

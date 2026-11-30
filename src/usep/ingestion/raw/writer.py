@@ -13,6 +13,7 @@ hash. `tenant_id` and `run_id` are bound at construction, not passed per call.
 from __future__ import annotations
 
 import contextlib
+import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -31,12 +32,13 @@ from usep.ingestion.ports.raw_index import RawIndexPort
 from usep.ingestion.raw.crypto import encrypt, generate_data_key, pack
 from usep.ingestion.sensitive.detector import detect as _default_detect
 from usep.ingestion.sensitive.detector import payload_text
-from usep.observability.ingest import instrumented_write
+from usep.observability.ingest import count_audit_refusal, instrumented_write
 
 SCHEMA_VERSION = "1.0"
 _ENVELOPE_KEY = "_usep"
 _ENVELOPE_REQUIRED_FIELDS = ("object_type", "scope_id", "checkpoint")
 
+logger = logging.getLogger(__name__)
 _EVENT_ID_NAMESPACE = uuid.UUID("3f4b8e2a-7d1c-4e9a-9c2b-5a6d8f1e0b3c")
 
 
@@ -289,14 +291,21 @@ class RawPayloadWriter:
         await self._event_bus.publish_raw(event)
         await self._raw_index.mark_published(ref)
 
-        # Step 8: audit the import.
-        await self._audit.record(
-            AuditEvent(
-                source=source,
-                action="object.imported",
-                status="ok",
-                at=now,
-                details={"object_id": object_id, "content_hash": digest},
+        # Step 8: audit the import. The object is already published, so a refusal of the record itself (an
+        # object id the audit rules reject, a ValueError before any write) must not raise: it is counted and
+        # logged by exception type only, since the message may echo the id. A store outage (AuditWriteError)
+        # still propagates, so the caller sees the gap.
+        try:
+            await self._audit.record(
+                AuditEvent(
+                    source=source,
+                    action="object.imported",
+                    status="ok",
+                    at=now,
+                    details={"object_id": object_id, "content_hash": digest},
+                )
             )
-        )
+        except ValueError as exc:
+            count_audit_refusal(str(self._tenant_id))
+            logger.error("import audit not recorded", extra={"exception_type": type(exc).__name__})
         return WriteResult(Outcome.WRITTEN, object_key=key)
