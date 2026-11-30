@@ -31,6 +31,7 @@ from usep.ingestion.ports.raw_index import RawIndexPort
 from usep.ingestion.raw.crypto import encrypt, generate_data_key, pack
 from usep.ingestion.sensitive.detector import detect as _default_detect
 from usep.ingestion.sensitive.detector import payload_text
+from usep.observability.ingest import instrumented_write
 
 SCHEMA_VERSION = "1.0"
 _ENVELOPE_KEY = "_usep"
@@ -101,6 +102,7 @@ class RawPayloadWriter:
         self._run_id = run_id
         self._detect = detector
 
+    @instrumented_write
     async def write(self, source: str, source_object_id: str, raw_payload: dict[str, Any]) -> WriteResult:
         """Returns a `WriteResult` (written, skipped_unchanged, quarantined or failed);
         never raises for a content- or storage-level failure (one object's failure

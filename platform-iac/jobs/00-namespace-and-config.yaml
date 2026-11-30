@@ -1,0 +1,26 @@
+# Observability jobs (OBS 6.2, 9.3). Applied by Argo CD in the pilot (decision 6); by kubectl in the PoC.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: usep-observability
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: usep-observability-config
+  namespace: usep-observability
+data:
+  # REPLACE with the tenant id to verify. One CronJob per tenant is the pilot shape; the PoC has one tenant.
+  USEP_TENANT_ID: "00000000-0000-0000-0000-000000000000"
+---
+# Checkpoints are written here. Pilot: the WORM bucket (decision 2), not a volume.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: usep-checkpoints
+  namespace: usep-observability
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi

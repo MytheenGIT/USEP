@@ -1,0 +1,124 @@
+# CI for the observability work (decision 9: GitHub Actions; the repository is on GitHub).
+# Runs the unit tests and the config checks on every change to the observability code, and the Prometheus
+# rule tests in a container, so an alert threshold that breaks fails the build.
+name: observability
+
+on:
+  pull_request:
+    paths:
+      - "src/usep/observability/**"
+      - "src/usep/adapters/postgres/**"
+      - "tests/unit/observability/**"
+      - "tests/integration/**"
+      - "observability/**"
+      - "platform-iac/**"
+      - ".github/workflows/observability.yml"
+  push:
+    branches: [main]
+    paths:
+      - "src/usep/observability/**"
+      - "observability/**"
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: unit tests and config checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: install
+        run: pip install -e ".[dev,postgres]"
+      - name: unit tests (observability)
+        run: python -m pytest tests/unit/observability -q
+      - name: config checks (alerts, runbook links, routes)
+        run: python observability/tools/check_observability.py
+      - name: dashboards match the generator
+        run: |
+          python observability/tools/gen_slo_dashboard.py
+          git diff --exit-code observability/grafana/dashboards/
+
+  promtool:
+    name: promtool rule tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: check rule files
+        run: |
+          docker run --rm -v "$PWD/observability/prometheus:/rules:ro" --entrypoint promtool \
+            prom/prometheus:v2.54.1 check rules /rules/slo-rules.yaml /rules/static-alerts.yaml
+      - name: burn-rate and spend unit tests
+        run: |
+          docker run --rm -v "$PWD/observability/prometheus:/rules:ro" --entrypoint promtool \
+            prom/prometheus:v2.54.1 test rules /rules/tests/burn-rate_test.yaml
+
+  postgres:
+    name: audit store against Postgres 16
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: usep_audit
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev,postgres]"
+      - name: integration tests
+        env:
+          USEP_TEST_POSTGRES_DSN: postgresql://postgres:ci-only-password@localhost:5432/usep_audit
+        run: python -m pytest tests/integration -q
+
+  publish:
+    # Runs only for a release tag such as observability-v0.1.0. Refuses to overwrite an existing tag, so a
+    # release stays what was reviewed. Prints the digest to pin in platform-iac/*/kustomization.yaml.
+    name: publish the observability image
+    if: startsWith(github.ref, 'refs/tags/observability-v')
+    needs: [unit, promtool, postgres]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: derive the version from the tag
+        id: version
+        run: echo "version=${GITHUB_REF_NAME#observability-v}" >> "$GITHUB_OUTPUT"
+      - name: refuse to overwrite an existing release
+        env:
+          IMAGE: ghcr.io/mytheengit/usep-observability
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if docker manifest inspect "$IMAGE:$VERSION" > /dev/null 2>&1; then
+            echo "tag $VERSION already exists; cut a new version instead"
+            exit 1
+          fi
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: build and push
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: platform-iac/images/observability/Dockerfile
+          push: true
+          tags: ghcr.io/mytheengit/usep-observability:${{ steps.version.outputs.version }}
+      - name: print the digest to pin
+        run: echo "digest ${{ steps.push.outputs.digest }}"

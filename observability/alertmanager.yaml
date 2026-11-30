@@ -1,0 +1,49 @@
+# Routing (HLD 10 and 11.3; OBS 9.3). Decision 1: alerts become ServiceNow incidents through the bridge
+# in src/usep/observability/paging.py. Decision 14 (support model, pilot): sev1 pages at any time (24x7);
+# sev2 pages during business hours; every alert also opens a ticket.
+# ASSUMPTION: business hours are 09:00 to 18:00, Monday to Friday, in Asia/Kolkata. Change it here if the
+# pilot's on-call hours differ.
+time_intervals:
+  - name: business_hours
+    time_intervals:
+      - weekdays: ["monday:friday"]
+        times:
+          - start_time: "09:00"
+            end_time: "18:00"
+        location: "Asia/Kolkata"
+
+route:
+  receiver: ticket
+  group_by: [alertname, tenant]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers: ['severity="sev1"']
+      receiver: page
+      repeat_interval: 30m
+    - matchers: ['severity="sev2"']
+      receiver: page
+      active_time_intervals: [business_hours]
+      repeat_interval: 30m
+      continue: true
+    - matchers: ['severity=~"sev2|sev3|sev4"']
+      receiver: ticket
+
+receivers:
+  - name: page
+    webhook_configs:
+      - url: http://servicenow-bridge:8088/page
+        send_resolved: true
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /etc/alertmanager/secrets/bridge_token  # mounted from the git-ignored secrets folder
+  - name: ticket
+    webhook_configs:
+      - url: http://servicenow-bridge:8088/ticket
+        send_resolved: true
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /etc/alertmanager/secrets/bridge_token  # mounted from the git-ignored secrets folder

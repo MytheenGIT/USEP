@@ -1,0 +1,81 @@
+# SLO recording rules and multi-window burn-rate alerts (USEP_Observability 9.1, 9.2; HLD 10).
+# Thresholds: page at 14.4x over 1h (confirmed over 5m) and 6x over 6h (confirmed over 30m);
+# ticket at 1x over 3d. Budget = 1 - target. Audit durability (100%) has no budget, so it is a static alert.
+# usep_http_requests_total is PROPOSED (not in the HLD/LLD metric list); outcome is one of
+# error_5xx, timeout, contract_broken, ok, client_error, policy_denied. Client errors do not count (OB-06).
+groups:
+  - name: usep-slo-recording
+    interval: 30s
+    rules:
+      - record: usep:context_api_error_ratio:5m
+        expr: sum(rate(usep_http_requests_total{service="context-engine",outcome=~"error_5xx|timeout|contract_broken"}[5m])) / sum(rate(usep_http_requests_total{service="context-engine",outcome!="client_error",outcome!="policy_denied"}[5m]))
+      - record: usep:context_api_error_ratio:30m
+        expr: sum(rate(usep_http_requests_total{service="context-engine",outcome=~"error_5xx|timeout|contract_broken"}[30m])) / sum(rate(usep_http_requests_total{service="context-engine",outcome!="client_error",outcome!="policy_denied"}[30m]))
+      - record: usep:context_api_error_ratio:1h
+        expr: sum(rate(usep_http_requests_total{service="context-engine",outcome=~"error_5xx|timeout|contract_broken"}[1h])) / sum(rate(usep_http_requests_total{service="context-engine",outcome!="client_error",outcome!="policy_denied"}[1h]))
+      - record: usep:context_api_error_ratio:6h
+        expr: sum(rate(usep_http_requests_total{service="context-engine",outcome=~"error_5xx|timeout|contract_broken"}[6h])) / sum(rate(usep_http_requests_total{service="context-engine",outcome!="client_error",outcome!="policy_denied"}[6h]))
+      - record: usep:context_api_error_ratio:3d
+        expr: sum(rate(usep_http_requests_total{service="context-engine",outcome=~"error_5xx|timeout|contract_broken"}[3d])) / sum(rate(usep_http_requests_total{service="context-engine",outcome!="client_error",outcome!="policy_denied"}[3d]))
+      - record: usep:assembly_slow_ratio:5m
+        expr: 1 - (sum(rate(usep_context_assembly_seconds_bucket{le="1.5"}[5m])) / sum(rate(usep_context_assembly_seconds_count[5m])))
+      - record: usep:assembly_slow_ratio:30m
+        expr: 1 - (sum(rate(usep_context_assembly_seconds_bucket{le="1.5"}[30m])) / sum(rate(usep_context_assembly_seconds_count[30m])))
+      - record: usep:assembly_slow_ratio:1h
+        expr: 1 - (sum(rate(usep_context_assembly_seconds_bucket{le="1.5"}[1h])) / sum(rate(usep_context_assembly_seconds_count[1h])))
+      - record: usep:assembly_slow_ratio:6h
+        expr: 1 - (sum(rate(usep_context_assembly_seconds_bucket{le="1.5"}[6h])) / sum(rate(usep_context_assembly_seconds_count[6h])))
+      - record: usep:assembly_slow_ratio:3d
+        expr: 1 - (sum(rate(usep_context_assembly_seconds_bucket{le="1.5"}[3d])) / sum(rate(usep_context_assembly_seconds_count[3d])))
+      - record: usep:harness_failed_ratio:5m
+        expr: sum(rate(usep_harness_run_total{state="FAILED_PLATFORM"}[5m])) / sum(rate(usep_harness_run_total[5m]))
+      - record: usep:harness_failed_ratio:30m
+        expr: sum(rate(usep_harness_run_total{state="FAILED_PLATFORM"}[30m])) / sum(rate(usep_harness_run_total[30m]))
+      - record: usep:harness_failed_ratio:1h
+        expr: sum(rate(usep_harness_run_total{state="FAILED_PLATFORM"}[1h])) / sum(rate(usep_harness_run_total[1h]))
+      - record: usep:harness_failed_ratio:6h
+        expr: sum(rate(usep_harness_run_total{state="FAILED_PLATFORM"}[6h])) / sum(rate(usep_harness_run_total[6h]))
+      - record: usep:harness_failed_ratio:3d
+        expr: sum(rate(usep_harness_run_total{state="FAILED_PLATFORM"}[3d])) / sum(rate(usep_harness_run_total[3d]))
+
+  - name: usep-slo-burn-rate
+    rules:
+      # Context API availability, target 99.9%, budget 0.001
+      - alert: ContextApiAvailabilityFastBurn
+        expr: usep:context_api_error_ratio:1h > (14.4 * 0.001) and usep:context_api_error_ratio:5m > (14.4 * 0.001)
+        labels: { severity: sev1, slo: context_api_availability, window: fast }
+        annotations: { summary: "Context API burning error budget 14.4x", runbook_url: "runbooks/observability.md#context-api-availability-fast-burn" }
+      - alert: ContextApiAvailabilitySlowBurn
+        expr: usep:context_api_error_ratio:6h > (6 * 0.001) and usep:context_api_error_ratio:30m > (6 * 0.001)
+        labels: { severity: sev2, slo: context_api_availability, window: slow }
+        annotations: { summary: "Context API burning error budget 6x", runbook_url: "runbooks/observability.md#context-api-availability-slow-burn" }
+      - alert: ContextApiAvailabilityLeak
+        expr: usep:context_api_error_ratio:3d > (1 * 0.001)
+        labels: { severity: sev4, slo: context_api_availability, window: leak }
+        annotations: { summary: "Context API slow leak of error budget", runbook_url: "runbooks/observability.md#context-api-availability-slow-leak" }
+      # Assemblies within 1.5 s, target 95%, budget 0.05
+      - alert: AssemblyLatencyFastBurn
+        expr: usep:assembly_slow_ratio:1h > (14.4 * 0.05) and usep:assembly_slow_ratio:5m > (14.4 * 0.05)
+        labels: { severity: sev1, slo: assembly_latency, window: fast }
+        annotations: { summary: "Context assembly slow burn 14.4x", runbook_url: "runbooks/observability.md#assembly-latency-fast-burn" }
+      - alert: AssemblyLatencySlowBurn
+        expr: usep:assembly_slow_ratio:6h > (6 * 0.05) and usep:assembly_slow_ratio:30m > (6 * 0.05)
+        labels: { severity: sev2, slo: assembly_latency, window: slow }
+        annotations: { summary: "Context assembly slow burn 6x", runbook_url: "runbooks/observability.md#assembly-latency-slow-burn" }
+      - alert: AssemblyLatencyLeak
+        expr: usep:assembly_slow_ratio:3d > (1 * 0.05)
+        labels: { severity: sev4, slo: assembly_latency, window: leak }
+        annotations: { summary: "Context assembly slow leak", runbook_url: "runbooks/observability.md#assembly-latency-slow-leak" }
+      # Harness runtime: runs without platform failure, target 99.5%, budget 0.005
+      - alert: HarnessFailureFastBurn
+        expr: usep:harness_failed_ratio:1h > (14.4 * 0.005) and usep:harness_failed_ratio:5m > (14.4 * 0.005)
+        labels: { severity: sev1, slo: harness_runtime, window: fast }
+        annotations: { summary: "Harness platform failures burning budget 14.4x", runbook_url: "runbooks/observability.md#harness-runtime-fast-burn" }
+      - alert: HarnessFailureSlowBurn
+        expr: usep:harness_failed_ratio:6h > (6 * 0.005) and usep:harness_failed_ratio:30m > (6 * 0.005)
+        labels: { severity: sev2, slo: harness_runtime, window: slow }
+        annotations: { summary: "Harness platform failures burning budget 6x", runbook_url: "runbooks/observability.md#harness-runtime-slow-burn" }
+      - alert: HarnessFailureLeak
+        expr: usep:harness_failed_ratio:3d > (1 * 0.005)
+        labels: { severity: sev4, slo: harness_runtime, window: leak }
+        annotations: { summary: "Harness platform failures slow leak", runbook_url: "runbooks/observability.md#harness-runtime-slow-leak" }

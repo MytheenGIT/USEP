@@ -42,6 +42,9 @@ class SendOutcome[T]:
     is_429: bool = False
     retry_after_s: float | None = None
     reason: str = ""
+    # The HTTP status when the sender has it. Senders should always set it: the observer labels by it (2xx, 4xx,
+    # 5xx). Without it the attempt is labelled by its classification name, which is a different vocabulary.
+    http_status: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,7 +122,9 @@ async def call_with_retry[T](
         observer.attempt(
             source_system=source_system,
             endpoint=endpoint,
-            status=outcome.classification.value,
+            status=str(outcome.http_status)
+            if outcome.http_status is not None
+            else outcome.classification.value,
             latency_ms=latency_ms,
             retry_count=attempt - 1,
             error_type=None,

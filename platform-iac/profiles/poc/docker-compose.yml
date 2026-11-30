@@ -1,0 +1,100 @@
+# PoC profile: the whole observability stack on one host (USEP_Observability 11).
+# Same images and configs as the pilot; only replicas and the ends of the pipeline change.
+# Image tags are pinned. Verify each tag exists in its registry before the first real run.
+name: usep-observability-poc
+
+services:
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.110.0
+    command: ["--config=/etc/otelcol/otel-collector.yaml"]
+    environment:
+      DEPLOY_ENV: poc
+    volumes:
+      - ../../../observability/otel-collector.yaml:/etc/otelcol/otel-collector.yaml:ro
+    ports:
+      - "127.0.0.1:4317:4317"   # OTLP gRPC from services on the host
+      - "127.0.0.1:4318:4318"   # OTLP HTTP
+    depends_on: [tempo, loki, prometheus]
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=30d
+      - --web.enable-remote-write-receiver
+    volumes:
+      - ../../../observability/config/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../../../observability/prometheus:/etc/prometheus/rules:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    restart: unless-stopped
+
+  tempo:
+    image: grafana/tempo:2.6.1
+    command: ["-config.file=/etc/tempo/tempo.yaml"]
+    volumes:
+      - ../../../observability/config/tempo.yaml:/etc/tempo/tempo.yaml:ro
+      - tempo-data:/var/tempo
+    ports:
+      - "127.0.0.1:3200:3200"
+    restart: unless-stopped
+
+  loki:
+    image: grafana/loki:3.2.1
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - ../../../observability/config/loki.yaml:/etc/loki/loki.yaml:ro
+      - loki-data:/loki
+    ports:
+      - "127.0.0.1:3100:3100"
+    restart: unless-stopped
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    command: ["--config.file=/etc/alertmanager/alertmanager.yaml"]
+    volumes:
+      - ../../../observability/alertmanager.yaml:/etc/alertmanager/alertmanager.yaml:ro
+      - ./secrets/bridge_token:/etc/alertmanager/secrets/bridge_token:ro
+    ports:
+      - "127.0.0.1:9093:9093"
+    depends_on: [servicenow-bridge]
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "false"   # OIDC in the pilot; admin account only in the PoC
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+    volumes:
+      - ../../../observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../../../observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+      - ./secrets/grafana_admin_password:/run/secrets/grafana_admin_password:ro
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on: [prometheus, tempo, loki]
+    restart: unless-stopped
+
+  servicenow-bridge:
+    build:
+      context: ../../..
+      dockerfile: platform-iac/images/observability/Dockerfile
+    image: usep-observability:0.1.0
+    command: ["python", "-m", "usep.observability.paging"]
+    env_file:
+      - ./secrets/servicenow.env   # git-ignored; the demo file is synthetic, the real one comes from the secret store
+    environment:
+      BRIDGE_TOKEN_FILE: /run/secrets/bridge_token
+    volumes:
+      - ./secrets/bridge_token:/run/secrets/bridge_token:ro
+    ports:
+      - "127.0.0.1:8088:8088"
+    restart: unless-stopped
+
+volumes:
+  prometheus-data:
+  tempo-data:
+  loki-data:
+  grafana-data:

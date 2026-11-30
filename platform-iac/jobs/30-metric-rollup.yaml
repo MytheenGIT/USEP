@@ -1,0 +1,43 @@
+# Nightly rollup of yesterday's metrics into metric_daily (decision 4: 13-month class). Reads only USEP_AUDIT_DSN
+# from the audit Secret. PROMETHEUS_URL is set inline below; change it there.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: usep-metric-rollup
+  namespace: usep-observability
+spec:
+  schedule: "30 0 * * *"
+  timeZone: "Etc/UTC"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            fsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: rollup
+              image: usep-observability:0.1.0
+              imagePullPolicy: IfNotPresent
+              command: ["python", "-m", "usep.observability.rollup", "--expect-data"]
+              env:
+                - name: USEP_AUDIT_DSN   # only the database URL; the checkpoint key is not needed here
+                  valueFrom:
+                    secretKeyRef:
+                      name: usep-audit-secrets
+                      key: USEP_AUDIT_DSN
+                - name: PROMETHEUS_URL
+                  value: http://prometheus.usep-observability:9090
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]

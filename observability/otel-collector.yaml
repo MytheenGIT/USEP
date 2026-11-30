@@ -1,0 +1,67 @@
+# OpenTelemetry Collector (C-17, HLD 16). Same file for PoC (one gateway) and pilot (gateway behind agents).
+# Restricted attributes are dropped here; see USEP_Observability section 10. Vendor swap: change exporters only.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 20
+  attributes/drop-restricted:
+    actions:
+      - { key: prompt, action: delete }
+      - { key: completion, action: delete }
+      - { key: source_content, action: delete }
+      - { key: authorization, action: delete }
+      - { key: http.request.header.authorization, action: delete }
+      - { key: http.request.header.cookie, action: delete }
+      - { key: exception.message, action: delete }
+  resource/identity:
+    attributes:
+      - { key: deployment.environment, value: "${env:DEPLOY_ENV}", action: upsert }
+  tail_sampling:
+    # Decides after the trace is complete. Any matching policy keeps the trace.
+    decision_wait: 30s
+    num_traces: 50000
+    policies:
+      - name: commit-class-all
+        type: string_attribute
+        string_attribute: { key: usep.tier, values: [commit] }
+      - name: errors-all
+        type: status_code
+        status_code: { status_codes: [ERROR] }
+      - name: baseline-10-percent
+        type: probabilistic
+        probabilistic: { sampling_percentage: 10 }
+  batch: {}
+
+exporters:
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+  prometheusremotewrite:
+    endpoint: http://prometheus:9090/api/v1/write
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, attributes/drop-restricted, resource/identity, tail_sampling, batch]
+      exporters: [otlp/tempo]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, attributes/drop-restricted, resource/identity, batch]
+      exporters: [prometheusremotewrite]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, attributes/drop-restricted, batch]
+      exporters: [otlphttp/loki]
