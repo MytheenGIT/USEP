@@ -15,7 +15,7 @@ function ConfigRow({ c, showLastRead }: { c: Configuration; showLastRead: boolea
   return (
     <li className="list-item">
       <div className="list-main">
-        <Link to={paths.configuration(c.id)} className="list-title">{c.name}</Link>
+        <Link to={paths.configuration(c.id)} className="list-title" data-assistant-id="config-row" data-config-status={c.status}>{c.name}</Link>
         <div className="muted small">{enabledLabels(c)} · created {timeAgo(c.created_at)} by {c.created_by}</div>
         {showLastRead && c.status === "ready" && (
           <div className="muted small">{oldestRead ? `Last read ${timeAgo(oldestRead)}` : "When this was last read is not recorded"}</div>

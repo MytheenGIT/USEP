@@ -25,7 +25,7 @@ export function GraphPage({ id, themeKey }: { id: string; themeKey: string }) {
   const visible = useMemo(() => (graph ? filterGraph(graph, { search, hiddenConcepts: hidden }) : { nodes: [], edges: [] }), [graph, search, hidden]);
   const node = graph?.nodes.find((n) => n.id === selectedId) ?? null;
   const crumbs = (
-    <nav aria-label="Breadcrumb" className="crumbs">
+    <nav aria-label="Breadcrumb" className="crumbs" data-assistant-id="graph-page">
       <Link to={paths.configurations()}>Configurations</Link> / <Link to={paths.configuration(id)}>{config?.name ?? "Configuration"}</Link> / <span>Knowledge graph</span>
     </nav>
   );

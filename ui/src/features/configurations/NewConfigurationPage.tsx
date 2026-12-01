@@ -173,7 +173,7 @@ function ConfigurationForm({ templateId, addTo }: { templateId?: string; addTo?:
 
       <form onSubmit={submit} noValidate className="new-config">
         {!addTo && <Card>
-          <Field label="Configuration name" required value={current.name} maxLength={80} placeholder="Payments platform" autoComplete="off" error={errors.name} disabled={busy}
+          <Field label="Configuration name" data-assistant-id="config-name" required value={current.name} maxLength={80} placeholder="Payments platform" autoComplete="off" error={errors.name} disabled={busy}
             onChange={(e) => { setForm({ ...current, name: e.target.value }); setErrors(({ name: _n, ...rest }) => rest); }} />
         </Card>}
 
@@ -191,7 +191,7 @@ function ConfigurationForm({ templateId, addTo }: { templateId?: string; addTo?:
             {formError && <span role="alert" className="field-error">{formError}</span>}
             <span className="spacer" />
             <Button onClick={() => navigate(addTo ? paths.configuration(addTo.id) : paths.configurations())} disabled={busy}>Cancel</Button>
-            <Button variant="primary" type="submit" loading={busy}>
+            <Button variant="primary" type="submit" loading={busy} data-assistant-id="connector-create">
               {phase === "checking" ? "Checking connections" : phase === "creating" ? (addTo ? "Adding" : "Creating") : addTo ? "Add" : "Create"}
             </Button>
           </div>

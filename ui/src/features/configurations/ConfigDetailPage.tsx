@@ -58,13 +58,13 @@ export function ConfigDetailPage({ id }: { id: string }) {
       <nav aria-label="Breadcrumb" className="crumbs"><Link to={paths.configurations()}>Configurations</Link> / <span>{config.name}</span></nav>
       <div className="page-head">
         <div>
-          <h1>{config.name} <StatusBadge status={config.status} /></h1>
+          <h1>{config.name} <span data-assistant-id="config-status"><StatusBadge status={config.status} /></span></h1>
           <p className="muted">Created {formatDateTime(config.created_at)} by {config.created_by}</p>
         </div>
         <div className="row-gap">
           <Button onClick={() => navigate(paths.addConnectors(config.id))} disabled={config.status !== "ready"} title={config.status === "ready" ? undefined : "A connector can be added once the configuration is ready"}>Add a connector</Button>
           <Button onClick={() => navigate(paths.newConfiguration(config.id))}>Edit and resubmit</Button>
-          <Button variant="primary" onClick={() => navigate(paths.graph(config.id))} disabled={config.status !== "ready"}>View knowledge graph</Button>
+          <Button variant="primary" data-assistant-id="view-knowledge-graph" onClick={() => navigate(paths.graph(config.id))} disabled={config.status !== "ready"}>View knowledge graph</Button>
         </div>
       </div>
 
@@ -89,6 +89,7 @@ export function ConfigDetailPage({ id }: { id: string }) {
               <li key={key} className="source-row">
                 <div className="source-name"><ConnectorLogo connector={key} size={26} /><strong>{sourceLabel(key)}</strong><Badge>{CREDENTIALS[s.credentials]}</Badge>
                   <Button
+                    data-assistant-id={`refetch-${key}`}
                     loading={starting === key}
                     disabled={config.status !== "ready"}
                     onClick={() => void refetchConnector(key as ConnectorKey)}
@@ -96,7 +97,7 @@ export function ConfigDetailPage({ id }: { id: string }) {
                     aria-label={`Refetch ${sourceLabel(key)}`}
                     style={{ marginLeft: "auto" }}
                   >Refetch</Button></div>
-                <div className="muted small read-times">
+                <div className="muted small read-times" data-assistant-id={`read-times-${key}`}>
                   First read {s.first_read_at ? formatDateTime(s.first_read_at) : "not recorded"}
                   {" · "}Last read {s.last_read_at ? `${formatDateTime(s.last_read_at)} (${timeAgo(s.last_read_at)})` : "not recorded"}
                 </div>

@@ -1,4 +1,5 @@
 import { lazy, Suspense } from "react";
+import { Assistant } from "../features/assistant/Avatar";
 import { AuthProvider, useAuth } from "../features/auth/AuthContext";
 import { LoginPage } from "../features/auth/LoginPage";
 import { ProfilePage } from "../features/auth/ProfilePage";
@@ -23,6 +24,7 @@ function Routes() {
   const { theme, setTheme } = useTheme();
   if (!session) return <LoginPage />;
   return (
+    <>
     <ConfigurationsProvider>
     <AppShell route={route} theme={theme} onSetTheme={setTheme}>
       {route.name === "configurations" && <ConfigurationsPage />}
@@ -43,6 +45,8 @@ function Routes() {
       )}
     </AppShell>
     </ConfigurationsProvider>
+    <Assistant />
+    </>
   );
 }
 
