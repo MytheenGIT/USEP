@@ -168,6 +168,12 @@ function summarise(input: ConfigInput): Configuration["connectors"] {
   })) as Configuration["connectors"];
 }
 
+/** A connector was just read: the first time is kept, the last one moves. */
+function markRead(c: Configuration, key: ConnectorKey) {
+  const now = new Date().toISOString();
+  c.connectors[key] = { ...c.connectors[key], first_read_at: c.connectors[key].first_read_at ?? now, last_read_at: now };
+}
+
 const DOCS: Record<ConnectorKey, number> = { ado: 45, jira: 124, confluence: 58, gitlab: 63, github: 41, servicenow: 37, figma: 9 };
 
 /** A configuration that is already read, so a demo opens on something to look at. */
@@ -177,6 +183,9 @@ function seed(name: string, hoursAgo: number, input: ConfigInput) {
     created_at: new Date(Date.now() - hoursAgo * 3_600_000).toISOString(), created_by: MOCK_USER,
     sources: CONNECTOR_KEYS.filter((k) => input.connectors[k]?.enabled).map((k) => ({ source: k, state: "success" as const, documents_count: DOCS[k] })),
   };
+  for (const k of CONNECTOR_KEYS.filter((k) => input.connectors[k]?.enabled)) {
+    c.connectors[k] = { ...c.connectors[k], first_read_at: c.created_at, last_read_at: new Date(Date.now() - 25 * 60_000).toISOString() };
+  }
   configs.push(c);
 }
 
@@ -252,6 +261,7 @@ export const mockApi: Api = {
     const keys = CONNECTOR_KEYS.filter((k) => c.connectors[k].enabled);
     keys.forEach((k, i) => setTimeout(() => {
       c.sources = [...(c.sources ?? []), { source: k, state: "success", documents_count: DOCS[k] }];
+      markRead(c, k);
     }, STEP_MS * (i + 1)));
     setTimeout(() => { c.status = "ready"; }, STEP_MS * (keys.length + 1));
     return { ...c };
@@ -270,7 +280,7 @@ export const mockApi: Api = {
     const summaries = summarise({ name: c.name, connectors });
     for (const k of wanted) c.connectors[k] = summaries[k];
     c.status = "processing";
-    wanted.forEach((k, i) => setTimeout(() => { c.sources = [...(c.sources ?? []), { source: k, state: "success", documents_count: DOCS[k] }]; }, STEP_MS * (i + 1)));
+    wanted.forEach((k, i) => setTimeout(() => { c.sources = [...(c.sources ?? []), { source: k, state: "success", documents_count: DOCS[k] }]; markRead(c, k); }, STEP_MS * (i + 1)));
     setTimeout(() => { c.status = "ready"; }, STEP_MS * (wanted.length + 1));
     return { ...c };
   },
@@ -281,7 +291,7 @@ export const mockApi: Api = {
     if (!c.connectors[key]?.enabled) throw new ApiError(404, "That connector is not in this configuration", undefined, "not_found");
     if (c.status !== "ready") throw new ApiError(409, "A connector can be refreshed once the configuration is ready.", undefined, "not_ready");
     c.status = "processing";
-    setTimeout(() => { c.status = "ready"; }, STEP_MS);
+    setTimeout(() => { markRead(c, key); c.status = "ready"; }, STEP_MS);
     return { ...c };
   },
   async getConfiguration(token, id) {

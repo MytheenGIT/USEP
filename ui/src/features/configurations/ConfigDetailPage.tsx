@@ -2,9 +2,10 @@ import { useState } from "react";
 import { Link, navigate, paths } from "../../app/router";
 import { api } from "../../shared/api/client";
 import { ApiError, ConnectorKey, ConnectorSummary } from "../../shared/api/types";
-import { formatDateTime, sourceLabel } from "../../shared/lib/format";
+import { formatDateTime, oldestLastRead, sourceLabel, timeAgo } from "../../shared/lib/format";
 import { Badge, Button, Card, ErrorMessage, Spinner } from "../../shared/ui";
 import { useSession } from "../auth/AuthContext";
+import { useSchedulerEnabled } from "../settings/useSchedulerEnabled";
 import { ConnectorLogo } from "./connectors/ConnectorLogo";
 import { useConfiguration, isPending } from "./hooks";
 import { SourceStatusList } from "./SourceStatusList";
@@ -19,6 +20,7 @@ const CREDENTIALS: Record<ConnectorSummary["credentials"], string> = {
 export function ConfigDetailPage({ id }: { id: string }) {
   const { config, error, refresh } = useConfiguration(id);
   const { session, guard } = useSession();
+  const schedulerEnabled = useSchedulerEnabled();
   const [starting, setStarting] = useState<string | null>(null);
   const [refreshError, setRefreshError] = useState<string | null>(null);
 
@@ -49,6 +51,7 @@ export function ConfigDetailPage({ id }: { id: string }) {
   if (!config) return <Spinner label="Loading configuration" />;
 
   const enabled = Object.entries(config.connectors).filter(([, s]) => s.enabled);
+  const oldestRead = oldestLastRead(config.connectors);
 
   return (
     <>
@@ -69,6 +72,14 @@ export function ConfigDetailPage({ id }: { id: string }) {
       {isPending(config) && <div className="alert alert-info" role="status"><span className="spinner" aria-hidden="true" /> Reading sources. This page updates by itself.</div>}
       {config.status === "failed" && <ErrorMessage>{config.status_detail ?? "Processing failed."}</ErrorMessage>}
       {config.status === "ready" && config.status_detail && <div className="alert alert-warning" role="status">{config.status_detail}</div>}
+      {config.status === "ready" && schedulerEnabled === false && (
+        <div className="alert alert-warning" role="status">
+          <span>
+            Automatic updates are off — {oldestRead ? `data here was last read ${timeAgo(oldestRead)}` : "when this was last read is not recorded"}.
+            Turn it on in <Link to={paths.settings()}>Settings</Link>, or use Refresh above.
+          </span>
+        </div>
+      )}
 
       <div className="grid-2">
         <Card title="Sources"><SourceStatusList sources={config.sources ?? []} /><p className="muted small">Only the connectors you switched on are read.</p></Card>
@@ -85,6 +96,10 @@ export function ConfigDetailPage({ id }: { id: string }) {
                     aria-label={`Refresh ${sourceLabel(key)}`}
                     style={{ marginLeft: "auto" }}
                   >Refresh</Button></div>
+                <div className="muted small read-times">
+                  First read {s.first_read_at ? formatDateTime(s.first_read_at) : "not recorded"}
+                  {" · "}Last read {s.last_read_at ? `${formatDateTime(s.last_read_at)} (${timeAgo(s.last_read_at)})` : "not recorded"}
+                </div>
                 {s.base_url && <div className="mono">{s.base_url}</div>}
                 {s.email && <div className="muted small">{s.email}</div>}
                 <div className="chips">

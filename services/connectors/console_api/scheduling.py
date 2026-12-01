@@ -32,9 +32,11 @@ class ConsoleScheduler:
         self._secrets = secrets
         self._tenant_id = tenant_id
         self._scheduler = AsyncIOScheduler(timezone="UTC")
-        # One run at a time. Two connectors due in the same minute both want the configurations that use them
-        # both, and the second would find each one busy and skip it, every time.
-        self._lock = asyncio.Lock()
+        # One lock per configuration, made the first time it is needed: two connectors due in the same minute
+        # both want a configuration that uses them both, and the second would find it busy and skip it, every
+        # time. Scoped to the configuration (not one lock for everything) so a slow read in one configuration
+        # never delays an unrelated one.
+        self._locks: dict[str, asyncio.Lock] = {}
 
     def apply(self, enabled: bool, cron: dict[str, str]) -> None:
         """Make the jobs match the saved settings: remove all of them, then add one per connector if updates are on."""
@@ -71,18 +73,21 @@ class ConsoleScheduler:
             self._scheduler.shutdown(wait=False)
 
     async def _run(self, connector: str) -> None:
-        async with self._lock:
-            for config_id in [c.id for c in self._store.list(self._tenant_id)]:
+        for config in self._store.list(self._tenant_id):
+            summary = config.connectors.get(connector)
+            if not (summary and summary.enabled):
+                continue  # does not use this connector: skip before touching its lock, so it is never held up by it
+            async with self._locks.setdefault(config.id, asyncio.Lock()):
                 try:
-                    await self._refresh_one(config_id, connector)
+                    await self._refresh_one(config.id, connector)
                 except Exception as exc:  # noqa: BLE001 -- one configuration's problem must not stop the others
-                    logger.error("console_scheduler.refresh_failed", configuration_id=config_id, connector=connector, error=type(exc).__name__)
+                    logger.error("console_scheduler.refresh_failed", configuration_id=config.id, connector=connector, error=type(exc).__name__)
 
     async def _refresh_one(self, config_id: str, connector: str) -> None:
-        config = self._store.get(self._tenant_id, config_id)  # read again: it may have changed while the others ran
+        config = self._store.get(self._tenant_id, config_id)  # read again: it may have changed while this waited for the lock
         summary = config.connectors.get(connector) if config else None
         if config is None or summary is None or not summary.enabled or config.status != "ready":
-            return  # not using it, or busy (the admin pressed Refresh): the next time will do
+            return  # no longer using it, or busy (the admin pressed Refresh): the next time will do
         if not (summary.credentials == "server" or (summary.credentials == "provided" and self._secrets.persistent)):
             logger.info("console_scheduler.skipped", configuration_id=config_id, connector=connector, reason="typed credentials are not kept without the vault")
             return

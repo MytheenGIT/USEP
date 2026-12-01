@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 
 import pytest
@@ -27,15 +28,16 @@ class _Secrets:
 class _Processor:
     """Records each refresh, and what was on disk while it ran (the Refresh button's busy state)."""
 
-    def __init__(self, store: ConfigurationStore, fail_for: tuple[str, ...] = (), pause: float = 0) -> None:
-        self.store, self.fail_for, self.pause = store, fail_for, pause
+    def __init__(self, store: ConfigurationStore, fail_for: tuple[str, ...] = (), pause: float = 0, pause_for: tuple[str, ...] | None = None) -> None:
+        self.store, self.fail_for, self.pause, self.pause_for = store, fail_for, pause, pause_for
         self.calls: list[tuple[str, str]] = []
         self.status_while_running: dict[str, str] = {}
 
     async def refresh(self, config: Configuration, key: str) -> None:
         self.calls.append((config.id, key))
         self.status_while_running[config.id] = self.store.get(TENANT, config.id).status
-        await asyncio.sleep(self.pause)
+        if self.pause_for is None or config.id in self.pause_for:
+            await asyncio.sleep(self.pause)
         if config.id in self.fail_for:
             raise RuntimeError("boom")
         config.status = "ready"
@@ -159,6 +161,23 @@ async def test_two_connectors_due_together_both_get_to_refresh_a_configuration_t
     await asyncio.gather(scheduler._run("jira"), scheduler._run("github"))
 
     assert sorted(processor.calls) == sorted([(config.id, "jira"), (config.id, "github")])
+
+
+async def test_a_slow_configuration_does_not_delay_an_unrelated_configuration(make) -> None:
+    scheduler, store, processor = make()
+    slow = _config(store, jira="server")
+    fast = _config(store, github="server")
+    processor.pause, processor.pause_for = 0.3, (slow.id,)
+
+    start = time.monotonic()
+    slow_task = asyncio.create_task(scheduler._run("jira"))
+    await asyncio.sleep(0.05)  # let jira's refresh of the slow configuration begin and enter its pause
+    await scheduler._run("github")
+    fast_elapsed = time.monotonic() - start
+    await slow_task
+
+    assert (fast.id, "github") in processor.calls
+    assert fast_elapsed < 0.3  # github's refresh of an unrelated configuration was not held up behind it
 
 
 def test_a_restart_during_a_refresh_puts_a_finished_configuration_back_to_ready(tmp_path) -> None:

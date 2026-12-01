@@ -33,7 +33,9 @@ def model_for(source: str, source_type: str) -> type[SourceDocument]:
 def merge_documents(saved: list[SourceDocument], changed: list[SourceDocument]) -> list[SourceDocument]:
     """The saved documents with the changed ones swapped in (same object) or added (new object). A read that
     starts from a cursor returns only what changed since the last one, so it must not replace what was saved.
-    An object removed at the source stays until the configuration is read in full again (Edit and resubmit)."""
+    An object removed at the source stays until the configuration is read in full again (Edit and resubmit).
+    Pass documents from one connector only: mixing sources can collide on (source_type, source_object_id),
+    e.g. a GitHub commit and a GitLab commit (both source_type "commit") could overwrite one another."""
     merged = {(d.source_type, d.source_object_id): d for d in saved}
     merged.update({(d.source_type, d.source_object_id): d for d in changed})
     return list(merged.values())

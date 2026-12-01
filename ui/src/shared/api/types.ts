@@ -51,6 +51,9 @@ export interface ConnectorSummary {
   auth_method: AuthMethod;
   encoded_query: string;
   credentials: CredentialMode;
+  /** When the connector was first read for this configuration, and last read successfully. Empty until a read succeeds. */
+  first_read_at?: string | null;
+  last_read_at?: string | null;
 }
 
 /** What the server already holds for a connector (so the form can offer "use server credentials"). */

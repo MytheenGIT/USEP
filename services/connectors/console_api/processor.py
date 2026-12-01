@@ -26,6 +26,7 @@ from config import Settings
 from console_api.connectors import build_connector
 from console_api.documents import merge_documents
 from console_api.graph import build_graph
+from console_api.ids import utc_now_iso
 from console_api.models import Configuration, ConnectorSummary, SourceStatus
 from console_api.secrets_store import Credentials, SecretStore
 from console_api.store import ConfigurationStore
@@ -143,6 +144,7 @@ class ConfigProcessor:
                 self._store.save_documents(config.id, source, items)  # kept, so another connector can be added later
 
             config.sources = statuses
+            self._stamp(config, [x.source for x in statuses if x.state == "success"], first_read=True)
             problems = [f"{SPECS[x.source].label}: {x.detail}" for x in statuses if x.state != "success"]
             if not problems:
                 # every selected connector was read: only then is the context complete enough for a graph
@@ -189,6 +191,7 @@ class ConfigProcessor:
             if failed:
                 self._revert(config, [s.source for s in failed], "; ".join(f"Could not add {SPECS[s.source].label}: {s.detail}" for s in failed))
             kept = [s for s in statuses if s.state == "success"]
+            self._stamp(config, [s.source for s in kept], first_read=True)
             if kept:
                 self._store.save_graph(build_graph(config.id, [d for items in (saved | documents).values() for d in items]))
             return await self._finish_added(config, old_statuses + kept)
@@ -219,6 +222,7 @@ class ConfigProcessor:
                 if status.state == "success":
                     merged = merge_documents(before, documents[key])
                     self._store.save_documents(config.id, key, merged)
+                    self._stamp(config, [key], first_read=False)
                     status = status.model_copy(update={"documents_count": len(merged)})  # all it holds, not only what changed
                     saved = {k: self._store.load_documents(config.id, k) for k, c in config.connectors.items() if c.enabled}
                     if all(items is not None for items in saved.values()):
@@ -236,6 +240,18 @@ class ConfigProcessor:
         config.status, config.status_detail = "ready", _short(note) if note else None
         self._store.save(config)
         await self._record(config, "configuration.refresh_connector")
+
+    @staticmethod
+    def _stamp(config: Configuration, keys: list[str], *, first_read: bool) -> None:
+        """These connectors were read successfully just now: the last time moves. Only a first read records the
+        first time. A refresh does not: for a configuration made before this was recorded, the first read is
+        unknown, and the time of a later one must not be shown in its place."""
+        now = utc_now_iso()
+        for key in keys:
+            summary = config.connectors[key]
+            if first_read:
+                summary.first_read_at = summary.first_read_at or now
+            summary.last_read_at = now
 
     @staticmethod
     def _revert(config: Configuration, keys: list[str], detail: str) -> None:
