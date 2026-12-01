@@ -15,6 +15,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
+from http import HTTPStatus
 
 from usep.core.clock import Clock
 from usep.core.defaults import (
@@ -27,7 +28,7 @@ from usep.core.defaults import (
 from usep.core.errors import TransientError, frames_only
 from usep.ingestion.domain.outcome import Outcome
 from usep.ingestion.runtime.backoff import compute_delay
-from usep.ingestion.runtime.http import Classification
+from usep.ingestion.runtime.http import Classification, is_transient_exception
 from usep.ingestion.runtime.observer import Observer
 from usep.ingestion.runtime.rate_limiter import RateLimiter, RateLimitKey
 
@@ -63,6 +64,9 @@ class SendOutcome[T]:
     is_429: bool = False
     retry_after_s: float | None = None
     reason: str = ""
+    http_status: int | None = (
+        None  # the status, when the sender has one; a 403 rate limit is told apart by it
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,7 +128,9 @@ class _Call:
             },
         )
         self.observe_attempt(status=None, start=start, attempt=attempt, error_type=type(exc).__name__)
-        return CallResult(Outcome.REJECTED, attempts=attempt, reason=type(exc).__name__)
+        # Not a refusal of this object: a bug or an unexpected response shape would hit every object. FAILED blocks the
+        # cursor, so the batch is retried after the fix instead of being dead-lettered.
+        return CallResult(Outcome.FAILED, attempts=attempt, reason=type(exc).__name__)
 
     def dead_letter[T](self, reason: str, attempt: int) -> CallResult[T]:
         """Report that the retries ran out."""
@@ -179,7 +185,7 @@ class _Call:
         return delay_s
 
 
-def _after_transient[T](call: _Call, exc: TransientError, attempt: int) -> CallResult[T] | float:
+def _after_transient[T](call: _Call, exc: Exception, attempt: int) -> CallResult[T] | float:
     """Decide what follows a transient failure: a dead letter, or the delay before the retry."""
     reason = type(exc).__name__
     if attempt >= call.policy.max_attempts:
@@ -198,7 +204,8 @@ def _after_response[T](call: _Call, outcome: SendOutcome[T], attempt: int) -> Ca
     # RETRYABLE: 429 or 5xx. A Retry-After is honoured on any of them; only a 429 penalizes the whole
     # key (section 5.7).
     retry_after = outcome.retry_after_s
-    if outcome.is_429:
+    # A 429, or a 403 with Retry-After (a secondary rate limit). A 503 is an outage, not a limit on the key.
+    if outcome.is_429 or (outcome.http_status == HTTPStatus.FORBIDDEN and retry_after is not None):
         # Capped at `max_delay_s`: a longer ask is deferred below, and a multi-hour penalty would
         # hold every other caller on the key inside `acquire` instead of letting them defer.
         pause = retry_after if retry_after is not None else call.policy.base_delay_s
@@ -239,8 +246,8 @@ async def call_with_retry[T](
         source_system: Source label for observer events.
 
     Returns:
-        `OK` with the value; `REJECTED` for a non-retryable response or an unexpected
-        exception; `DEAD_LETTER` after `policy.max_attempts` attempts, whether the server
+        `OK` with the value; `REJECTED` for a non-retryable response; `FAILED` for an unexpected exception (a bug, which
+        blocks the cursor rather than refusing the object); `DEAD_LETTER` after `policy.max_attempts` attempts, whether the server
         sent `Retry-After` or not; `DEFERRED` when `Retry-After` exceeds `policy.max_delay_s`.
     """
     call = _Call(key, policy, rate_limiter, clock, observer, endpoint, source_system)
@@ -258,8 +265,11 @@ async def call_with_retry[T](
         except TransientError as exc:
             call.observe_attempt(status=None, start=start, attempt=attempt, error_type=type(exc).__name__)
             step = _after_transient(call, exc, attempt)
-        except Exception as exc:  # noqa: BLE001 - unexpected exceptions are rejected, not retried
-            return call.reject_unexpected(exc, start, attempt)
+        except Exception as exc:  # noqa: BLE001 - only a transient one is retried; the rest are rejected
+            if not is_transient_exception(exc):
+                return call.reject_unexpected(exc, start, attempt)
+            call.observe_attempt(status=None, start=start, attempt=attempt, error_type=type(exc).__name__)
+            step = _after_transient(call, exc, attempt)
         else:
             call.observe_attempt(
                 status=outcome.classification.value, start=start, attempt=attempt, error_type=None

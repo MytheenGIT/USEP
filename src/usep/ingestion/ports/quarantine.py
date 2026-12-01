@@ -41,11 +41,33 @@ class DeadLetterPort(Protocol):
         object_id: str,
         reason: str,
     ) -> None:
-        """Record an object as dead-lettered, with the reason."""
+        """Record an object as dead-lettered, with the reason.
+
+        Idempotent: dead-lettering the same object again records nothing new.
+        """
 
 
 class WorkItemPort(Protocol):
     """Tracks the retry state of each object."""
+
+    async def bump(
+        self,
+        tenant_id: UUID,
+        source: str,
+        scope_id: str,
+        object_type: str,
+        object_id: str,
+        *,
+        reason: str,
+    ) -> int:
+        """Count one more failed run for this object, and return the total so far."""
+
+    async def retain(self, tenant_id: UUID, source: str, scope_id: str, keep: set[tuple[str, str]]) -> None:
+        """Keep the failed-run counts of the objects in `keep` (type, id) and forget every other count of the scope.
+
+        Called on each run with the objects still blocking it: an object that resolved, or was not fetched, starts its
+        count again, so the count is of consecutive failures.
+        """
 
     async def upsert(
         self,

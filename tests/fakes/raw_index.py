@@ -93,6 +93,16 @@ class InMemoryRawIndex:
             and ref.tombstoned_at is None
         ]
 
+    async def list_unpublished_before(self, tenant_id: UUID, cutoff: datetime) -> list[RawObjectRef]:
+        return [
+            ref
+            for ref in self._rows.values()
+            if ref.tenant_id == tenant_id
+            and ref.tombstoned_at is None
+            and ref.published_at is None
+            and ref.imported_at < cutoff
+        ]
+
     async def mark_first_seen_extra(self, ref: RawObjectRef, *, at: datetime) -> None:
         key = self._key(
             ref.tenant_id, ref.source, ref.scope_id, ref.object_type, ref.object_id, ref.content_hash
@@ -116,6 +126,33 @@ class InMemoryRawIndex:
         existing = self._rows.get(key)
         if existing is not None:
             self._rows[key] = _replace(existing, tombstoned_at=at, wrapped_dek=None)
+
+    async def touch_unpublished(self, ref: RawObjectRef, *, at: datetime) -> bool:
+        key = self._key(
+            ref.tenant_id, ref.source, ref.scope_id, ref.object_type, ref.object_id, ref.content_hash
+        )
+        existing = self._rows.get(key)
+        if existing is None or existing.published_at is not None or existing.tombstoned_at is not None:
+            return False
+        self._rows[key] = _replace(existing, imported_at=at)
+        return True
+
+    async def tombstone_unpublished_before(
+        self, ref: RawObjectRef, *, cutoff: datetime, at: datetime
+    ) -> bool:
+        key = self._key(
+            ref.tenant_id, ref.source, ref.scope_id, ref.object_type, ref.object_id, ref.content_hash
+        )
+        existing = self._rows.get(key)
+        if (
+            existing is None
+            or existing.published_at is not None
+            or existing.tombstoned_at is not None
+            or existing.imported_at >= cutoff
+        ):
+            return False
+        self._rows[key] = _replace(existing, tombstoned_at=at, wrapped_dek=None)
+        return True
 
     def all_refs(self) -> list[RawObjectRef]:
         return list(self._rows.values())

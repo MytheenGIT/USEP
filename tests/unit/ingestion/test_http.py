@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import datetime as dt
+import errno
+import socket
 import ssl
+from datetime import UTC, datetime
 
 import pytest
 
 from usep.ingestion.runtime.http import (
     Classification,
+    classify_response,
     classify_status,
     extract_retry_after_seconds,
     inject_tenant_trace_headers,
@@ -21,7 +25,8 @@ def test_classify_status() -> None:
     assert classify_status(500) is Classification.RETRYABLE
     assert classify_status(503) is Classification.RETRYABLE
     assert classify_status(404) is Classification.REJECTED
-    assert classify_status(403) is Classification.REJECTED
+    assert classify_status(403) is Classification.RETRYABLE  # a scope-wide permission loss hits every object
+    assert classify_status(401) is Classification.RETRYABLE  # an expired token hits every object
 
 
 def test_extract_retry_after_seconds_only_for_429() -> None:
@@ -68,10 +73,10 @@ def test_transient_statuses_are_retryable(status: int) -> None:
     assert classify_status(status) is Classification.RETRYABLE
 
 
-def test_not_modified_is_ok_but_other_redirects_are_rejected() -> None:
+def test_not_modified_is_ok_but_unfollowed_redirects_are_retryable() -> None:
     assert classify_status(304) is Classification.OK
-    assert classify_status(301) is Classification.REJECTED
-    assert classify_status(302) is Classification.REJECTED
+    assert classify_status(301) is Classification.RETRYABLE
+    assert classify_status(302) is Classification.RETRYABLE
 
 
 def _named(name: str, *bases: type[BaseException]) -> BaseException:
@@ -112,3 +117,26 @@ def test_injected_tenant_and_trace_headers_replace_the_same_headers_in_any_case(
     )
 
     assert merged == {"Accept": "application/json", "X-Tenant-Id": "t-1", "X-Trace-Id": "tr-1"}
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [socket.gaierror(-2, "Name or service not known"), OSError(errno.ENETUNREACH, "Network is unreachable")],
+)
+def test_dns_failures_and_unreachable_networks_are_transient(failure: OSError) -> None:
+    assert is_transient_exception(failure) is True
+
+
+NOW = __import__("datetime").datetime(2026, 12, 1, tzinfo=__import__("datetime").UTC)
+
+
+def test_a_403_is_retryable_whether_or_not_it_carries_retry_after() -> None:
+    assert classify_status(403) is Classification.RETRYABLE  # a scope-wide permission loss hits every object
+    assert classify_response(403, {"Retry-After": "60"}, now=NOW) is Classification.RETRYABLE
+
+
+def test_classify_response_reads_retry_after_so_a_rate_limited_403_is_retried() -> None:
+
+    now = datetime(2026, 12, 1, tzinfo=UTC)
+    assert classify_response(403, {"Retry-After": "60"}, now=now) is Classification.RETRYABLE
+    assert classify_response(403, {}, now=now) is Classification.RETRYABLE

@@ -45,12 +45,28 @@ from usep.ingestion.ports.quarantine import QuarantinePort
 from usep.ingestion.ports.raw_index import RawIndexPort
 from usep.ingestion.raw.crypto import encrypt, generate_data_key, pack
 from usep.ingestion.sensitive.detector import detect as _default_detect
+from usep.ingestion.sensitive.detector import payload_text
 
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = "1.0"
 FAILED_REF_PREFIX = "failed://"
 QUARANTINED_REF_PREFIX = "quarantined://"
+
+
+def outcome_of(result: str) -> Outcome:
+    """Map a `write` result back to its outcome. A cursor advance needs this: `failed` and `quarantined` block it.
+
+    A stored or skipped object returns its key, and the string cannot tell those two apart. Both resolve the object,
+    so both map to `WRITTEN`.
+    """
+    if result.startswith(FAILED_REF_PREFIX):
+        return Outcome.FAILED
+    if result.startswith(QUARANTINED_REF_PREFIX):
+        return Outcome.QUARANTINED
+    return Outcome.WRITTEN
+
+
 _ENVELOPE_KEY = "_usep"
 _ENVELOPE_REQUIRED_FIELDS = ("object_type", "scope_id", "checkpoint")
 _SOURCE_VERSION_KEY = "source_version"
@@ -67,6 +83,8 @@ class Envelope(NamedTuple):
     scope_id: str
     checkpoint: str
     source_version: str | None
+    extracted_at: datetime | None = None
+    acl: dict[str, Any] | None = None  # the source's permission attributes, for the mapping step
 
 
 def _require_ids(source: str, source_object_id: str) -> None:
@@ -88,9 +106,23 @@ def _extract_envelope(raw_payload: dict[str, Any]) -> tuple[dict[str, Any], Enve
     source_version = envelope.get(_SOURCE_VERSION_KEY)
     if source_version is not None and (not isinstance(source_version, str) or not source_version):
         raise EnvelopeError(f"{_ENVELOPE_KEY!r} {_SOURCE_VERSION_KEY} must be a non-empty string when given")
+    extracted_at = envelope.get("extracted_at")
+    if extracted_at is not None:
+        try:
+            extracted_at = datetime.fromisoformat(extracted_at)
+        except (TypeError, ValueError) as exc:
+            raise EnvelopeError(f"{_ENVELOPE_KEY!r} extracted_at must be an ISO-8601 timestamp") from exc
+    acl = envelope.get("acl")
+    if acl is not None and not isinstance(acl, dict):
+        raise EnvelopeError(f"{_ENVELOPE_KEY!r} acl must be a mapping when given")
     stripped = {k: v for k, v in raw_payload.items() if k != _ENVELOPE_KEY}
     return stripped, Envelope(
-        envelope["object_type"], envelope["scope_id"], envelope["checkpoint"], source_version
+        envelope["object_type"],
+        envelope["scope_id"],
+        envelope["checkpoint"],
+        source_version,
+        extracted_at,
+        acl,
     )
 
 
@@ -183,6 +215,7 @@ class RawPayloadWriter:
                 checkpoint=envelope.checkpoint,
                 source_version=envelope.source_version,
                 raw_payload=stripped,
+                envelope=envelope,
             )
         except Exception as exc:  # noqa: BLE001 - one object's failure never fails the run
             logger.error(
@@ -241,6 +274,7 @@ class RawPayloadWriter:
         checkpoint: str,
         source_version: str | None,
         raw_payload: dict[str, Any],
+        envelope: Envelope,
     ) -> WriteResult:
         # Steps 1-2: canonicalize, hash.
         try:
@@ -252,7 +286,20 @@ class RawPayloadWriter:
         digest = content_hash(canonical)
 
         # Step 3: sensitive scan before any write or publish.
-        detection = self._detect(canonical.decode("utf-8", errors="replace"))
+        # String values under their key, and integers under a sensitive key name (see docs/plans/ASSUMPTIONS.md for
+        # the integer gap). Booleans, nulls and floats are not scanned: `"has_password": false` is not a secret.
+        # The envelope's ACL, checkpoint and source version are scanned too: the ACL is published on the event.
+        scanned = "\n".join(
+            text
+            for text in (
+                payload_text(raw_payload),
+                payload_text(envelope.acl or {}),
+                envelope.checkpoint,
+                envelope.source_version or "",
+            )
+            if text
+        )
+        detection = self._detect(scanned)
         if detection.matched:
             reason = (
                 QuarantineReason.PII if QuarantineReason.PII in detection.counts else QuarantineReason.SECRET
@@ -275,9 +322,10 @@ class RawPayloadWriter:
                 return await self._skip_unchanged(ref, now, source, object_id, source_version)
 
         key = object_key(self._tenant_id, source, scope_id, object_type, object_id, digest)
-        if ref is None or ref.tombstoned_at is not None:
+        created = ref is None or ref.tombstoned_at is not None
+        if created:
             # A tombstoned row (key destroyed after a source deletion) is re-created, so an object
-            # that comes back at the source becomes readable again.
+            # that comes back at the source becomes readable again. Its put is the blob write.
             ref = await self._store_new_version(
                 existing=ref,
                 canonical=canonical,
@@ -290,7 +338,19 @@ class RawPayloadWriter:
                 digest=digest,
                 source_version=source_version,
             )
-
+        # Touch the row before it is published, for new rows too. A sweep that tombstoned it while a put was in
+        # flight makes this fail, so nothing is published against a destroyed key.
+        if not await self._raw_index.touch_unpublished(ref, at=self._clock.now()):
+            # Not unpublished: either a concurrent writer already published it (the object is stored, so skip it), or
+            # it was tombstoned (raise, and the next fetch revives it).
+            current = await self._raw_index.find(
+                self._tenant_id, source, scope_id, object_type, object_id, digest
+            )
+            if current is not None and current.tombstoned_at is None and current.published_at is not None:
+                return await self._skip_unchanged(current, now, source, object_id, source_version)
+            raise RawStorageError("index row was tombstoned during the write; a retry will revive it")
+        if not created:  # an existing row may have lost its blob, or keep a stale one under this key
+            await self._ensure_blob(ref, canonical)
         await self._publish(
             ref,
             now=now,
@@ -300,6 +360,7 @@ class RawPayloadWriter:
             object_id=object_id,
             digest=digest,
             checkpoint=checkpoint,
+            envelope=envelope,
         )
         return WriteResult(Outcome.WRITTEN, object_key=key)
 
@@ -379,14 +440,12 @@ class RawPayloadWriter:
     ) -> RawObjectRef:
         """Encrypt and store the bytes, then insert (or revive) the index row; return the stored row."""
         tenant_id = self._tenant_id
-        # Step 5: generate a data key, encrypt, wrap.
+        # Step 5: generate a data key and wrap it.
         data_key = generate_data_key()
         aad = key.encode("utf-8") + str(tenant_id).encode("utf-8")
-        encrypted = encrypt(canonical, data_key, aad=aad)
         wrapped_dek, kek_id = await self._key_store.wrap(tenant_id, data_key)
 
-        # Step 6: put the ciphertext, mint event_id, insert the index row.
-        await self._object_store.put(key, pack(encrypted))
+        # Step 6: insert the index row first, so the winner of any insert race is known before a blob is written.
         new_ref = RawObjectRef(
             tenant_id=tenant_id,
             source=source,
@@ -397,7 +456,7 @@ class RawPayloadWriter:
             object_key=key,
             byte_size=len(canonical),
             run_id=self._run_id,
-            imported_at=now,
+            imported_at=self._clock.now(),  # read now, not at the start of write: a slow write must look fresh
             published_at=None,
             wrapped_dek=wrapped_dek,
             kek_id=kek_id,
@@ -409,16 +468,28 @@ class RawPayloadWriter:
         if stored.tombstoned_at is not None:
             # The row was tombstoned between our lookup and our insert: create it again.
             stored = await self._raw_index.revive(new_ref)
+        # Step 7: the blob is written under the key the index row holds. On a lost race that is the winner's
+        # key, so the blob stays decryptable whichever writer's put lands last.
+        blob_key = data_key
         if stored.wrapped_dek != wrapped_dek:
-            # Lost an insert race. Our put may have overwritten the winner's ciphertext, but
-            # the index holds the winner's wrapped key, so re-encrypt under that key.
-            # shortcut: a crash between our put and the re-put leaves a blob the stored key
-            # cannot decrypt; upgrade by inserting the row first and putting under its key.
             if stored.wrapped_dek is None:
                 raise RawStorageError("raw index row has no wrapped data key")
-            stored_key = await self._key_store.unwrap(tenant_id, stored.wrapped_dek, stored.kek_id)
-            await self._object_store.put(key, pack(encrypt(canonical, stored_key, aad=aad)))
+            blob_key = await self._key_store.unwrap(tenant_id, stored.wrapped_dek, stored.kek_id)
+        await self._object_store.put(key, pack(encrypt(canonical, blob_key, aad=aad)))
         return stored
+
+    async def _ensure_blob(self, ref: RawObjectRef, canonical: bytes) -> None:
+        """Write an existing index row's ciphertext under the row's own key, before it is published.
+
+        A put that failed after the row was inserted leaves the row with no blob, and a stale blob may sit under the
+        key from a tombstoned version. Both are replaced here, so the published reference decrypts. The write is
+        idempotent and runs only for rows that already existed.
+        """
+        if ref.wrapped_dek is None:
+            raise RawStorageError("raw index row has no wrapped data key")
+        data_key = await self._key_store.unwrap(self._tenant_id, ref.wrapped_dek, ref.kek_id)
+        aad = ref.object_key.encode("utf-8") + str(self._tenant_id).encode("utf-8")
+        await self._object_store.put(ref.object_key, pack(encrypt(canonical, data_key, aad=aad)))
 
     async def _publish(
         self,
@@ -431,6 +502,7 @@ class RawPayloadWriter:
         object_id: str,
         digest: str,
         checkpoint: str,
+        envelope: Envelope,
     ) -> None:
         """Publish the reference-only event, mark the row published, and audit the import."""
         # Step 7: event_id is fixed per object (UUID v7, minted when the row is inserted or
@@ -447,6 +519,9 @@ class RawPayloadWriter:
             content_hash=digest,
             run_id=self._run_id,
             checkpoint=checkpoint,
+            source_version=envelope.source_version,
+            extracted_at=envelope.extracted_at,
+            source_acl=envelope.acl or {},
         )
         await self._event_bus.publish_raw(event)
         await self._raw_index.mark_published(ref)

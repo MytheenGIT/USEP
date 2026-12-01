@@ -11,8 +11,8 @@ class InMemoryCursorStore:
         self._tenant_id = tenant_id
         self._cursors: dict[str, str] = {}
 
-    async def get_cursor(self, source: str) -> str | None:
-        return self._cursors.get(source)
+    async def get_cursor(self, key: str) -> str | None:
+        return self._cursors.get(key)
 
-    async def set_cursor(self, source: str, cursor: str) -> None:
-        self._cursors[source] = cursor
+    async def set_cursor(self, key: str, cursor: str) -> None:
+        self._cursors[key] = cursor

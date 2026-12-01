@@ -740,3 +740,149 @@ async def test_an_unpublished_older_version_is_made_newest_again_when_content_re
     assert latest is not None
     assert latest.content_hash == older.content_hash
     assert latest.published_at is not None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_blob_put_is_repaired_before_the_retry_publishes() -> None:
+    writer, _, object_store, event_bus, _, _ = _writer()
+    real_put = object_store.put
+    calls = {"n": 0}
+
+    async def flaky_put(key: str, data: bytes) -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("store down")
+        await real_put(key, data)
+
+    object_store.put = flaky_put  # type: ignore[method-assign]
+    first = await writer.write("jira", "PROJ-1", {"summary": "s", **_envelope()})
+    assert first.startswith("failed://")
+
+    second = await writer.write("jira", "PROJ-1", {"summary": "s", **_envelope()})
+
+    assert not second.startswith("failed://")
+    assert await object_store.exists(second)  # the blob exists before its reference is published
+    assert len(event_bus.published) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_revive_put_never_publishes_the_stale_blob() -> None:
+    raw_index, object_store, key_store = InMemoryRawIndex(), InMemoryObjectStore(), InMemoryKeyEncryption()
+    event_bus = InMemoryEventBus()
+    writer = RawPayloadWriter(
+        raw_index,
+        object_store,
+        key_store,
+        event_bus,
+        InMemoryQuarantine(),
+        InMemoryAudit(),
+        FakeClock(),
+        TENANT,
+        RUN,
+    )
+    payload = {"summary": "v1", **_envelope()}
+    await writer.write("jira", "PROJ-1", payload)
+    await raw_index.tombstone(raw_index.all_refs()[0], at=dt.datetime.now(dt.UTC))
+    real_put = object_store.put
+    calls = {"n": 0}
+
+    async def flaky_put(key: str, data: bytes) -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:  # the put that revives the object fails, leaving the old ciphertext in place
+            raise OSError("store down")
+        await real_put(key, data)
+
+    object_store.put = flaky_put  # type: ignore[method-assign]
+    first = await writer.write("jira", "PROJ-1", payload)
+    assert first.startswith("failed://")
+
+    second = await writer.write("jira", "PROJ-1", payload)
+
+    assert not second.startswith("failed://")
+    row = raw_index.all_refs()[0]
+    data_key = await key_store.unwrap(TENANT, row.wrapped_dek, row.kek_id)
+    aad = row.object_key.encode("utf-8") + str(TENANT).encode("utf-8")
+    assert decrypt(unpack(object_store.objects[row.object_key]), data_key, aad=aad) == canonicalize(
+        {"summary": "v1"}
+    )  # the published reference decrypts with the row's key
+
+
+def test_each_write_result_maps_back_to_its_outcome() -> None:
+    from usep.ingestion.domain.outcome import Outcome
+    from usep.ingestion.raw.writer import outcome_of
+
+    assert outcome_of("failed://RawStorageError") == Outcome.FAILED
+    assert outcome_of("quarantined://Q-PII") == Outcome.QUARANTINED
+    assert outcome_of("raw/t/jira/PROJ/issue/PROJ-1/abc.json") == Outcome.WRITTEN
+
+
+@pytest.mark.asyncio
+async def test_a_race_loser_on_an_already_published_row_is_a_skip_not_a_failure() -> None:
+    raw_index = _FindMissesOnce()
+    object_store, key_store, event_bus = InMemoryObjectStore(), InMemoryKeyEncryption(), InMemoryEventBus()
+    writer = RawPayloadWriter(
+        raw_index,
+        object_store,
+        key_store,
+        event_bus,
+        InMemoryQuarantine(),
+        InMemoryAudit(),
+        FakeClock(),
+        TENANT,
+        RUN,
+    )
+    payload = {"summary": "s", **_envelope()}
+    assert not (await writer.write("jira", "PROJ-1", payload)).startswith("failed://")
+
+    raw_index._find_called = False  # the next lookup misses, as if the winning writer were not yet visible
+    second = await writer.write("jira", "PROJ-1", payload)
+
+    assert not second.startswith("failed://")
+    assert len(event_bus.published) == 1  # published once
+
+
+@pytest.mark.asyncio
+async def test_the_published_event_defaults_to_owners_only_and_carries_the_source_acl() -> None:
+    writer, _, _, event_bus, _, _ = _writer()
+    envelope = _envelope()
+    envelope["_usep"]["acl"] = {"project_role": "developer"}
+
+    await writer.write("jira", "PROJ-1", {"summary": "s", **envelope})
+
+    (event,) = event_bus.published
+    assert event.acl_ref == "owners-only"
+    assert event.source_acl == {"project_role": "developer"}
+
+
+@pytest.mark.asyncio
+async def test_small_numbers_booleans_and_nulls_under_secret_named_keys_are_not_quarantined() -> None:
+    writer, _, _, event_bus, _, _ = _writer()
+    payload = {"summary": "s", "has_password": False, "client_secret": None, "page": 42}
+
+    result = await writer.write("jira", "PROJ-1", {**payload, **_envelope()})
+
+    assert not result.startswith("quarantined://")
+    assert len(event_bus.published) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_card_number_sent_as_an_integer_is_quarantined() -> None:
+    writer, _, _, event_bus, _, _ = _writer()
+    payload = {"summary": "s", "card_number": 4111111111111111}  # SYNTHETIC test card number
+
+    result = await writer.write("jira", "PROJ-1", {**payload, **_envelope()})
+
+    assert result.startswith("quarantined://")
+    assert event_bus.published == []
+
+
+@pytest.mark.asyncio
+async def test_a_secret_in_the_source_acl_quarantines_the_object() -> None:
+    writer, _, _, event_bus, _, _ = _writer()
+    envelope = _envelope()
+    envelope["_usep"]["acl"] = {"owner": "dev", "api_token": "glpat-" + "a" * 20}  # SYNTHETIC
+
+    result = await writer.write("jira", "PROJ-1", {"summary": "s", **envelope})
+
+    assert result.startswith("quarantined://")
+    assert event_bus.published == []

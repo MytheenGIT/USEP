@@ -135,6 +135,7 @@ class RateLimiter:
         if bucket is None:
             self._buckets[key] = _Bucket(rate, capacity, capacity, self._clock.now())
             return
+        bucket._refill(self._clock.now())  # time before this change is credited at the old rate
         bucket.rate_per_second = rate
         bucket.capacity = capacity
         bucket.tokens = min(bucket.tokens, capacity)
@@ -149,7 +150,10 @@ class RateLimiter:
         return self._buckets[key]
 
     def wait_seconds(self, key: RateLimitKey) -> float:
-        """Return how long a caller must wait for a token and any penalty (a read-only estimate)."""
+        """Return how long a caller must wait for a token and any penalty, without reserving one.
+
+        It does advance the refill clock, so it is an estimate of the next reservation, not a pure query.
+        """
         return self._bucket(key).wait_seconds(self._clock.now())
 
     async def acquire(self, key: RateLimitKey) -> float:
@@ -163,15 +167,23 @@ class RateLimiter:
         bucket = self._bucket(key)
         shifted_at_reserve = bucket.shifted
         waited = bucket.reserve(self._clock.now())
-        if waited > 0:
-            await asyncio.sleep(waited)
-        # A 429 may have penalized the key while this caller slept. A penalty pushes every reserved
-        # slot back by the same amount, so waiting out that amount keeps callers one token interval
-        # apart instead of releasing them together when the penalty ends.
-        while (extra := bucket.shifted - shifted_at_reserve) > 0:
-            shifted_at_reserve += extra
-            await asyncio.sleep(extra)
-            waited += extra
+        reserved_count = bucket.tokens  # the bucket's count just after this reservation
+        try:
+            if waited > 0:
+                await asyncio.sleep(waited)
+            # A 429 may have penalized the key while this caller slept. A penalty pushes every reserved
+            # slot back by the same amount, so waiting out that amount keeps callers one token interval
+            # apart instead of releasing them together when the penalty ends.
+            while (extra := bucket.shifted - shifted_at_reserve) > 0:
+                shifted_at_reserve += extra
+                await asyncio.sleep(extra)
+                waited += extra
+        except BaseException:
+            # Refund only the newest reservation. A refund under a later reservation would release two callers at one
+            # instant, so a cancelled waiter with callers queued behind it keeps its interval.
+            if bucket.tokens == reserved_count:
+                bucket.tokens += 1
+            raise
         return waited
 
     def penalize(self, key: RateLimitKey, duration_seconds: float) -> None:

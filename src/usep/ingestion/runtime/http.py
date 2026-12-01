@@ -9,6 +9,8 @@ the vendor-neutral vocabulary `usep.ingestion.runtime.retry` understands.
 
 from __future__ import annotations
 
+import errno
+import socket
 from collections.abc import Mapping
 from datetime import datetime
 from enum import StrEnum
@@ -23,7 +25,9 @@ _SUCCESS_STATUSES = (
     *range(HTTPStatus.OK, HTTPStatus.MULTIPLE_CHOICES),
     HTTPStatus.NOT_MODIFIED,
 )
-_RETRY_AFTER_STATUSES = frozenset({HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.SERVICE_UNAVAILABLE})
+_RETRY_AFTER_STATUSES = frozenset(
+    {HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.SERVICE_UNAVAILABLE, HTTPStatus.FORBIDDEN}
+)
 _RETRYABLE_CLIENT_STATUSES = frozenset(
     {HTTPStatus.TOO_MANY_REQUESTS, HTTPStatus.REQUEST_TIMEOUT, HTTPStatus.TOO_EARLY}
 )
@@ -38,23 +42,38 @@ class Classification(StrEnum):
     REJECTED = "REJECTED"
 
 
-def classify_status(status: int) -> Classification:
-    """Classify a status code (section 5.7).
+_AUTH_STATUSES = frozenset({401})
+_REDIRECT_STATUSES = frozenset(range(300, 400)) - {304}  # 304 (not modified) is OK, handled above
 
-    2xx and 304 (unchanged) are OK. Any other 3xx is REJECTED: a redirect the caller did not follow
-    is not data. 408, 425, 429 and 5xx are RETRYABLE. Any other 4xx is REJECTED.
+
+def classify_status(status: int) -> Classification:
+    """Classify a status code: retryable, refused for this object, or OK.
+
+    2xx and 304 (unchanged) are OK. A login or maintenance redirect (3xx), a 401 (an expired token) and a 403 (a
+    permission loss, which is often scope-wide) are RETRYABLE: a permanent one stalls the scope loudly, and an operator
+    fixes it. 408, 425, 429 and 5xx are RETRYABLE too. Any other 4xx is REJECTED: a refusal of that one object, such as
+    a missing issue (a 404) or a bad request (a 400).
     """
     if status in _SUCCESS_STATUSES:
         return Classification.OK
+    if status in _AUTH_STATUSES or status in _REDIRECT_STATUSES or status == HTTPStatus.FORBIDDEN:
+        return Classification.RETRYABLE
     if status in _RETRYABLE_CLIENT_STATUSES or status in _SERVER_ERROR_STATUSES:
         return Classification.RETRYABLE
     return Classification.REJECTED
 
 
-def extract_retry_after_seconds(status: int, headers: Mapping[str, str], *, now: datetime) -> float | None:
-    """Return the seconds a 429 or 503 response's `Retry-After` header asks to wait.
+def classify_response(status: int, headers: Mapping[str, str], *, now: datetime) -> Classification:
+    """Classify a response: the entry point connectors use. The status decides; `Retry-After` is read by the retry loop."""
+    del headers, now  # the status alone decides; `Retry-After` pauses the key in the retry loop, not here
+    return classify_status(status)
 
-    Returns `None` for any other status, or if the header is absent or unparseable.
+
+def extract_retry_after_seconds(status: int, headers: Mapping[str, str], *, now: datetime) -> float | None:
+    """Return the seconds a 429, 503 or 403 response's `Retry-After` header asks to wait.
+
+    Returns `None` for any other status, or if the header is absent or unparseable. A 403 is included because a
+    secondary rate limit can arrive as one.
     """
     if status not in _RETRY_AFTER_STATUSES:
         return None
@@ -71,6 +90,9 @@ _TRANSIENT_EXCEPTION_TYPE_NAMES = frozenset(
     {
         "TimeoutError",
         "TimeoutException",
+        "ClientConnectorError",
+        "ClientOSError",
+        "SSLEOFError",
         "ConnectTimeout",
         "ReadTimeout",
         "NetworkError",
@@ -82,6 +104,9 @@ _TRANSIENT_EXCEPTION_TYPE_NAMES = frozenset(
 )
 
 
+_TRANSIENT_OS_ERRNOS = frozenset({errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN})
+
+
 def is_transient_exception(exc: BaseException) -> bool:
     """Return whether an exception is a timeout or connection-level failure.
 
@@ -89,7 +114,10 @@ def is_transient_exception(exc: BaseException) -> bool:
     class or any base class, so this module never imports the vendor client whose exception it is
     classifying.
     """
-    if isinstance(exc, (TimeoutError, ConnectionError)):
+    if isinstance(exc, (TimeoutError, ConnectionError, socket.gaierror)):
+        return True
+    # A network that is down or unreachable is transient. Permission, missing-file and certificate errors are not.
+    if isinstance(exc, OSError) and exc.errno in _TRANSIENT_OS_ERRNOS:
         return True
     return any(cls.__name__ in _TRANSIENT_EXCEPTION_TYPE_NAMES for cls in type(exc).__mro__)
 

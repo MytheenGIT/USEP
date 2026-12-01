@@ -80,7 +80,30 @@ class RawIndexPort(Protocol):
         ...
 
     async def list_extant_by_scope(self, tenant_id: UUID, source: str, scope_id: str) -> list[RawObjectRef]:
-        """Every non-tombstoned object in this scope (for reconciliation)."""
+        """Every non-tombstoned object in this scope, published or not (for reconciliation).
+
+        Unpublished versions are included so that a deletion at the source shreds every stored version.
+        """
+        ...
+
+    async def list_unpublished_before(self, tenant_id: UUID, cutoff: datetime) -> list[RawObjectRef]:
+        """Unpublished, non-tombstoned rows imported before `cutoff`. Found by the sweeper."""
+        ...
+
+    async def touch_unpublished(self, ref: RawObjectRef, *, at: datetime) -> bool:
+        """Set `imported_at` to `at` if the row is unpublished and live.
+
+        Returns False otherwise, and the caller must not write the row's blob.
+        """
+        ...
+
+    async def tombstone_unpublished_before(
+        self, ref: RawObjectRef, *, cutoff: datetime, at: datetime
+    ) -> bool:
+        """Tombstone the row only if it is still unpublished, live and imported before `cutoff`.
+
+        The check and the tombstone happen in one atomic step. Returns whether it did.
+        """
         ...
 
     async def mark_first_seen_extra(self, ref: RawObjectRef, *, at: datetime) -> None:

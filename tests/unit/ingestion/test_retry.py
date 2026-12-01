@@ -78,7 +78,7 @@ async def test_other_4xx_is_rejected_without_retry() -> None:
 
 
 @pytest.mark.asyncio
-async def test_unexpected_exception_is_rejected_recording_type_only() -> None:
+async def test_unexpected_exception_blocks_the_cursor_recording_type_only() -> None:
     clock = FakeClock()
 
     async def send() -> SendOutcome[str]:
@@ -94,7 +94,7 @@ async def test_unexpected_exception_is_rejected_recording_type_only() -> None:
         endpoint="/issues",
         source_system="jira",
     )
-    assert result.outcome is Outcome.REJECTED
+    assert result.outcome is Outcome.FAILED
     assert result.reason == "ValueError"
     assert "glpat" not in result.reason
 
@@ -460,3 +460,55 @@ async def test_a_503_that_asks_for_a_long_wait_is_deferred_not_hammered() -> Non
 
     assert result.outcome is Outcome.DEFERRED
     assert send.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_a_transient_client_exception_is_retried_not_rejected() -> None:
+    clock = FakeClock()
+    calls = {"n": 0}
+
+    class ReadTimeout(Exception):  # noqa: N818 - must carry the client's own class name to be recognised
+        pass
+
+    async def send() -> SendOutcome[str]:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise ReadTimeout("slow")
+        return SendOutcome(Classification.OK, value="ok")
+
+    result = await call_with_retry(
+        send,
+        key=_key(),
+        policy=RetryPolicy(),
+        rate_limiter=_limiter(clock),
+        clock=clock,
+        observer=ListObserver(),
+        endpoint="/issues",
+        source_system="jira",
+    )
+    assert result == CallResult(Outcome.OK, value="ok", attempts=2)
+
+
+@pytest.mark.asyncio
+async def test_a_403_rate_limit_pauses_the_whole_key() -> None:
+    clock = FakeClock()
+    limiter = _limiter(clock)
+    send = _Scripted(
+        [
+            SendOutcome(Classification.RETRYABLE, retry_after_s=0.5, http_status=403, reason="403"),
+            SendOutcome(Classification.OK, value="ok"),
+        ]
+    )
+
+    await call_with_retry(
+        send,
+        key=_key(),
+        policy=RetryPolicy(),
+        rate_limiter=limiter,
+        clock=clock,
+        observer=ListObserver(),
+        endpoint="/issues",
+        source_system="jira",
+    )
+
+    assert limiter._bucket(_key()).penalized_until is not None  # the key was paused, as for a 429

@@ -42,6 +42,9 @@ async def reconcile_scope(
     object is still absent on this run. An object that is back in the source has its earlier absence
     forgotten.
 
+    A stored version the connector never reported counts as stale and is refetched: that costs API calls, but the
+    alternative is missing an update. Connectors should send `source_version` on every object.
+
     An incomplete listing, or one with no objects at all for a scope that has stored objects, is
     treated as lost access or a source fault, not as a mass deletion: nothing is marked or
     tombstoned and a warning is logged. Removing a whole scope belongs to the scope-removal
@@ -71,8 +74,21 @@ async def reconcile_scope(
     current = {
         key: max(refs, key=lambda r: (r.imported_at, r.event_id)) for key, refs in versions_by_object.items()
     }
-    stored_versions = {key: ref.source_version for key, ref in current.items()}
-    result = diff(source_ids, source_versions, frozenset(current), stored_versions)
+    # Only published versions are compared with the source. An unpublished newer version has no announced content,
+    # so it must not hide the published one: the source's change is then reported as stale and refetched.
+    published = {
+        key: max((r for r in refs if r.published_at is not None), key=lambda r: (r.imported_at, r.event_id))
+        for key, refs in versions_by_object.items()
+        if any(r.published_at is not None for r in refs)
+    }
+    stored_versions = {key: ref.source_version for key, ref in published.items()}
+    result = diff(source_ids, source_versions, frozenset(published), stored_versions)
+    # Every live object the source no longer lists is extra, published or not, so a deletion shreds all its versions.
+    result = ReconciliationDiff(
+        missing=result.missing,
+        extra=frozenset(key for key in current if key not in source_ids),
+        stale=result.stale,
+    )
 
     if not listing_complete:
         logger.warning(
@@ -81,24 +97,8 @@ async def reconcile_scope(
         )
         return _without_extra(result)
 
-    # shortcut: a type whose objects were all really deleted is never shredded here, because the
-    # scope-removal workflow does not exist yet; upgrade once it does (HLD 24-hour deletion rule).
-    silent = {
-        object_type
-        for object_type in listed_object_types
-        if any(k[0] == object_type for k in current) and not any(k[0] == object_type for k in source_ids)
-    }
-    for object_type in sorted(silent):
-        logger.warning(
-            "reconcile skipped: source listed no objects of a type with stored objects",
-            extra={"source": source, "scope_id": scope_id, "object_type": object_type},
-        )
-    result = ReconciliationDiff(
-        missing=result.missing,
-        extra=frozenset(k for k in result.extra if k[0] not in silent),
-        stale=result.stale,
-    )
-
+    # A type the complete listing does not return is deleted like any other object: two sightings at least
+    # `tombstone_min_age_seconds` apart. A single bad listing cannot shred it; a listing that stays empty for that long can.
     for key in source_ids & current.keys():
         if current[key].first_seen_extra_at is not None:
             await raw_index.clear_first_seen_extra(current[key])

@@ -1,7 +1,8 @@
-"""`CursorStorePort`: matches the connectors branch's `CursorManager` protocol.
+"""`CursorStorePort`: saves and reads one sync cursor per key.
 
-It matches the connectors branch's `CursorManager` Protocol exactly: `get_cursor(source)` and
-`set_cursor(source, cursor)`.
+The key is opaque to the port. `CursorManager` builds it with `cursor_key` from the source, scope and lane, so
+each scope of a source has its own cursor. The connectors branch's Protocol passes a source name instead, so this
+port no longer matches it exactly.
 
 `tenant_id` is bound at adapter construction, not passed per call.
 
@@ -18,13 +19,13 @@ from typing import Protocol
 class CursorStorePort(Protocol):
     """Persists the sync cursor of each source."""
 
-    async def get_cursor(self, source: str) -> str | None:
-        """Return the last saved cursor for `source`, or `None` for a full sync.
+    async def get_cursor(self, key: str) -> str | None:
+        """Return the last saved cursor for `key`, or `None` for a full sync.
 
         The cursor is read within this adapter's bound tenant.
         """
         ...
 
-    async def set_cursor(self, source: str, cursor: str) -> None:
-        """Persists the new cursor for `source` after a successful sync."""
+    async def set_cursor(self, key: str, cursor: str) -> None:
+        """Persists the new cursor for `key` after a successful sync."""
         ...

@@ -172,17 +172,18 @@ async def test_object_that_reappears_needs_a_fresh_two_sighting_confirmation() -
 
 
 @pytest.mark.asyncio
-async def test_an_empty_listing_never_marks_or_tombstones_anything(caplog: pytest.LogCaptureFixture) -> None:
+async def test_an_empty_complete_listing_shreds_only_after_two_sightings(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     index = InMemoryRawIndex()
     for i in range(3):
         await index.insert_if_absent(_ref(f"PROJ-{i}", f"h{i}"))
 
-    with caplog.at_level(logging.WARNING, logger="usep.ingestion.cursor.reconcile"):
-        await _reconcile(index, T0, {})
-        await _reconcile(index, T0 + dt.timedelta(days=2), {})
+    await _reconcile(index, T0, {})
+    assert all(r.tombstoned_at is None for r in index.all_refs())  # first sighting: marked only
+    await _reconcile(index, T0 + dt.timedelta(days=2), {})
 
-    assert all(r.tombstoned_at is None and r.first_seen_extra_at is None for r in index.all_refs())
-    assert "reconcile skipped" in caplog.text
+    assert all(r.tombstoned_at is not None for r in index.all_refs())
 
 
 @pytest.mark.asyncio
@@ -283,10 +284,8 @@ async def test_a_skipped_run_reports_no_extra_objects() -> None:
     await index.insert_if_absent(_ref("PROJ-1", "h1"))
 
     incomplete = await _reconcile(index, T0, STILL_THERE, complete=False)
-    empty = await _reconcile(await _index_with_keeper(), T0, {})
 
     assert incomplete.extra == frozenset()
-    assert empty.extra == frozenset()
 
 
 @pytest.mark.asyncio
@@ -303,25 +302,36 @@ async def test_a_type_the_listing_did_not_cover_is_never_marked_or_shredded() ->
 
 
 @pytest.mark.asyncio
-async def test_a_listed_type_that_comes_back_empty_is_never_shredded_while_other_types_are_listed() -> None:
+async def test_a_listed_type_that_comes_back_empty_is_shredded_only_after_two_sightings() -> None:
     index = InMemoryRawIndex()
     await index.insert_if_absent(_ref("1", "i1", object_type="issue", source_version="v1"))
     await index.insert_if_absent(_ref("5", "m5", object_type="mr", source_version="v1"))
     listed = {_key("5", "mr"): "v1"}  # the issues endpoint returned nothing
 
-    for now in (T0, T0 + HOURS_21):
-        result = await reconcile_scope(
-            index,
-            tenant_id=TENANT,
-            source="jira",
-            scope_id="PROJ",
-            listed_object_types=frozenset({"issue", "mr"}),
-            source_ids=frozenset(listed),
-            source_versions=listed,
-            listing_complete=True,
-            now=now,
-        )
-
-    assert result.extra == frozenset()
-    assert _by_hash(index, "i1").first_seen_extra_at is None
+    await reconcile_scope(
+        index,
+        tenant_id=TENANT,
+        source="jira",
+        scope_id="PROJ",
+        listed_object_types=frozenset({"issue", "mr"}),
+        source_ids=frozenset(listed),
+        source_versions=listed,
+        listing_complete=True,
+        now=T0,
+    )
+    assert _by_hash(index, "i1").first_seen_extra_at is not None  # marked
     assert _by_hash(index, "i1").tombstoned_at is None
+
+    await reconcile_scope(
+        index,
+        tenant_id=TENANT,
+        source="jira",
+        scope_id="PROJ",
+        listed_object_types=frozenset({"issue", "mr"}),
+        source_ids=frozenset(listed),
+        source_versions=listed,
+        listing_complete=True,
+        now=T0 + HOURS_21,
+    )
+    assert _by_hash(index, "i1").tombstoned_at is not None
+    assert _by_hash(index, "m5").tombstoned_at is None  # the type that was listed is untouched

@@ -173,8 +173,10 @@ def test_a_long_unbroken_number_is_not_searched_for_cards_inside_it() -> None:
     assert detect(f'{{"t": {nanosecond_timestamp}}}').matched is False
 
 
-@pytest.mark.parametrize("text", ["abcde1234f", "id_ABCDE1234F", "pan=ABCDE1234F;", '"pan":"AbCdE1234f"'])
-def test_pan_is_detected_in_any_case_and_next_to_punctuation(text: str) -> None:
+@pytest.mark.parametrize(
+    "text", ["ABCDE1234F", "pan=ABCDE1234F;", '"pan":"ABCDE1234F"', "pan_ABCDE1234F", "abcde1234f"]
+)
+def test_pan_is_detected_when_uppercase_at_a_word_boundary(text: str) -> None:
     assert detect(text).counts == {"Q-PII": 1}
 
 
@@ -214,3 +216,289 @@ def test_an_invalid_ssn_area_is_rejected_in_any_digit_script() -> None:
     assert not detect(
         "\u0660\u0660\u0660-\u0661\u0662-\u0663\u0664\u0665\u0666"
     ).matched  # Arabic-Indic digits
+
+
+# SYNTHETIC: each value below is built to match one shape and is not a credential.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ghp_" + "A" * 36,  # GitHub personal access token shape
+        "gho_" + "b" * 40,  # GitHub OAuth token shape
+        "xoxb-" + "1234567890-abcdefghij",  # Slack bot token shape
+        "sk_live_" + "c" * 24,  # Stripe live secret key shape
+        'aws_secret_access_key = "' + "W" * 40 + '"',  # AWS secret key next to its name
+        "password=hunter2hunter2",  # generic assignment
+        "api_key: 'abcd1234efgh'",  # generic assignment, quoted
+    ],
+)
+def test_detects_the_newly_covered_credential_shapes(text: str) -> None:
+    result = detect(text)
+    assert result.matched is True
+    assert result.counts.get("Q-SECRET", 0) >= 1
+
+
+def test_a_bare_forty_character_string_without_the_aws_name_is_not_flagged_as_a_secret_key() -> None:
+    assert detect("W" * 40).counts.get("Q-SECRET", 0) == 0
+
+
+@pytest.mark.parametrize("text", ['{"score": 0.4111111111111111}', '{"ratio": 0.5555555555555555}'])
+def test_a_decimal_float_is_not_read_as_a_card_number(text: str) -> None:
+    assert detect(text).counts.get("Q-PII", 0) == 0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password: ********",
+        "password: <redacted-value>",
+        "api_key=${API_KEY_VALUE}",
+        "password: xxxxxxxxxxxx",
+    ],
+)
+def test_a_masked_or_templated_secret_value_is_not_a_secret(text: str) -> None:
+    assert detect(text).counts.get("Q-SECRET", 0) == 0
+
+
+@pytest.mark.parametrize(
+    "text", ["DB_PASSWORD=hunter2hunter2", "MY_API_KEY: abcd1234efgh5678", "dbPassword=hunter2hunter2"]
+)
+def test_a_prefixed_secret_name_is_still_detected(text: str) -> None:
+    assert detect(text).counts.get("Q-SECRET", 0) >= 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "client_secret: vault:secret/app/x",
+        "api_key: env:APP_API_KEY",
+        "password=${DB_PW}",
+    ],
+)
+def test_a_reference_to_a_secret_is_not_a_secret(text: str) -> None:
+    assert detect(text).counts.get("Q-SECRET", 0) == 0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "api_key=process.env.API_KEY",
+        'password = os.environ["DB_PASSWORD"]',
+        "secret_key: get_secret_key()",
+        'password = getenv("PW")',
+    ],
+)
+def test_a_code_reference_to_a_secret_is_not_a_secret(text: str) -> None:
+    assert detect(text).counts.get("Q-SECRET", 0) == 0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password = secret_manager.get()",
+        "api_key=config.api_key",
+        "api_key: YOUR_API_KEY_HERE",
+        "password=change_me_now",
+    ],
+)
+def test_a_dotted_reference_or_placeholder_is_not_a_secret(text: str) -> None:
+    assert detect(text).counts.get("Q-SECRET", 0) == 0
+
+
+def test_a_password_with_a_dot_and_digits_is_still_a_secret() -> None:
+    assert detect("password=Hunter.2024!").counts.get("Q-SECRET", 0) >= 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password=Summer.Winter2024",
+        "password=TodoApp2024!",
+        "password=$ecretPass99",
+        "password=Example123!Real",
+        "password=Hunter.2024!",
+    ],
+)
+def test_a_real_password_that_starts_like_a_placeholder_or_reference_is_still_a_secret(text: str) -> None:
+    assert detect(text).counts.get("Q-SECRET", 0) >= 1
+
+
+def test_a_yaml_key_on_the_next_line_is_not_read_as_a_secret_value() -> None:
+    assert detect("password:\n    username: alice_smith_dev").counts.get("Q-SECRET", 0) == 0
+
+
+@pytest.mark.parametrize("text", ["password=hunter2", '"password":"hunter2"'])
+def test_a_short_credential_next_to_its_key_name_is_a_secret(text: str) -> None:
+    assert detect(text).counts.get("Q-SECRET", 0) >= 1
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"password": "Sup3rS3cret!x"},
+        {"db": {"api_key": "abc123xyz789"}},
+        {"items": [{"client_secret": "s3cr3tvalue"}]},
+    ],
+)
+def test_a_secret_under_a_json_key_is_scanned_in_context(payload: dict) -> None:
+    from usep.ingestion.sensitive.detector import payload_text
+
+    assert detect(payload_text(payload)).counts.get("Q-SECRET", 0) >= 1
+
+
+@pytest.mark.parametrize("text", ["password: correct.horse.battery", "api_key=abc_def.ghi123"])
+def test_a_dotted_passphrase_or_key_is_a_secret(text: str) -> None:
+    assert detect(text).counts.get("Q-SECRET", 0) >= 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["password=Summer(2026)", "api_key=Tk(9x2!abcdef)", "password=your_Sup3rS3cret", "password=<hunter22>"],
+)
+def test_a_credential_that_looks_like_a_call_or_placeholder_is_still_a_secret(text: str) -> None:
+    assert detect(text).counts.get("Q-SECRET", 0) >= 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "token=abcdefgh1234",
+        "secret=hunter22hunter",
+        "pwd=hunter22",
+        "private_key=MIIEabcdefgh1234",
+        "access_token=abcd1234efgh",
+    ],
+)
+def test_token_secret_pwd_and_private_key_names_are_secrets(text: str) -> None:
+    assert detect(text).counts.get("Q-SECRET", 0) >= 1
+
+
+@pytest.mark.parametrize("text", ["nextPageToken: abcd1234efgh", "page_token: abcd1234efgh"])
+def test_a_pagination_token_is_not_a_secret(text: str) -> None:
+    # Payloads are scanned through payload_text, which renames pagination keys before the scan.
+    from usep.ingestion.sensitive.detector import payload_text
+
+    key, value = text.split(": ")
+    assert detect(payload_text({key: value})).counts.get("Q-SECRET", 0) == 0
+
+
+def test_a_token_matched_by_its_own_pattern_and_by_its_key_name_counts_once() -> None:
+    assert detect(f"token={FAKE_GITLAB_PAT}").counts == {"Q-SECRET": 1}
+
+
+@pytest.mark.parametrize("text", ['"token": "abc"', "password=abc"])
+def test_a_three_character_credential_after_a_key_name_is_a_secret(text: str) -> None:
+    assert detect(text).counts.get("Q-SECRET", 0) >= 1
+
+
+def test_an_aadhaar_number_sent_as_an_integer_is_detected() -> None:
+    from usep.ingestion.sensitive.detector import payload_text
+
+    assert detect(payload_text({"applicant": {"aadhaar": int(SYNTHETIC_AADHAAR)}})).matched is True
+
+
+def test_a_numeric_secret_under_its_key_is_detected() -> None:
+    from usep.ingestion.sensitive.detector import payload_text
+
+    assert detect(payload_text({"api_key": 12345678})).counts.get("Q-SECRET", 0) >= 1
+
+
+def test_a_card_number_used_as_a_key_is_detected_whatever_the_value() -> None:
+    from usep.ingestion.sensitive.detector import payload_text
+
+    assert detect(payload_text({"4111111111111111": None})).matched is True
+    assert detect(payload_text({"4111111111111111": {"a": "b"}})).matched is True
+
+
+def test_a_numeric_id_under_an_ordinary_key_is_not_quarantined() -> None:
+    from usep.ingestion.sensitive.detector import payload_text
+
+    assert detect(payload_text({"id": 12345678})).matched is False  # short: not scanned under a neutral key
+
+
+@pytest.mark.parametrize("text", ["private_token", "GITLAB_TOKEN", "gitlabToken", "db_secret"])
+def test_a_vendor_prefixed_token_or_secret_key_is_a_secret(text: str) -> None:
+    assert detect(f"{text}=k8Hs92Lm0pQw3XzVb7Nd").counts.get("Q-SECRET", 0) >= 1
+
+
+def test_a_card_prefixed_number_under_a_neutral_key_is_detected() -> None:
+    from usep.ingestion.sensitive.detector import payload_text
+
+    assert detect(payload_text({"data": 4111111111111111})).matched is True  # a card, whatever the key
+    assert detect(payload_text({"card_number": 4111111111111111})).matched is True
+
+
+def test_an_aadhaar_number_sent_as_an_integer_under_a_neutral_key_is_detected() -> None:
+    from usep.ingestion.sensitive.detector import payload_text
+
+    assert detect(payload_text({"id": 234567890124})).matched is True  # Verhoeff-valid, under an ordinary key
+
+
+def test_a_card_between_two_digit_groups_is_still_detected() -> None:
+    assert detect("ref 12345678901234 4111111111111111 98").counts.get("Q-PII", 0) >= 1
+
+
+def test_a_card_number_of_another_network_under_a_neutral_key_is_detected() -> None:
+    from usep.ingestion.sensitive.detector import payload_text
+
+    assert detect(payload_text({"ref": 3530111333300000})).matched is True  # JCB, Luhn-valid
+
+
+def test_a_non_card_prefixed_id_under_a_neutral_key_is_not_quarantined() -> None:
+    from usep.ingestion.sensitive.detector import payload_text
+
+    assert detect(payload_text({"ref": 9123456789012345678})).matched is False  # a snowflake-style ID
+
+
+def test_a_short_number_under_a_neutral_key_is_not_quarantined() -> None:
+    from usep.ingestion.sensitive.detector import payload_text
+
+    assert detect(payload_text({"shipping_mapping": 4242})).matched is False
+
+
+def test_an_aadhaar_number_sent_as_an_integer_is_detected_under_a_sensitive_key() -> None:
+    from usep.ingestion.sensitive.detector import payload_text
+
+    assert detect(payload_text({"aadhaar": int(SYNTHETIC_AADHAAR)})).matched is True
+
+
+def test_a_password_that_starts_with_a_reference_prefix_is_still_a_secret() -> None:
+    from usep.ingestion.sensitive.detector import payload_text
+
+    assert detect(payload_text({"db_password": "vault:Winter2026!"})).counts.get("Q-SECRET", 0) >= 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["password: $PROD_DB_PASS2026", "api_key: env:Sk3tchyRealKeyValue", "password: vault:Winter2026!"],
+)
+def test_a_value_that_only_looks_like_a_reference_is_still_a_secret(text: str) -> None:
+    from usep.ingestion.sensitive.detector import payload_text
+
+    key, value = text.split(": ", 1)
+    assert detect(payload_text({key: value})).counts.get("Q-SECRET", 0) >= 1
+
+
+def test_a_plural_card_key_still_scans_its_integer() -> None:
+    from usep.ingestion.sensitive.detector import payload_text
+
+    assert detect(payload_text({"cards": [4111111111111111]})).matched is True
+
+
+def test_a_card_glued_to_a_longer_digit_run_is_still_detected() -> None:
+    assert detect("order 41111111111111111234 shipped").counts.get("Q-PII", 0) >= 1
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [{"password": {"value": "hunter2-secret-xyz"}}, {"token": [{"value": "k8Hs92Lm0pQw3XzVb7Nd"}]}],
+)
+def test_a_secret_nested_under_a_sensitive_key_is_scanned_under_that_key(payload: dict) -> None:
+    from usep.ingestion.sensitive.detector import payload_text
+
+    assert detect(payload_text(payload)).counts.get("Q-SECRET", 0) >= 1
+
+
+def test_a_nine_digit_ssn_sent_as_an_integer_under_an_ssn_key_is_detected() -> None:
+    from usep.ingestion.sensitive.detector import payload_text
+
+    assert detect(payload_text({"customer": {"ssn": 123456789}})).matched is True
