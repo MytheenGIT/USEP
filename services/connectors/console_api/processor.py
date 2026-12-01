@@ -24,6 +24,7 @@ from common.source_document import SourceDocument
 from common.sync_models import SyncStatus
 from config import Settings
 from console_api.connectors import build_connector
+from console_api.documents import merge_documents
 from console_api.graph import build_graph
 from console_api.models import Configuration, ConnectorSummary, SourceStatus
 from console_api.secrets_store import Credentials, SecretStore
@@ -201,25 +202,32 @@ class ConfigProcessor:
     async def refresh(self, config: Configuration, key: str) -> None:
         """Read one connector of a ready configuration again. Never raises.
 
-        The configuration stays ready whatever happens. If the read works, that connector's saved results are replaced and
-        the graph is rebuilt from all saved results. If it does not work, the saved results and the graph stay as they were
-        and ``status_detail`` says why.
+        The configuration stays ready whatever happens. The read starts from the connector's cursor, so it returns only
+        what changed since the last one: that is added to the saved results (a changed object replaces its old copy), and
+        the graph is rebuilt from all saved results. If the read does not work, the saved results and the graph stay as
+        they were and ``status_detail`` says why.
         """
         note: str | None = None
         try:
-            only = config.model_copy(update={"connectors": {key: config.connectors[key]}})  # builds one client, not all
-            statuses, documents = await self._read(only, await self._plan(only))
-            status = statuses[0]
-            if status.state == "success":
-                self._store.save_documents(config.id, key, documents[key])
-                saved = {k: self._store.load_documents(config.id, k) for k, c in config.connectors.items() if c.enabled}
-                if all(items is not None for items in saved.values()):
-                    self._store.save_graph(build_graph(config.id, [d for items in saved.values() for d in items or []]))
-                else:
-                    note = "Refreshed, but the saved results of another connector are missing, so the graph was not rebuilt."
-                config.sources = [status if s.source == key else s for s in config.sources or []] or [status]
+            before = self._store.load_documents(config.id, key)
+            if before is None:  # nothing to add the changes to, and reading would move the cursor past them
+                note = f"The saved results for {SPECS[key].label} are missing, so the changes cannot be added. Use Edit and resubmit to read everything again."
             else:
-                note = f"Could not refresh {SPECS[key].label}: {status.detail}"
+                only = config.model_copy(update={"connectors": {key: config.connectors[key]}})  # builds one client, not all
+                statuses, documents = await self._read(only, await self._plan(only))
+                status = statuses[0]
+                if status.state == "success":
+                    merged = merge_documents(before, documents[key])
+                    self._store.save_documents(config.id, key, merged)
+                    status = status.model_copy(update={"documents_count": len(merged)})  # all it holds, not only what changed
+                    saved = {k: self._store.load_documents(config.id, k) for k, c in config.connectors.items() if c.enabled}
+                    if all(items is not None for items in saved.values()):
+                        self._store.save_graph(build_graph(config.id, [d for items in saved.values() for d in items or []]))
+                    else:
+                        note = "Refreshed, but the saved results of another connector are missing, so the graph was not rebuilt."
+                    config.sources = [status if s.source == key else s for s in config.sources or []] or [status]
+                else:
+                    note = f"Could not refresh {SPECS[key].label}: {status.detail}"
         except Exception as exc:  # fail closed: what was saved stays, nothing half-written is shown
             logger.error("config.refresh_failed", configuration_id=config.id, connector=key, error=type(exc).__name__)
             note = f"Refreshing {SPECS[key].label} failed unexpectedly. See the service log."

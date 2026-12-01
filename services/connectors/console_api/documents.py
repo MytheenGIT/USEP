@@ -30,6 +30,15 @@ def model_for(source: str, source_type: str) -> type[SourceDocument]:
     }[source]
 
 
+def merge_documents(saved: list[SourceDocument], changed: list[SourceDocument]) -> list[SourceDocument]:
+    """The saved documents with the changed ones swapped in (same object) or added (new object). A read that
+    starts from a cursor returns only what changed since the last one, so it must not replace what was saved.
+    An object removed at the source stays until the configuration is read in full again (Edit and resubmit)."""
+    merged = {(d.source_type, d.source_object_id): d for d in saved}
+    merged.update({(d.source_type, d.source_object_id): d for d in changed})
+    return list(merged.values())
+
+
 def dump_documents(documents: list[SourceDocument]) -> list[dict]:
     return [d.model_dump(mode="json") for d in documents]
 

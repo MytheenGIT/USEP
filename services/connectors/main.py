@@ -16,6 +16,8 @@ from console_api.errors import ConsoleError, console_error_handler
 from console_api.processor import ConfigProcessor
 from console_api.routes import router as console_router
 from console_api.scheduler_store import SchedulerSettingsStore
+from console_api.scheduling import ConsoleScheduler
+from console_api.validation import SPECS
 from common.infisical import InfisicalClient, VaultSettings
 from console_api.secrets_store import SecretStore, VaultSecretStore
 from console_api.store import ConfigurationStore
@@ -49,11 +51,18 @@ def create_app() -> FastAPI:
         app.state.processor = ConfigProcessor(
             settings, app.state.store, app.state.audit, app.state.secrets, container.new_sync_service, container.runtime_for
         )
+        app.state.console_scheduler = ConsoleScheduler(
+            app.state.store, app.state.processor, app.state.secrets, str(settings.tenant_id)
+        )
         app.state.background_tasks = set()
         await container.check_object_store()  # fail fast: nothing is fetched if it could not be stored
         await container.init_db()  # cursors, data keys and the audit trail live here: no database, no start
         await container.sync_service.refresh_scopes()  # e.g. every GitLab repository the token's user is a member of
         container.scheduler.start()
+        # The Settings page's schedule: what the admin saved there is what runs, with no change to the server.
+        enabled, cron = await app.state.scheduler_settings.get(settings.tenant_id, list(SPECS))
+        app.state.console_scheduler.apply(enabled, cron)
+        app.state.console_scheduler.start()
         await app.state.audit.record(AuditEvent(
             source="service", action="service.start", status="success", at=datetime.now(UTC),
             details={"version": APP_VERSION, "sources": container.source_overview() if callable(container.source_overview) else None,
@@ -61,6 +70,7 @@ def create_app() -> FastAPI:
         ))
         yield
         await app.state.audit.record(AuditEvent(source="service", action="service.stop", status="success", at=datetime.now(UTC)))
+        app.state.console_scheduler.shutdown()
         container.scheduler.shutdown()
         await container.aclose()
 

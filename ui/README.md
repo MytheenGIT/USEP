@@ -97,13 +97,13 @@ The graph page is lazy-loaded so Cytoscape stays out of the first bundle. To add
 | `POST /api/configurations/{id}/connectors` | body `{connectors: {...}}` with only the new connectors; returns the configuration as `processing`. 422 if one is already in it, 409 if it is not ready |
 | `POST /api/configurations` | body `{name, connectors: {jira?, confluence?, gitlab?, figma?}}`, each used connector with `enabled: true` (Jira: `project_keys`, `jql_queries`. GitLab: `project_paths`, `all_member_projects`, `auth_method`, `ssh_key`. GitHub: `repositories`, same options. ServiceNow: `email` is the username, `api_token` the password, `tables`, `encoded_query`); 201 or 422 with `fields` keyed `name`, `connectors`, `<connector>.<field>` |
 | `GET /api/configurations/{id}/graph` | graph; 409 until `status` is `ready` |
-| `GET /api/settings/scheduler`, `PUT /api/settings/scheduler` | `{enabled, cron: {<connector>: "<5-field cron>"}}`, one row per tenant in Postgres; 422 with `fields` keyed `cron.<connector>` for a bad expression. Stored only: not yet read by the scheduler service (O-18 / ADR-036) |
+| `GET /api/settings/scheduler`, `PUT /api/settings/scheduler` | `{enabled, cron: {<connector>: "<5-field cron>"}}`, one row per tenant in Postgres; 422 with `fields` keyed `cron.<connector>` for a bad expression. The service applies it at once and again after a restart: at each time every ready configuration is refreshed for that connector, reading only what changed |
 
 The connector fields and the rules for secrets and typed hosts are in `services/connectors/README.md`. `status`: `submitted | processing | ready | failed`. `ready` means every connector that was switched on was read; a failed selected source makes the configuration `failed` with no graph. A connector that was not switched on is not part of the configuration.
 Errors: `{code, message, trace_id, fields?}`.
 
 ## Security notes
-- The token is kept in memory only (a reload signs out). The theme choice and, until the scheduler service exists, the Settings page's scheduler choices are stored in the browser (not shared between admins or machines, and not applied to any run). The API enforces auth, tenant isolation and URL validation; the UI checks (https only, no credentials in URLs, length limits) are for feedback, not control.
+- The token is kept in memory only (a reload signs out). Only the theme choice is stored in the browser. The API enforces auth, tenant isolation and URL validation; the UI checks (https only, no credentials in URLs, length limits) are for feedback, not control.
 - Tokens typed into the form are write-only: sent over the API, never returned or logged, and held only in memory for the run unless the server's secrets vault is on (then they are kept there, so Refresh works without typing them again); the form is cleared after submit. The server guards typed hosts (https only, no private addresses unless allowed).
 - Real login should be OIDC/SSO; the mock credentials must never be reused.
 

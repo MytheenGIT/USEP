@@ -1,8 +1,7 @@
-"""Postgres-backed storage for the Settings page's scheduler choices (one row per tenant).
+"""Postgres-backed storage and validation for the Settings page's scheduler choices (one row per tenant).
 
-Not yet read by ``IngestionScheduler``: that still runs on the static, env-configured
-``config.SchedulerSettings`` (see O-18, ADR-036 not yet written). This is the admin-facing
-storage and validation for the Settings page only.
+``ConsoleScheduler`` reads them at start-up and after every save, and runs the schedule they describe. They are
+separate from ``IngestionScheduler``, which runs the sources set in ``.env`` on the static ``config.SchedulerSettings``.
 """
 
 from __future__ import annotations
@@ -11,10 +10,10 @@ import uuid
 from datetime import UTC, datetime
 
 from apscheduler.triggers.cron import CronTrigger
-from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from db.models import SchedulerSettingsRow
+from db.ports_sql import _insert
 
 DEFAULT_CRON = "0 * * * *"  # once an hour, on the hour
 
@@ -62,7 +61,7 @@ class SchedulerSettingsStore:
     async def save(self, tenant_id: uuid.UUID, enabled: bool, cron: dict[str, str]) -> None:
         async with self._session_factory() as session:
             now = datetime.now(UTC)
-            stmt = insert(SchedulerSettingsRow).values(tenant_id=tenant_id, enabled=enabled, cron=cron, updated_at=now)
+            stmt = _insert(session, SchedulerSettingsRow).values(tenant_id=tenant_id, enabled=enabled, cron=cron, updated_at=now)
             stmt = stmt.on_conflict_do_update(
                 index_elements=[SchedulerSettingsRow.tenant_id],
                 set_={"enabled": enabled, "cron": cron, "updated_at": now},

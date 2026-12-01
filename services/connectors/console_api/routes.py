@@ -242,6 +242,7 @@ async def save_scheduler_settings(
         raise ConsoleError(422, "validation_failed", "Check the highlighted fields", errors)
     settings = request.app.state.settings
     await request.app.state.scheduler_settings.save(settings.tenant_id, payload.enabled, cron)
+    request.app.state.console_scheduler.apply(payload.enabled, cron)  # takes effect now, no restart
     await _audit(request, "settings.scheduler.save", "success", session.username, enabled=payload.enabled)
     return SchedulerSettings(enabled=payload.enabled, cron=cron)
 

@@ -29,6 +29,8 @@ class Credentials:
 
 
 class SecretStore:
+    persistent = False  # dropped after a run, so a scheduled read cannot use what was typed
+
     def __init__(self) -> None:
         self._items: dict[str, dict[str, Credentials]] = {}
 
@@ -44,6 +46,8 @@ class SecretStore:
 
 
 class VaultSecretStore:
+    persistent = True  # kept, so a scheduled read can use what was typed
+
     def __init__(self, client: InfisicalClient, path: str) -> None:
         self._client = client
         self._path = path

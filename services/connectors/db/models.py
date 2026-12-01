@@ -116,8 +116,7 @@ class AuditEventRow(Base):
 
 class SchedulerSettingsRow(Base):
     """The admin's scheduler choices from the Settings page (Settings > Scheduler): whether automatic
-    updates are on, and a cron expression per connector. One row per tenant. Not yet read by
-    ``IngestionScheduler`` (O-18 is still open): this is storage and display only for now."""
+    updates are on, and a cron expression per connector. One row per tenant. ``ConsoleScheduler`` runs it."""
 
     __tablename__ = "console_scheduler_settings"
 

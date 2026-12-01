@@ -147,7 +147,7 @@ function SchedulerPanel({ initial, onSaved }: { initial: SchedulerSettings; onSa
     <div className="settings-grid">
       <Card title="Scheduler" className="settings-card">
         <p className="muted">Choose how often the platform re-reads each source so the knowledge graph stays up to date.</p>
-        {!usingMock && <p className="muted small">Saved, but not applied to any run yet: the scheduler service does not read these choices (ADR-036 is still open).</p>}
+        {!usingMock && <p className="muted small">Applies as soon as you save, to every ready connector. At each time the source is read again and only what changed since the last read is fetched. A connector with a typed-in token is refreshed only while the secrets vault is on.</p>}
         <div className="settings-switch">
           <Switch label="Update sources automatically" hint="When off, a source is only read when you start a run yourself." checked={draft.enabled} onChange={(enabled) => setDraft({ ...draft, enabled })} />
         </div>
