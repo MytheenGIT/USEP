@@ -32,8 +32,8 @@ class BedrockLLM:
         if not model_id:
             raise ValueError("a Bedrock model ID is required (USEP_LLM_MODEL)")
         if client is None:
-            import boto3  # type: ignore[import-untyped]  # no stubs; imported here so tests and offline use need no AWS client
-            from botocore.config import Config  # type: ignore[import-untyped]
+            import boto3  # imported here so tests and offline use need no AWS client; pyproject ignores its missing stubs
+            from botocore.config import Config
 
             # the reply is not streamed: wait long enough for the largest max_tokens_for cap (as the Anthropic adapter
             # does), and do not resend a generation that timed out, since each attempt is generated and billed again
