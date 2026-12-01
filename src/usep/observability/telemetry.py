@@ -25,6 +25,7 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
 from usep.core.errors import frames_only
 from usep.ingestion.sensitive.detector import detect
+from usep.observability import context
 from usep.observability.log import ALLOWED_FIELDS, WITHHELD, safe_value
 
 EXPORT_TIMEOUT_S = 2  # per export call, in seconds
@@ -76,9 +77,17 @@ class RedactingLoggingHandler(LoggingHandler):
     """OTLP log handler that sends a redacted copy, so other handlers still see the original record."""
 
     def emit(self, record: logging.LogRecord) -> None:
-        copy = logging.makeLogRecord(dict(vars(record)))
+        copy = _otlp_copy(record)
         if OtlpRedaction().filter(copy):
             super().emit(copy)
+
+
+def _otlp_copy(record: logging.LogRecord) -> logging.LogRecord:
+    """A copy of `record` carrying the bound context ids, so Loki can join on tenant_id and run_id."""
+    copy = logging.makeLogRecord(dict(vars(record)))
+    for key, value in context.current().items():
+        copy.__dict__.setdefault(key, value)
+    return copy
 
 
 def setup(*, service: str, version: str, component: str, environment: str) -> Callable[[], None]:

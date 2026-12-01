@@ -233,3 +233,168 @@ def test_a_plain_whole_float_keeps_its_hash_so_records_sealed_before_stay_valid(
         evidence_ref=None, details={"cost_usd": 2.0},
     )  # fmt: skip
     assert b'"cost_usd":2.0' in canonical_bytes(record)
+
+
+def test_the_otlp_copy_carries_the_bound_context_ids_and_leaves_the_original_alone() -> None:
+    from usep.observability import context
+    from usep.observability.telemetry import _otlp_copy
+
+    record = logging.LogRecord("usep.t", logging.INFO, __file__, 1, "hello", None, None)
+    tenant = str(uuid4())
+    with context.bind(tenant_id=tenant):
+        copy = _otlp_copy(record)
+    assert copy.__dict__["tenant_id"] == tenant
+    assert "tenant_id" not in record.__dict__
+
+
+def test_a_content_hash_that_is_not_a_sha256_digest_is_still_refused() -> None:
+    with pytest.raises(ValueError):
+        check_details({"content_hash": "4111 1111 1111 1111 " + "x" * 40})
+
+
+class _QueryLog:
+    def __init__(self) -> None:
+        self.queried: list[object] = []
+
+    def open_incident_for(self, correlation_id: object) -> None:
+        self.queried.append(correlation_id)
+        return None
+
+    def create(self, fields: object) -> str:
+        return "sys_id"
+
+    def resolve(self, sys_id: object, note: object) -> None:
+        pass
+
+
+def _alert(fingerprint: object) -> dict:
+    return {"fingerprint": fingerprint, "status": "firing", "labels": {}, "annotations": {}}
+
+
+def test_a_bad_fingerprint_is_refused_alone_and_never_queried() -> None:
+    from usep.observability.paging import ServiceNowConfig, _handle_payload
+
+    config = ServiceNowConfig("https://x.example", "u", "p")
+    client = _QueryLog()
+    actions = _handle_payload({"alerts": [_alert("x^ORa=b"), _alert("9f2c1a7e03b4d5e6")]}, client, config)
+    assert actions == ["refused", "created"]  # the valid alert in the same webhook is still processed
+    assert client.queried == ["9f2c1a7e03b4d5e6"]
+
+
+def test_a_null_or_non_string_fingerprint_is_refused_not_turned_into_text() -> None:
+    from usep.observability.paging import ServiceNowConfig, _handle_payload
+
+    config = ServiceNowConfig("https://x.example", "u", "p")
+    for bad in (None, 0, False, [], {}):
+        client = _QueryLog()
+        assert _handle_payload({"alerts": [_alert(bad)]}, client, config) == ["refused"], bad
+        assert client.queried == [], bad
+    assert _handle_payload({"alerts": [{"status": "firing"}]}, _QueryLog(), config) == ["skipped"]
+
+
+def test_a_sealed_ingestion_record_keeps_its_content_digest_and_old_records_keep_their_hash() -> None:
+    from datetime import UTC, datetime
+
+    from usep.ingestion import audit_chain
+    from usep.ingestion.ports.audit import AuditEvent
+
+    at = datetime(2026, 12, 1, tzinfo=UTC)
+    with_digest = AuditEvent(
+        source="jira", action="object.imported", status="ok", at=at, details={"object_id": "P-1"},
+        content_hash="a" * 64,
+    )  # fmt: skip
+    without = AuditEvent(source="jira", action="object.skipped_unchanged", status="ok", at=at, details={})
+    sealed = audit_chain.seal(uuid4(), None, with_digest, "1.0", None)
+    plain = audit_chain.seal(uuid4(), None, without, "1.0", None)
+
+    assert sealed["details"]["content_hash"] == "a" * 64
+    assert "content_hash" not in plain["details"]
+    assert audit_chain.verify([sealed])
+
+
+def test_the_production_seal_withholds_a_refused_object_id() -> None:
+    from datetime import UTC, datetime
+
+    from usep.ingestion import audit_chain
+    from usep.ingestion.ports.audit import AuditEvent
+
+    event = AuditEvent(
+        source="jira",
+        action="object.imported",
+        status="ok",
+        at=datetime(2026, 12, 1, tzinfo=UTC),
+        details={"object_id": " ".join(f"word{i}" for i in range(12))},
+    )  # more words than the rules allow
+    sealed = audit_chain.seal(uuid4(), None, event, "1.0", None)
+    assert sealed["details"]["object_id"] == "withheld"
+    assert audit_chain.verify([sealed])
+
+
+class _RecordingConnection:
+    def __init__(self) -> None:
+        self.statements: list[tuple[str, tuple]] = []
+
+    def transaction(self):
+        class _Tx:
+            async def __aenter__(self):
+                return None
+
+            async def __aexit__(self, *exc):
+                return False
+
+        return _Tx()
+
+    async def execute(self, sql, params=()):
+        self.statements.append((sql, tuple(params)))
+
+
+async def test_a_partial_rollup_deletes_nothing_and_upserts_on_the_full_key() -> None:
+    import datetime as dt
+
+    from usep.observability.rollup import DailyRow, store
+
+    day = dt.date(2026, 11, 30)
+    connection = _RecordingConnection()
+    await store(
+        connection, [DailyRow(day=day, metric="usep_http_requests_total", labels={"tenant": "A"}, value=5.0)]
+    )
+
+    assert not [sql for sql, _ in connection.statements if sql.startswith("DELETE")]  # no series is erased
+    ((sql, _),) = connection.statements
+    assert "ON CONFLICT (day, metric, labels)" in sql
+
+
+async def test_a_checkpoint_is_refused_for_a_chain_with_a_broken_link() -> None:
+    import dataclasses
+
+    from tests.fakes.audit_store import InMemoryAuditStore
+    from tests.fakes.clock import FakeClock
+
+    from usep.observability.audit import AuditChainBrokenError, AuditPhase, AuditWriter, RecordStatus
+    from usep.observability.verify_cli import make_checkpoint
+
+    store = InMemoryAuditStore()
+    tenant = uuid4()
+    writer = AuditWriter(store, tenant_id=tenant, clock=FakeClock(), actor="svc", component="C-01")
+    await writer.write(action="a", phase=AuditPhase.EVENT, status=RecordStatus.OK)
+    store.rows[0] = dataclasses.replace(store.rows[0], record_hash="0" * 64)  # tampered after sealing
+
+    with pytest.raises(AuditChainBrokenError):
+        await make_checkpoint(store, tenant, b"k" * 40)
+
+
+def test_a_secret_shaped_detail_key_is_withheld_and_not_stored_or_logged() -> None:
+    from datetime import UTC, datetime
+
+    from usep.ingestion.ports.audit import AuditEvent
+    from usep.observability.audit import screen_details
+
+    secret_key = "AKIA" + "IOSFODNN7EXAMPLE" + "-key"  # SYNTHETIC: the key itself is the secret
+    event = AuditEvent(
+        source="jira", action="a", status="ok", at=datetime(2026, 12, 1, tzinfo=UTC),
+        details={secret_key: "x", "object_id": "PROJ-1"},
+    )  # fmt: skip
+    storable = screen_details(event, str(uuid4()))
+    assert secret_key not in storable
+    assert secret_key not in str(storable)
+    assert storable["object_id"] == "PROJ-1"

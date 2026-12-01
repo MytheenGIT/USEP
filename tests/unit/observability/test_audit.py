@@ -299,3 +299,94 @@ async def test_after_a_secondary_failure_writes_stop_instead_of_forking() -> Non
 
     verify_chain(await secondary.list_for_tenant(TENANT))  # the secondary has no gap
     assert len(await secondary.list_for_tenant(TENANT)) == 1
+
+
+@pytest.mark.asyncio
+async def test_an_import_whose_id_the_rules_refuse_is_still_recorded_with_a_digest() -> None:
+    store = InMemoryAuditStore()
+    event = AuditEvent(
+        source="jira",
+        action="object.imported",
+        status="ok",
+        at=FakeClock().now(),
+        details={"object_id": " ".join(f"word{i}" for i in range(12))},  # more words than the rules allow
+    )
+
+    await _writer(store).record(event)
+
+    (row,) = store.rows
+    assert row.details["object_id"] == "withheld"  # no digest of the refused value is kept
+    verify_chain(store.rows)
+
+
+@pytest.mark.asyncio
+async def test_a_digest_on_the_event_is_sealed_as_content_hash_even_if_the_detector_would_match_it() -> None:
+    digest = "4111111111111111" + "a" * 48  # SYNTHETIC: a Luhn-valid test number inside a hex digest
+    store = InMemoryAuditStore()
+    event = AuditEvent(
+        source="jira",
+        action="object.imported",
+        status="ok",
+        at=FakeClock().now(),
+        details={"object_id": "PROJ-1"},
+        content_hash=digest,
+    )
+
+    await _writer(store).record(event)
+
+    (row,) = store.rows
+    assert row.details["content_hash"] == digest
+    verify_chain(store.rows)
+
+
+@pytest.mark.asyncio
+async def test_a_digest_shaped_secret_under_details_is_withheld_not_stored() -> None:
+    store = InMemoryAuditStore()
+    event = AuditEvent(
+        source="jira",
+        action="object.imported",
+        status="ok",
+        at=FakeClock().now(),
+        details={"content_hash": "4111111111111111" + "a" * 48},  # SYNTHETIC
+    )
+
+    await _writer(store).record(event)
+
+    (row,) = store.rows
+    assert row.details["content_hash"] == "withheld"
+
+
+@pytest.mark.asyncio
+async def test_a_withheld_detail_is_counted_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    from usep.observability import audit as audit_module
+
+    counted: list[str] = []
+    monkeypatch.setattr(audit_module, "_count", lambda name, **labels: counted.append(name))
+    store = InMemoryAuditStore()
+    event = AuditEvent(
+        source="jira",
+        action="object.imported",
+        status="ok",
+        at=FakeClock().now(),
+        details={"object_id": " ".join(f"word{i}" for i in range(12))},
+    )
+
+    await _writer(store).record(event)
+
+    assert counted == ["usep_audit_withheld_total"]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_import_record_is_counted_and_still_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    from usep.observability import audit as audit_module
+
+    counted: list[str] = []
+    monkeypatch.setattr(audit_module, "_count", lambda name, **labels: counted.append(name))
+    event = AuditEvent(
+        source="jira", action="bad action", status="ok", at=FakeClock().now(), details={"object_id": "PROJ-1"}
+    )
+
+    with pytest.raises(ValueError):
+        await _writer(InMemoryAuditStore()).record(event)
+
+    assert counted == ["usep_audit_write_failures_total"]

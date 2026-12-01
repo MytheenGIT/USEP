@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import hashlib
 import json
+import logging
 import math
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -25,11 +26,27 @@ from usep.core.clock import Clock
 from usep.core.ids import new_id
 from usep.ingestion.ports.audit import AuditEvent
 from usep.ingestion.sensitive.detector import detect
-from usep.observability.metrics import Metrics
+from usep.observability.metrics import Metrics, default
 
 GENESIS_HASH = "0" * 64
 SCHEMA_VERSION = "1"
+logger = logging.getLogger(__name__)
+_catalogue: Metrics | None = None
 _KEY = re.compile(r"^[a-z][a-z0-9_.]{0,63}$")
+
+
+def _count(name: str, **labels: str) -> None:
+    """Count one audit event. Telemetry must never change the record, so a failed metric is only logged."""
+    global _catalogue  # noqa: PLW0603 - one catalogue per process
+    try:
+        if _catalogue is None:
+            _catalogue = default()
+        _catalogue.add(name, 1, **labels)
+    except Exception:  # noqa: BLE001 - see above
+        logger.warning("withheld metric skipped")
+
+
+_SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9_.:@/+=-]{1,128}$")  # status values and reason codes
 _MAX_TEXT = 256
 _MAX_WORDS = 8  # heuristic: prose has more words; the detector is the real guard
@@ -213,6 +230,38 @@ def replay(
     return [r for r in sorted(records, key=lambda r: r.chain_seq) if r.run_id == run_id]
 
 
+def screen_details(event: AuditEvent, tenant: str) -> dict[str, Any]:
+    """The event's details as they may be stored. A value the rules refuse becomes "withheld" (counted, and logged by
+    key only). The digest is not included: it travels in its own field or, for the file, S3 and Postgres backends, in
+    `stored_details`."""
+    storable: dict[str, Any] = {}
+    for index, (key, value) in enumerate({**event.details, "source": event.source}.items()):
+        if not _KEY.fullmatch(key):
+            # The key may be the secret itself, so a refused key is replaced by a numbered placeholder, not kept.
+            key, value = f"withheld_{index}", "withheld"  # noqa: PLW2901 - replace the refused pair
+            logger.warning("audit detail withheld", extra={"outcome": key})
+            _count("usep_audit_withheld_total", tenant=tenant)
+        else:
+            try:
+                check_details({key: value})
+            except ValueError:
+                value = "withheld"  # noqa: PLW2901 - replace the refused value
+                logger.warning(
+                    "audit detail withheld", extra={"outcome": key}
+                )  # the key only, never the value
+                _count("usep_audit_withheld_total", tenant=tenant)
+        storable[key] = value
+    return storable
+
+
+def stored_details(event: AuditEvent, tenant: str) -> dict[str, Any]:
+    """`screen_details` plus the digest, for backends that store the details as the record."""
+    details = screen_details(event, tenant)
+    if event.content_hash is not None:
+        details["content_hash"] = event.content_hash
+    return details
+
+
 class AuditWriter:
     """Appends records to one tenant's chain in one store."""
 
@@ -228,6 +277,9 @@ class AuditWriter:
         metrics: Metrics | None = None,
     ) -> None:
         """Bind the chain's tenant, the actor writing it and the component it belongs to."""
+        for name, value in (("actor", actor), ("component", component), ("version", version)):
+            if not _IDENTIFIER.fullmatch(value):  # fail at startup, not on every import (silent audit gap)
+                raise ValueError(f"audit {name} must be a plain identifier")
         self._metrics = metrics
         self._store = store
         self._tenant_id = tenant_id
@@ -251,9 +303,19 @@ class AuditWriter:
         evidence_ref: str | None = None,
         details: Mapping[str, Any] | None = None,
         at: datetime | None = None,
+        content_hash: str | None = None,
     ) -> ChainRecord:
-        """Append one record. Raises `AuditWriteError` if the store refuses it."""
+        """Append one record. Raises `AuditWriteError` if the store refuses it.
+
+        `content_hash` is a SHA-256 digest of the stored object. It is checked as a digest, not by the detector,
+        and it is sealed into the record's details. Only this parameter can carry a digest, not `details`.
+        """
         check_details(details or {})
+        if content_hash is not None and not _SHA256_HEX.fullmatch(content_hash):
+            raise ValueError("audit content_hash must be a SHA-256 hex digest")
+        sealed = dict(details or {})
+        if content_hash is not None:
+            sealed["content_hash"] = content_hash
         when = at or self._clock.now()
         if when.tzinfo is None:
             # A naive time is read in the host's zone when hashed, so the hash would differ per host.
@@ -290,7 +352,7 @@ class AuditWriter:
                     run_id=run_id,
                     trace_id=trace_id,
                     evidence_ref=evidence_ref,
-                    details=dict(details or {}),
+                    details=sealed,
                 )
                 record = replace(unsealed, record_hash=hash_record(unsealed))
                 await self._store.append(record)
@@ -303,14 +365,25 @@ class AuditWriter:
         return record
 
     async def record(self, event: AuditEvent) -> None:
-        """`AuditPort` adapter: write an ingestion audit event as an event record."""
-        await self.write(
-            action=event.action,
-            phase=AuditPhase.EVENT,
-            status=event.status,
-            at=event.at,
-            details={**event.details, "source": event.source},
-        )
+        """`AuditPort` adapter: write an ingestion audit event as an event record.
+
+        A detail value the rules refuse (a source object id that looks like a secret or personal data, or is
+        too long) is stored as the marker "withheld" instead of refusing the whole record. Refusing would leave
+        the import with no record in the chain (OB-10: no audit, no action). No digest of the value is kept:
+        a digest of a low-entropy identifier can be reversed by enumeration.
+        """
+        try:
+            await self.write(
+                action=event.action,
+                phase=AuditPhase.EVENT,
+                status=event.status,
+                at=event.at,
+                details=screen_details(event, str(self._tenant_id)),
+                content_hash=event.content_hash,
+            )
+        except ValueError:  # a refused record (a bad action, status or time): counted, then raised as before
+            _count("usep_audit_write_failures_total", tenant=str(self._tenant_id), location="import")
+            raise
 
 
 async def guarded[T](

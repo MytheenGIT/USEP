@@ -231,7 +231,7 @@ async def test_a_failing_audit_sink_does_not_hide_a_failed_write() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_refused_import_audit_never_raises_after_the_object_is_published() -> None:
+async def test_a_refused_import_audit_is_reported_as_failed_not_written() -> None:
     writer, _, _, event_bus, _, audit = _writer()
 
     async def refused_record(event) -> None:
@@ -241,7 +241,8 @@ async def test_a_refused_import_audit_never_raises_after_the_object_is_published
 
     result = await writer.write("jira", "PROJ-1", {"summary": "s", **_envelope()})
 
-    assert result.outcome == "written"
+    assert result.outcome == "failed"
+    assert event_bus.published == []  # nothing published, so a retry resumes instead of being skipped
 
 
 @pytest.mark.asyncio
@@ -258,3 +259,43 @@ async def test_an_audit_store_outage_after_publish_is_reported_as_failed() -> No
     result = await writer.write("jira", "PROJ-1", {"summary": "s", **_envelope()})
 
     assert result.outcome == "failed"
+
+
+@pytest.mark.asyncio
+async def test_a_publish_failure_after_the_import_audit_leaves_a_failed_record_not_a_silent_success() -> None:
+    writer, _, _, event_bus, _, audit = _writer()
+
+    async def broken_publish(event) -> None:
+        raise RuntimeError("bus down")
+
+    event_bus.publish_raw = broken_publish  # type: ignore[method-assign]
+
+    result = await writer.write("jira", "PROJ-1", {"summary": "s", **_envelope()})
+
+    assert result.outcome == "failed"
+    assert [e.action for e in audit.entries][
+        -1
+    ] == "object.failed"  # the failure is the last word in the chain
+    actions = [e.action for e in audit.entries]
+    assert actions == ["object.imported", "object.failed"]  # the record is first; the failure is last
+
+
+@pytest.mark.asyncio
+async def test_a_refused_import_record_leaves_the_object_unmarked_so_a_retry_records_it() -> None:
+    writer, _, _, _, _, audit = _writer()
+    original = audit.record
+
+    async def refuse_only_the_import(event) -> None:
+        if event.action == "object.imported":
+            raise ValueError("audit detail rejected")
+        await original(event)
+
+    audit.record = refuse_only_the_import  # type: ignore[method-assign]
+    first = await writer.write("jira", "PROJ-1", {"summary": "s", **_envelope()})
+    assert first.outcome == "failed"
+
+    audit.record = original  # type: ignore[method-assign]
+    second = await writer.write("jira", "PROJ-1", {"summary": "s", **_envelope()})
+
+    assert second.outcome == "written"  # not skipped as unchanged: the object was never marked
+    assert "object.imported" in [e.action for e in audit.entries]

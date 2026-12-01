@@ -1,5 +1,5 @@
 -- Daily rollup of metrics for the 13-month retention class (decision 4; HLD Table 9; OBS 8). One row per
--- metric, label set and day. Written by usep.observability.rollup from Prometheus; never updated in place.
+-- metric, label set and day. Written by usep.observability.rollup from Prometheus, upserted on that key; never deleted.
 CREATE TABLE IF NOT EXISTS metric_daily (
     day     date             NOT NULL,
     metric  text             NOT NULL,

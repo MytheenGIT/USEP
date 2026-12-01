@@ -28,6 +28,7 @@ import base64
 import hmac
 import json
 import os
+import re
 import threading
 import urllib.error
 import urllib.parse
@@ -217,7 +218,10 @@ def _handle_payload(
     """Process one Alertmanager webhook. Returns one action per alert (created, exists, resolved, skipped)."""
     actions: list[str] = []
     for alert in payload.get("alerts", []):
-        fingerprint = str(alert.get("fingerprint", ""))
+        fingerprint = alert.get("fingerprint", "")
+        if not _valid_fingerprint(fingerprint):
+            actions.append("refused")  # never queried: a bad value must not reach the ServiceNow query
+            continue
         if not fingerprint:
             actions.append("skipped")
             continue
@@ -236,12 +240,24 @@ def _handle_payload(
     return actions
 
 
+_FINGERPRINT = re.compile(r"^[A-Za-z0-9_-]{1,64}$")  # no ServiceNow query operators (^, =) or spaces
+
+
 def _is_alertmanager_payload(payload: object) -> bool:
-    """An object whose `alerts` is a list of objects, as Alertmanager sends."""
+    """An object whose `alerts` is a list of objects, as Alertmanager sends. Each fingerprint is checked alert by
+    alert in `_handle_payload`, so one bad alert does not drop the others."""
     if not isinstance(payload, dict):
         return False
     alerts = payload.get("alerts", [])
     return isinstance(alerts, list) and all(isinstance(alert, dict) for alert in alerts)
+
+
+def _valid_fingerprint(fingerprint: object) -> bool:
+    """An absent (read as "") or empty fingerprint is skipped later. Any other value must be a plain token,
+    so a null, 0 or [] is refused here rather than turned into the string "None" or "0" later."""
+    return fingerprint == "" or (
+        isinstance(fingerprint, str) and _FINGERPRINT.fullmatch(fingerprint) is not None
+    )
 
 
 def make_handler(

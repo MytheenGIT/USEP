@@ -33,6 +33,8 @@ SPEC: Final[dict[str, tuple[str, frozenset[str]]]] = {
     "usep_http_requests_total": ("counter", frozenset({"tenant", "service", "outcome"})),
     # PROPOSED: audit write failures, by location (primary or secondary).
     "usep_audit_write_failures_total": ("counter", frozenset({"tenant", "location"})),
+    # PROPOSED: detail values replaced by "withheld" because they matched a secret or personal-data shape.
+    "usep_audit_withheld_total": ("counter", frozenset({"tenant"})),
     # PROPOSED, read by the static alerts. Each needs its emitter before the alert can fire.
     "usep_audit_chain_verify_failures_total": ("counter", frozenset({"tenant"})),
     "usep_evidence_store_up": ("gauge", frozenset({"tenant"})),

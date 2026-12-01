@@ -75,14 +75,13 @@ def collect(base_url: str, day: dt.date) -> list[DailyRow]:
 
 
 async def store(connection: Any, rows: Sequence[DailyRow]) -> int:
-    """Replace the given days' rows. Idempotent: rerunning a day gives the same rows."""
-    days = sorted({row.day for row in rows})
+    """Upsert each row on its key (day, metric, labels). Idempotent: rerunning a day gives the same rows.
+    Nothing is deleted, so a series missing from a partial Prometheus answer keeps its stored value."""
     async with connection.transaction():
-        for day in days:
-            await connection.execute("DELETE FROM metric_daily WHERE day = %s", (day,))
         for row in rows:
             await connection.execute(
-                "INSERT INTO metric_daily (day, metric, labels, value) VALUES (%s, %s, %s, %s)",
+                "INSERT INTO metric_daily (day, metric, labels, value) VALUES (%s, %s, %s, %s) "
+                "ON CONFLICT (day, metric, labels) DO UPDATE SET value = EXCLUDED.value",
                 (row.day, row.metric, json.dumps(dict(row.labels), sort_keys=True), row.value),
             )
     return len(rows)

@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from usep.observability.audit import AuditStorePort
+from usep.observability.audit import AuditStorePort, verify_chain
 from usep.observability.metrics import Metrics
 from usep.observability.verify import VerifyResult, run_verify, sign_checkpoint
 
@@ -44,8 +44,12 @@ def checkpoint_key(environ: dict[str, str] | None = None) -> bytes:
 
 
 async def make_checkpoint(store: AuditStorePort, tenant_id: UUID, key: bytes) -> dict[str, Any]:
-    """Sign the tenant's current chain head. The result holds no key."""
-    return sign_checkpoint(tenant_id, await store.list_for_tenant(tenant_id), key)
+    """Sign the tenant's current chain head. The result holds no key. Refuses a chain with a broken link, so a
+    checkpoint never blesses one. A truncated chain still verifies on its own, so this does not catch deletion of
+    the newest records; only a copy kept outside the database does (see write_worm_batch)."""
+    records = await store.list_for_tenant(tenant_id)
+    verify_chain(records)
+    return sign_checkpoint(tenant_id, records, key)
 
 
 def save_checkpoint(checkpoint: Mapping[str, Any], out: Path) -> None:

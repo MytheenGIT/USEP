@@ -42,14 +42,6 @@ def _metrics() -> Metrics:
     return _catalogue
 
 
-def count_audit_refusal(tenant: str) -> None:
-    """Count an import whose audit record was refused, so the gap shows on a dashboard, not only in logs."""
-    try:
-        _metrics().add("usep_audit_write_failures_total", 1, tenant=tenant, location="import")
-    except Exception:  # noqa: BLE001 - telemetry must never change the write's result
-        logger.warning("audit refusal metric skipped")
-
-
 def _count_quarantine(tenant: str, source: str, reason: str) -> None:
     """Count a quarantine. Telemetry must never change the write's result, so a bad label is only logged."""
     try:
