@@ -49,7 +49,8 @@ async def test_fetch_scope_returns_work_items_repositories_and_pull_requests() -
     repo = by_type[("repository", "r1")]
     assert repo.title == "checkout" and repo.source_url == f"{BASE}/checkout/_git/checkout"
     pr = by_type[("pull_request", "5")]
-    assert pr.title == "Fix retry" and pr.content == "see PAY-12" and pr.source_version == "abc123"
+    assert pr.title == "Fix retry" and pr.content == "see PAY-12"
+    assert repo.source_version is None and pr.source_version is None  # a branch or commit id must never become the cursor
 
 
 async def test_one_bad_work_item_batch_is_an_object_error_not_a_failed_scope() -> None:
@@ -77,3 +78,15 @@ async def test_check_reports_missing_projects() -> None:
 
     missing = await _connector(handler, projects=["checkout", "ghost"]).check()
     assert not missing.ok and "ghost" in missing.detail
+
+
+async def test_a_project_name_with_a_slash_or_space_is_quoted_in_the_url() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.raw_path.decode())
+        return httpx.Response(200, json={"value": []})
+
+    client = AdoClient(BASE, "pat", transport=httpx.MockTransport(handler))
+    await client.list_repositories("Checkout / Payments")
+    assert seen and "/Checkout%20%2F%20Payments/" in seen[0] and "/Checkout / Payments/" not in seen[0]

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from urllib.parse import quote
+
 import base64
 
 import httpx
@@ -34,24 +36,24 @@ class AdoClient(BaseAPIClient):
         """Every work item id in the project. The API has no plain "list all work items" endpoint,
         so this runs a WIQL query that selects every id (WIQL caps a single query at 20000 results)."""
         wiql = {"query": "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project ORDER BY [System.Id]"}
-        result = await self.post_json(f"/{project}/_apis/wit/wiql?api-version=7.0", json=wiql)
+        result = await self.post_json(f"/{quote(project, safe='')}/_apis/wit/wiql?api-version=7.0", json=wiql)
         return [item["id"] for item in result.get("workItems", [])]
 
     async def get_work_items_batch(self, project: str, ids: list[int]) -> list[dict]:
         """Full records for up to 200 ids (the API's own limit per call)."""
         joined = ",".join(str(i) for i in ids)
-        result = await self.get_json(f"/{project}/_apis/wit/workitems", params={"ids": joined, "api-version": "7.0", "$expand": "all"})
+        result = await self.get_json(f"/{quote(project, safe='')}/_apis/wit/workitems", params={"ids": joined, "api-version": "7.0", "$expand": "all"})
         return result.get("value", [])
 
     async def list_pull_requests(self, project: str, repo: str, state: str = "all") -> list[dict]:
         """List pull requests in a repository."""
         result = await self.get_json(
-            f"/{project}/_apis/git/repositories/{repo}/pullrequests",
+            f"/{quote(project, safe='')}/_apis/git/repositories/{quote(str(repo), safe='')}/pullrequests",
             params={"api-version": "7.0", "searchCriteria.status": state},
         )
         return result.get("value", [])
 
     async def list_repositories(self, project: str) -> list[dict]:
         """List repositories in a project."""
-        result = await self.get_json(f"/{project}/_apis/git/repositories", params={"api-version": "7.0"})
+        result = await self.get_json(f"/{quote(project, safe='')}/_apis/git/repositories", params={"api-version": "7.0"})
         return result.get("value", [])

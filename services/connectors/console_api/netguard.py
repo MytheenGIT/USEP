@@ -30,8 +30,12 @@ async def resolve_host(host: str) -> list[str]:
     return sorted({str(info[4][0]) for info in infos})
 
 
-async def check_outbound_url(url: str, *, allow_private: bool, allowed_hosts: list[str], resolver=resolve_host) -> str:
-    """Return the cleaned base URL (scheme and host only, no trailing slash) or raise UnsafeUrlError."""
+async def check_outbound_url(
+    url: str, *, allow_private: bool, allowed_hosts: list[str], resolver=resolve_host, keep_path: bool = False
+) -> str:
+    """Return the cleaned base URL (no trailing slash) or raise UnsafeUrlError. The path is dropped unless ``keep_path``: a
+    Jira or Confluence address pasted from the browser ends in a page path, but an Azure DevOps organisation or a GitHub
+    Enterprise API root (/api/v3) is the path itself."""
     try:
         parts = urlsplit(url.strip())
         host = (parts.hostname or "").lower()
@@ -54,7 +58,8 @@ async def check_outbound_url(url: str, *, allow_private: bool, allowed_hosts: li
         if not addresses or any(_blocked(a) for a in addresses):
             raise UnsafeUrlError(f"Host '{host}' points at a private or internal address, which is blocked by the server")
     netloc = host if port in (None, 443) else f"{host}:{port}"
-    return f"https://{netloc}"
+    path = parts.path.rstrip("/") if keep_path else ""
+    return f"https://{netloc}{path}"
 
 
 def _is_ip(host: str) -> bool:

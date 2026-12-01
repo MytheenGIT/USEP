@@ -336,6 +336,13 @@ class Settings(BaseSettings):
 
 SOURCES = ("ado", "jira", "confluence", "gitlab", "github", "servicenow", "figma")
 
+# Fields that hold a credential. Never written to the database or a log (HLD: no secrets in stored data).
+SECRET_FIELDS = frozenset({"pat", "token", "api_token", "private_token", "access_token", "password", "webhook_secret", "ssh_key"})
+
+
+def public_settings(source: BaseSettings) -> dict:
+    return source.model_dump(mode="json", exclude=SECRET_FIELDS)
+
 
 def source_problems(settings: Settings) -> dict[str, list[str]]:
     """What is missing or wrong for each source the admin selected. A source nobody selected is never listed."""

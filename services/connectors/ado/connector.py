@@ -104,7 +104,7 @@ class AdoConnector:
                     retrieved_at=datetime.now(UTC),
                     raw_payload=repo,
                     scope=scope,
-                    source_version=repo.get("defaultBranch", "") or "",
+                    source_version=None,  # no change time in the list; a branch or commit id is not a cursor
                     acl={"project": scope},
                     title=repo_name,
                 ))
@@ -127,7 +127,7 @@ class AdoConnector:
                         retrieved_at=datetime.now(UTC),
                         raw_payload=pr,
                         scope=scope,
-                        source_version=(pr.get("lastMergeCommit") or {}).get("commitId", ""),
+                        source_version=None,  # a commit id is not a cursor: ADO re-reads everything each run
                         acl={"project": scope},
                         title=pr.get("title", f"Pull request {pr_id}"),
                         content=pr.get("description", "") or "",

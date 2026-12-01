@@ -21,7 +21,7 @@ from gitlab.client import GitLabClient
 from servicenow.client import ServiceNowClient
 from servicenow.connector import ServiceNowConnector
 from jira.client import JiraClient
-from config import APP_VERSION, SOURCES, Settings, source_problems
+from config import APP_VERSION, SOURCES, Settings, public_settings, source_problems
 from confluence.connector import ConfluenceConnector
 from figma.connector import FigmaConnector
 from gitlab.connector import GitLabConnector
@@ -89,7 +89,7 @@ class Container:
         self._engine = engine
         session_factory = create_session_factory(engine)
         self.session_factory = session_factory
-        self.sync_run_repository = SyncRunRepository(session_factory)
+        self.sync_run_repository = SyncRunRepository(session_factory, tenant_id)
 
         clock = SystemClock()
         limiter = RateLimiter(clock, backfill_fraction=0.5)  # LLD 4.3: backfill lane gets half the live rate
@@ -249,7 +249,7 @@ class Container:
                 source,
                 {
                     "scopes": scopes,
-                    "source_settings": getattr(settings, source).model_dump(mode="json"),
+                    "source_settings": public_settings(getattr(settings, source)),
                     "cursor_overlap_seconds": settings.cursor_overlap_seconds,
                     "app_version": APP_VERSION,
                 },
