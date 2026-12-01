@@ -51,7 +51,7 @@ export function ConfigurationsPage() {
       {schedulerEnabled === false && (
         <div className="alert alert-warning" role="status">
           <span>
-            Automatic updates are off — connectors below are only refreshed when you press Refresh on them, or create or resubmit them.
+            Automatic updates are off — connectors below are only refetched when you press Refetch on them, or create or resubmit them.
             Turn it on in <Link to={paths.settings()}>Settings</Link> to keep them current by themselves.
           </span>
         </div>

@@ -1,4 +1,4 @@
-"""The Settings page's schedule: what the admin saves becomes cron jobs that refresh the configurations."""
+"""The Settings page's schedule: what the admin saves becomes cron jobs that refetch the configurations."""
 
 from __future__ import annotations
 
@@ -26,14 +26,14 @@ class _Secrets:
 
 
 class _Processor:
-    """Records each refresh, and what was on disk while it ran (the Refresh button's busy state)."""
+    """Records each refetch, and what was on disk while it ran (the Refetch button's busy state)."""
 
     def __init__(self, store: ConfigurationStore, fail_for: tuple[str, ...] = (), pause: float = 0, pause_for: tuple[str, ...] | None = None) -> None:
         self.store, self.fail_for, self.pause, self.pause_for = store, fail_for, pause, pause_for
         self.calls: list[tuple[str, str]] = []
         self.status_while_running: dict[str, str] = {}
 
-    async def refresh(self, config: Configuration, key: str) -> None:
+    async def refetch(self, config: Configuration, key: str) -> None:
         self.calls.append((config.id, key))
         self.status_while_running[config.id] = self.store.get(TENANT, config.id).status
         if self.pause_for is None or config.id in self.pause_for:
@@ -106,18 +106,18 @@ async def test_a_bad_expression_is_skipped_and_the_others_still_run(make) -> Non
     assert list(_jobs(scheduler)) == ["github"]
 
 
-async def test_a_run_refreshes_only_the_ready_configurations_that_use_that_connector(make) -> None:
+async def test_a_run_refetches_only_the_ready_configurations_that_use_that_connector(make) -> None:
     scheduler, store, processor = make()
     uses = _config(store, github="server", jira="server")
     off = _config(store, github=None, jira="server")  # github is switched off in it
     other = _config(store, jira="server")  # does not have github at all
-    busy = _config(store, status="processing", github="server")  # the admin pressed Refresh
+    busy = _config(store, status="processing", github="server")  # the admin pressed Refetch
     failed = _config(store, status="failed", github="server")
 
     await scheduler._run("github")
 
     assert processor.calls == [(uses.id, "github")]
-    assert processor.status_while_running[uses.id] == "processing"  # the Refresh button is held off while it reads
+    assert processor.status_while_running[uses.id] == "processing"  # the Refetch button is held off while it reads
     assert {off.id, other.id, busy.id, failed.id}.isdisjoint(processor.status_while_running)
     assert store.get(TENANT, busy.id).status == "processing"  # left exactly as it was
 
@@ -154,7 +154,7 @@ async def test_one_configuration_failing_does_not_stop_the_others(make) -> None:
     assert {c for c, _ in processor.calls} == {first.id, second.id}
 
 
-async def test_two_connectors_due_together_both_get_to_refresh_a_configuration_that_uses_both(make) -> None:
+async def test_two_connectors_due_together_both_get_to_refetch_a_configuration_that_uses_both(make) -> None:
     scheduler, store, processor = make(pause=0.02)
     config = _config(store, github="server", jira="server")
 
@@ -171,22 +171,22 @@ async def test_a_slow_configuration_does_not_delay_an_unrelated_configuration(ma
 
     start = time.monotonic()
     slow_task = asyncio.create_task(scheduler._run("jira"))
-    await asyncio.sleep(0.05)  # let jira's refresh of the slow configuration begin and enter its pause
+    await asyncio.sleep(0.05)  # let jira's refetch of the slow configuration begin and enter its pause
     await scheduler._run("github")
     fast_elapsed = time.monotonic() - start
     await slow_task
 
     assert (fast.id, "github") in processor.calls
-    assert fast_elapsed < 0.3  # github's refresh of an unrelated configuration was not held up behind it
+    assert fast_elapsed < 0.3  # github's refetch of an unrelated configuration was not held up behind it
 
 
-def test_a_restart_during_a_refresh_puts_a_finished_configuration_back_to_ready(tmp_path) -> None:
+def test_a_restart_during_a_refetch_puts_a_finished_configuration_back_to_ready(tmp_path) -> None:
     store = ConfigurationStore(str(tmp_path))
     empty = Graph(configuration_id="", generated_at="x", ontology_version="x", nodes=[], edges=[])
 
-    refreshing = _config(store, status="processing", jira="server")  # was ready, and being refreshed
-    store.save_documents(refreshing.id, "jira", [])
-    store.save_graph(empty.model_copy(update={"configuration_id": refreshing.id}))
+    refetching = _config(store, status="processing", jira="server")  # was ready, and being refetched
+    store.save_documents(refetching.id, "jira", [])
+    store.save_graph(empty.model_copy(update={"configuration_id": refetching.id}))
     first_read = _config(store, status="processing", jira="server")  # never finished: no graph
     adding = _config(store, status="processing", jira="server", github="server")  # a new connector had no results yet
     store.save_documents(adding.id, "jira", [])
@@ -194,8 +194,8 @@ def test_a_restart_during_a_refresh_puts_a_finished_configuration_back_to_ready(
 
     store.mark_interrupted()
 
-    assert store.get(TENANT, refreshing.id).status == "ready"
-    assert "unchanged" in store.get(TENANT, refreshing.id).status_detail
+    assert store.get(TENANT, refetching.id).status == "ready"
+    assert "unchanged" in store.get(TENANT, refetching.id).status_detail
     assert store.get(TENANT, first_read.id).status == "failed"
     assert store.get(TENANT, adding.id).status == "failed"
 

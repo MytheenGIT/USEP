@@ -1,5 +1,5 @@
 """Runs the Settings page's schedule: one cron job per connector. When one fires, that connector is read again for
-every ready configuration that uses it, exactly as the Refresh button does, so each read starts from the connector's
+every ready configuration that uses it, exactly as the Refetch button does, so each read starts from the connector's
 cursor and fetches only what changed since the last one.
 
 The saved choices live in Postgres (``SchedulerSettingsStore``); ``apply`` makes the jobs match them, at start-up and
@@ -22,7 +22,7 @@ from console_api.store import ConfigurationStore
 
 logger = structlog.get_logger(__name__)
 
-JOB_PREFIX = "console-refresh-"
+JOB_PREFIX = "console-refetch-"
 
 
 class ConsoleScheduler:
@@ -57,7 +57,7 @@ class ConsoleScheduler:
                 trigger=trigger,
                 args=[connector],
                 id=f"{JOB_PREFIX}{connector}",
-                name=f"refresh {connector}",
+                name=f"refetch {connector}",
                 replace_existing=True,
                 max_instances=1,
                 coalesce=True,
@@ -79,20 +79,20 @@ class ConsoleScheduler:
                 continue  # does not use this connector: skip before touching its lock, so it is never held up by it
             async with self._locks.setdefault(config.id, asyncio.Lock()):
                 try:
-                    await self._refresh_one(config.id, connector)
+                    await self._refetch_one(config.id, connector)
                 except Exception as exc:  # noqa: BLE001 -- one configuration's problem must not stop the others
-                    logger.error("console_scheduler.refresh_failed", configuration_id=config.id, connector=connector, error=type(exc).__name__)
+                    logger.error("console_scheduler.refetch_failed", configuration_id=config.id, connector=connector, error=type(exc).__name__)
 
-    async def _refresh_one(self, config_id: str, connector: str) -> None:
+    async def _refetch_one(self, config_id: str, connector: str) -> None:
         config = self._store.get(self._tenant_id, config_id)  # read again: it may have changed while this waited for the lock
         summary = config.connectors.get(connector) if config else None
         if config is None or summary is None or not summary.enabled or config.status != "ready":
-            return  # no longer using it, or busy (the admin pressed Refresh): the next time will do
+            return  # no longer using it, or busy (the admin pressed Refetch): the next time will do
         if not (summary.credentials == "server" or (summary.credentials == "provided" and self._secrets.persistent)):
             logger.info("console_scheduler.skipped", configuration_id=config_id, connector=connector, reason="typed credentials are not kept without the vault")
             return
-        # No await between the check above and this save, so the Refresh button cannot start a second read of it.
+        # No await between the check above and this save, so the Refetch button cannot start a second read of it.
         config.status, config.status_detail = "processing", None
         self._store.save(config)
-        logger.info("console_scheduler.refresh", configuration_id=config_id, connector=connector)
-        await self._processor.refresh(config, connector)
+        logger.info("console_scheduler.refetch", configuration_id=config_id, connector=connector)
+        await self._processor.refetch(config, connector)

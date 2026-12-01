@@ -284,12 +284,12 @@ export const mockApi: Api = {
     setTimeout(() => { c.status = "ready"; }, STEP_MS * (wanted.length + 1));
     return { ...c };
   },
-  async refreshConnector(token, id, key) {
+  async refetchConnector(token, id, key) {
     auth(token);
     const c = configs.find((x) => x.id === id);
     if (!c) throw new ApiError(404, "Configuration not found");
     if (!c.connectors[key]?.enabled) throw new ApiError(404, "That connector is not in this configuration", undefined, "not_found");
-    if (c.status !== "ready") throw new ApiError(409, "A connector can be refreshed once the configuration is ready.", undefined, "not_ready");
+    if (c.status !== "ready") throw new ApiError(409, "A connector can be refetched once the configuration is ready.", undefined, "not_ready");
     c.status = "processing";
     setTimeout(() => { markRead(c, key); c.status = "ready"; }, STEP_MS);
     return { ...c };

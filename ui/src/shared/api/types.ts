@@ -155,7 +155,7 @@ export interface Api {
   /** Add connectors to a configuration that is ready. Only the new ones are read; the graph is rebuilt from saved results. */
   addConnectors(token: string, id: string, connectors: ConfigInput["connectors"]): Promise<Configuration>;
   /** Read one connector of a ready configuration again, now. Answers at once with the configuration "processing". */
-  refreshConnector(token: string, id: string, key: ConnectorKey): Promise<Configuration>;
+  refetchConnector(token: string, id: string, key: ConnectorKey): Promise<Configuration>;
   getConfiguration(token: string, id: string): Promise<Configuration>;
   getGraph(token: string, id: string): Promise<GraphDto>;
   getSchedulerSettings(token: string): Promise<SchedulerSettings>;

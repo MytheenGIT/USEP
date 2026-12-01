@@ -283,7 +283,7 @@ class Container:
         """A service for one console configuration: the same writer, raw store and audit as everything else, and the
         same persistent, per-scope cursor as a scheduled run (keyed by configuration, source and scope, e.g. one
         Jira project or JQL query). A scope read for the first time by this configuration has no cursor yet and is
-        read in full; pressing Refresh reads only what changed since this configuration last read that scope.
+        read in full; pressing Refetch reads only what changed since this configuration last read that scope.
         The configuration id is part of the key so two configurations that read the same scope -- including a
         resubmitted configuration, which gets a new id -- never share a cursor and each starts with a full read."""
         extra = snapshot_extra or {}

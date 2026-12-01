@@ -194,7 +194,7 @@ async def add_connectors(
 
 
 @router.post("/configurations/{config_id}/connectors/{source}/refresh", response_model=Configuration, status_code=202)
-async def refresh_connector(
+async def refetch_connector(
     config_id: str, source: str, request: Request, session: Session = Depends(require_session)
 ) -> Configuration:
     """Read one connector of a ready configuration again, now. The rest of the configuration is not read."""
@@ -203,12 +203,12 @@ async def refresh_connector(
     summary = config.connectors.get(source)
     if summary is None or not summary.enabled:
         raise ConsoleError(404, "not_found", "That connector is not in this configuration")
-    if config.status != "ready":  # no await from here to the save, so two clicks cannot both start a refresh
-        raise ConsoleError(409, "not_ready", "A connector can be refreshed once the configuration is ready.")
+    if config.status != "ready":  # no await from here to the save, so two clicks cannot both start a refetch
+        raise ConsoleError(409, "not_ready", "A connector can be refetched once the configuration is ready.")
     config.status, config.status_detail = "processing", None
     state.store.save(config)
-    await _audit(request, "configuration.refresh_connector", "success", session.username, configuration_id=config.id, tenant_id=config.tenant_id, connector=source)
-    task = asyncio.create_task(state.processor.refresh(config.model_copy(deep=True), source))
+    await _audit(request, "configuration.refetch_connector", "success", session.username, configuration_id=config.id, tenant_id=config.tenant_id, connector=source)
+    task = asyncio.create_task(state.processor.refetch(config.model_copy(deep=True), source))
     state.background_tasks.add(task)
     task.add_done_callback(state.background_tasks.discard)
     return config

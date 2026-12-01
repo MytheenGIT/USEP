@@ -22,16 +22,16 @@ export function ConfigDetailPage({ id }: { id: string }) {
   const { session, guard } = useSession();
   const schedulerEnabled = useSchedulerEnabled();
   const [starting, setStarting] = useState<string | null>(null);
-  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [refetchError, setRefetchError] = useState<string | null>(null);
 
-  const refreshConnector = async (key: ConnectorKey) => {
+  const refetchConnector = async (key: ConnectorKey) => {
     setStarting(key);
-    setRefreshError(null);
+    setRefetchError(null);
     try {
-      await guard(api.refreshConnector(session.token, id, key));
+      await guard(api.refetchConnector(session.token, id, key));
       await refresh(); // the configuration is now "processing", so the page keeps polling until it is ready again
     } catch (e) {
-      setRefreshError(e instanceof Error ? e.message : "Could not start the refresh");
+      setRefetchError(e instanceof Error ? e.message : "Could not start the refetch");
     } finally {
       setStarting(null);
     }
@@ -68,7 +68,7 @@ export function ConfigDetailPage({ id }: { id: string }) {
         </div>
       </div>
 
-      {refreshError && <ErrorMessage>{refreshError}</ErrorMessage>}
+      {refetchError && <ErrorMessage>{refetchError}</ErrorMessage>}
       {isPending(config) && <div className="alert alert-info" role="status"><span className="spinner" aria-hidden="true" /> Reading sources. This page updates by itself.</div>}
       {config.status === "failed" && <ErrorMessage>{config.status_detail ?? "Processing failed."}</ErrorMessage>}
       {config.status === "ready" && config.status_detail && <div className="alert alert-warning" role="status">{config.status_detail}</div>}
@@ -76,7 +76,7 @@ export function ConfigDetailPage({ id }: { id: string }) {
         <div className="alert alert-warning" role="status">
           <span>
             Automatic updates are off — {oldestRead ? `data here was last read ${timeAgo(oldestRead)}` : "when this was last read is not recorded"}.
-            Turn it on in <Link to={paths.settings()}>Settings</Link>, or use Refresh above.
+            Turn it on in <Link to={paths.settings()}>Settings</Link>, or use Refetch below.
           </span>
         </div>
       )}
@@ -91,11 +91,11 @@ export function ConfigDetailPage({ id }: { id: string }) {
                   <Button
                     loading={starting === key}
                     disabled={config.status !== "ready"}
-                    onClick={() => void refreshConnector(key as ConnectorKey)}
+                    onClick={() => void refetchConnector(key as ConnectorKey)}
                     title={config.status === "ready" ? "Read this connector again now" : "Available once the configuration is ready"}
-                    aria-label={`Refresh ${sourceLabel(key)}`}
+                    aria-label={`Refetch ${sourceLabel(key)}`}
                     style={{ marginLeft: "auto" }}
-                  >Refresh</Button></div>
+                  >Refetch</Button></div>
                 <div className="muted small read-times">
                   First read {s.first_read_at ? formatDateTime(s.first_read_at) : "not recorded"}
                   {" · "}Last read {s.last_read_at ? `${formatDateTime(s.last_read_at)} (${timeAgo(s.last_read_at)})` : "not recorded"}
@@ -110,7 +110,7 @@ export function ConfigDetailPage({ id }: { id: string }) {
               </li>
             ))}
           </ul>
-          <p className="muted small">Refresh reads one connector again now. A token typed into the form is not kept after a run (unless the vault is on), so refresh works for connectors that use server credentials; otherwise use Edit and resubmit.</p>
+          <p className="muted small">Refetch reads one connector again now. A token typed into the form is not kept after a run (unless the vault is on), so refetch works for connectors that use server credentials; otherwise use Edit and resubmit.</p>
         </Card>
       </div>
     </>

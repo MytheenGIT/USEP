@@ -92,7 +92,7 @@ class ConfigurationStore:
     def mark_interrupted(self) -> None:
         """A restart kills in-flight jobs: show them as failed instead of processing forever. The exception is a
         configuration that already has its graph and the saved results of every connector it uses: it was only being
-        refreshed (by the admin or on schedule), so it goes back to ready, its results untouched."""
+        refetched (by the admin or on schedule), so it goes back to ready, its results untouched."""
         for path in self._root.glob("*/configuration.json") if self._root.is_dir() else []:
             try:
                 config = Configuration.model_validate_json(path.read_text(encoding="utf-8"))
@@ -101,7 +101,7 @@ class ConfigurationStore:
             if config.status in ("submitted", "processing"):
                 if config.status == "processing" and self._has_results(config):
                     config.status = "ready"
-                    config.status_detail = "A refresh was interrupted by a service restart. The saved results are unchanged."
+                    config.status_detail = "A refetch was interrupted by a service restart. The saved results are unchanged."
                 else:
                     config.status = "failed"
                     config.status_detail = "Processing was interrupted by a service restart. Submit the configuration again."

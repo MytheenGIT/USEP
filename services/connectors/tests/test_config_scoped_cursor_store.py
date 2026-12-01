@@ -25,10 +25,10 @@ async def test_two_configurations_reading_the_same_scope_do_not_share_a_cursor()
     assert await config_b.get_cursor("jira:project = PAY:live") is None  # a different configuration: full read
 
 
-async def test_the_same_configuration_reuses_its_own_cursor_on_a_later_refresh():
+async def test_the_same_configuration_reuses_its_own_cursor_on_a_later_refetch():
     inner = _FakeInnerStore()
     first_call = ConfigScopedCursorStore(inner, "config-a")  # a fresh instance, as every call builds a new one
     await first_call.set_cursor("jira:project = PAY:live", "2026-01-01T00:00:00+00:00")
 
-    second_call = ConfigScopedCursorStore(inner, "config-a")  # the next press of Refresh
+    second_call = ConfigScopedCursorStore(inner, "config-a")  # the next press of Refetch
     assert await second_call.get_cursor("jira:project = PAY:live") == "2026-01-01T00:00:00+00:00"

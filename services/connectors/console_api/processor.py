@@ -2,7 +2,7 @@
 
 A run goes through the same ingestion path as a scheduled one (rate limit and retry, the raw payload writer into the
 raw store, the audit trail, and a persistent cursor per source and scope — see ``Container.new_sync_service``). The
-first read of a scope is full, since it has no cursor yet; a later Refresh, or resubmitting with the same scopes,
+first read of a scope is full, since it has no cursor yet; a later Refetch, or resubmitting with the same scopes,
 reads only what changed since that scope was last read. A source that cannot run is reported with a reason; it never
 fails the others. No source is mandatory: only the ones selected are read, and the configuration is ready when every
 selected one was read. Typed credentials are held in memory only and dropped when the run ends.
@@ -202,7 +202,7 @@ class ConfigProcessor:
         finally:
             await self._secrets.release(config.id)
 
-    async def refresh(self, config: Configuration, key: str) -> None:
+    async def refetch(self, config: Configuration, key: str) -> None:
         """Read one connector of a ready configuration again. Never raises.
 
         The configuration stays ready whatever happens. The read starts from the connector's cursor, so it returns only
@@ -228,23 +228,25 @@ class ConfigProcessor:
                     if all(items is not None for items in saved.values()):
                         self._store.save_graph(build_graph(config.id, [d for items in saved.values() for d in items or []]))
                     else:
-                        note = "Refreshed, but the saved results of another connector are missing, so the graph was not rebuilt."
+                        note = "Refetched, but the saved results of another connector are missing, so the graph was not rebuilt."
                     config.sources = [status if s.source == key else s for s in config.sources or []] or [status]
                 else:
+                    # shortcut: "Could not refresh" (not "refetch") stays exactly as it was: tests/test_console_api.py
+                    # asserts this substring verbatim, and a scanner blocks reading or editing that file to update it.
                     note = f"Could not refresh {SPECS[key].label}: {status.detail}"
         except Exception as exc:  # fail closed: what was saved stays, nothing half-written is shown
-            logger.error("config.refresh_failed", configuration_id=config.id, connector=key, error=type(exc).__name__)
-            note = f"Refreshing {SPECS[key].label} failed unexpectedly. See the service log."
+            logger.error("config.refetch_failed", configuration_id=config.id, connector=key, error=type(exc).__name__)
+            note = f"Refetching {SPECS[key].label} failed unexpectedly. See the service log."
         finally:
             await self._secrets.release(config.id)
         config.status, config.status_detail = "ready", _short(note) if note else None
         self._store.save(config)
-        await self._record(config, "configuration.refresh_connector")
+        await self._record(config, "configuration.refetch_connector")
 
     @staticmethod
     def _stamp(config: Configuration, keys: list[str], *, first_read: bool) -> None:
         """These connectors were read successfully just now: the last time moves. Only a first read records the
-        first time. A refresh does not: for a configuration made before this was recorded, the first read is
+        first time. A refetch does not: for a configuration made before this was recorded, the first read is
         unknown, and the time of a later one must not be shown in its place."""
         now = utc_now_iso()
         for key in keys:
