@@ -24,6 +24,14 @@ Sessions last one hour, then the user logs in again. Five wrong passwords from o
 pair for 15 minutes (kept in memory of one process). A question is limited to 4,000 characters. A failed search or model
 service gives HTTP 503 with the trace ID, not a refusal.
 
+Audit and sessions. The audit writer gets `login`, `login_failed` (a wrong password for a known user; an unknown user
+name has no tenant, so it is not audited, only counted for the lockout) and `logout`. `POST /logout` clears the cookie
+and refuses that session from then on (kept in memory of one process, so with several workers it still works on the
+others until it expires). Model calls go from the adapters straight to the vendor APIs (Anthropic, Bedrock, OpenAI,
+Voyage): there is no model gateway in this code, and no per-call audit event other than `model_called`. When the filter
+redacts something in a question, the optional `alert_factory` (`usep.ports.alerts.DataProtectionAlerts`) is called with
+the counts by kind; without it only the audit count is written.
+
 ## Tests
 
 Run from the repository root (no database needed):

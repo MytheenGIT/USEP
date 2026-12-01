@@ -9,6 +9,7 @@ Nothing here implements another owner's component.
 | Interface (file) | Methods | Owner (task sheet) | Used by |
 |---|---|---|---|
 | `AuditWriter` (`src/usep/ports/audit.py`) | `record(trace_id, actor, action, object_type, object_id, **fields)` | Akhil (audit logs, logging) | all three services |
+| `DataProtectionAlerts` (`src/usep/ports/alerts.py`), optional, one per tenant (`alert_factory(tenant_id)`) | `alert(trace_id, where, counts)`: called when the filter redacted something in a raw object (`where` is its object key) or in a question (`where` is `"question"`). `counts` is by kind and never holds a value; `card_number`, `ssn`, `pan` and `aadhaar` are personal data, any other kind is a secret. Raising fails the call: the raw-object message is retried, the question is refused. | Akhil (audit logs, logging); who receives the alert is open | pipeline (`process_raw_event`), context engine (`_answer`) |
 | `SearchStore` (`services/context-engine/context_engine/ports.py`) | `semantic_ids`, `keyword_ids`, `code_ids`, `chunks_by_id`, `store_prompt`, `log_query`, `commit`, `close` | Mytheen (PostgreSQL schema, vector index) | context engine |
 | `EmbeddingStore` (`services/pipeline/pipeline/ports.py`) | `pending_chunks` (returns `chunk_id, context, evidence_ref`), `store_embeddings`, `commit`, `close` | Mytheen (PostgreSQL schema, vector index) | embedding worker |
 | `EntityDirectory` (`src/usep/ports/entities.py`) | `version`, `entities_for(source_type, parent_entity_id)`, `resolve(text)`, `neighbours(entity_ids, hops)` | Entity and link resolver and ontology registry (owner disputed; see section 5) | pipeline (`tag_entities`), context engine (entity lane) |
@@ -21,7 +22,8 @@ Each instance is bound to one tenant; tenant IDs are UUID v7 and are checked at 
 **Audit events.** Each event must carry trace ID, actor, action, component, tenant ID, timestamp and version (standards,
 section 5). My code passes trace ID, actor, action, object type and ID, and the component and tenant through the factory
 `audit_factory(component, tenant_id)`; the writer adds timestamp (UTC, milliseconds, ending in `Z`) and version.
-Events emitted: `login`, `question_asked`, `pii_filtered`, `model_called` (embedding query, embedding batch, answer,
+Events emitted: `login`, `login_failed` (a wrong password for a known user; an unknown user name has no tenant, so none),
+`logout`, `question_asked`, `pii_filtered`, `model_called` (embedding query, embedding batch, answer,
 judge), `retrieved`, `prompt_built`, `validated`, `refused`.
 
 **What the storage owner must know (changed after the audit of this branch).**
@@ -115,12 +117,19 @@ than the 30-second safety margin still makes progress (it does one message per d
 | `ChunkTextStore.delete(refs)` in `usep/ports/evidence.py` | Delete these texts; a missing one is not an error. | Storage owner (S3) |
 
 **Behaviour.** Safe to run twice (SQS delivers at least once). Chunk IDs are built from `tenant/source/type/id`, the position
-and a hash of the title plus text, not from the raw key: a new version keeps the ID, row and vector of every chunk whose
-title and text did not change. The title is part of every chunk's context, so a changed title re-chunks the whole object.
+and a hash of the redacted title plus text (redaction runs before the ID is made, so no ID or hash comes from a secret),
+not from the raw key: a new version keeps the ID, row and vector of every chunk whose title and text did not change. The title is part of every chunk's context, so a changed title re-chunks the whole object.
 An older version that arrives after a newer one is `stale` and changes nothing. An erased object loses its rows, texts and
 vectors. An object type nobody maps is skipped with an audit event (`raw_object_skipped`), and what is stored stays.
 Audit events: `raw_object_processed`, `raw_object_stale`, `raw_object_erased`, `raw_object_skipped`, `raw_object_failed` (the
 error type only), `pii_filtered`, `evidence_written`.
+
+**After a change to the sensitive-data filter, replay once.** A stored chunk changes only when its object is processed
+again. After a filter change (for example PANs in any letter case), replay the raw-object events for the objects already
+stored; the worker is safe to run twice and accepts the same version again. A chunk the filter now changes gets a new
+ID, so its old row, text and vector (built from the unredacted text) are replaced; every other chunk keeps its ID and
+vector. An object that is not replayed keeps what it had until it changes. Nothing replays events today: the owner of
+the raw payload writer or the queue has to run it.
 
 **Normalizer (P-001).** What the connectors write today, and how it is mapped (`pipeline/domain/normalizer.py`):
 
@@ -363,6 +372,15 @@ limit %(limit)s
   entity only (direct ones rank first), a source filter, another principal, and another tenant.
 
 ## 5. Questions to settle with the owners
+
+- **Agreed flow (team whiteboard, see `docs/poc-engineering-context-layer.md`).** The questions it raises are below.
+  - Normalise, classify and redact move before SQS and write `/normalised-data/<cn>/<date>`. Who owns that writer?
+    Does the Lambda then read the normalised object instead of the raw one?
+  - The board's S3 paths (`/raw-data/<cn>/<date>`, `/chunks/<cn>/<date>/<chunk-id>`) have no tenant ID. The standards
+    require it, and the built raw key starts `raw/{tenant}/`.
+  - A date in the key stores the same object again on each fetch day. The built key uses the content hash instead.
+  - "One chunk per story, doc or code block": is that the unit that is split further (as built), or literally one chunk?
+  - Who builds the S3 query log, and is it separate from the audit events?
 
 - **Entity directory:** who builds it (the resolver owner, or the registry owner)? What are entity IDs (the Jira key, a
   repo path, a graph node ID)? Does `neighbours` read Neo4j or the Postgres canonical registry? Without it the lane
