@@ -77,7 +77,23 @@ class Audit:
         return Writer()
 
 
-def make_client(settings=SETTINGS):
+class Alerts:
+    """Stands in for the data-protection alerts, which another team owns."""
+
+    def __init__(self):
+        self.calls = []
+
+    def factory(self, tenant_id):
+        calls = self.calls
+
+        class Sink:
+            def alert(self, trace_id, where, counts):
+                calls.append((tenant_id, where, dict(counts)))
+
+        return Sink()
+
+
+def make_client(settings=SETTINGS, alerts=None):
     audit, tenants = Audit(), []
 
     def search_store(tenant_id):
@@ -89,6 +105,7 @@ def make_client(settings=SETTINGS):
         user_store_factory=Users,
         search_store_factory=search_store,
         audit_factory=audit.factory,
+        alert_factory=alerts.factory if alerts else None,
     )
     return TestClient(app), audit, tenants
 
@@ -117,6 +134,83 @@ def test_each_user_gets_their_own_tenant():
     login(client, "bob")
     client.post("/query", json={"question": "q"})
     assert set(tenants) == {TENANT_B} and all(row["tenant_id"] == TENANT_B for row in audit.rows)
+
+
+def test_a_wrong_password_for_a_known_user_is_audited_without_the_password():
+    client, audit, _ = make_client()
+    wrong = {"username": "alice", "password": "not-the-password"}
+    assert client.post("/login", json=wrong).status_code == 401
+    failed = [row for row in audit.rows if row["action"] == "login_failed"]
+    assert [(r["actor"], r["tenant_id"], r["component"]) for r in failed] == [("alice", TENANT_A, "gateway")]
+    assert "not-the-password" not in str(audit.rows)
+    nobody = {
+        "username": "nobody",
+        "password": "x",
+    }  # no tenant to write under: refused, not audited, not a 500
+    assert client.post("/login", json=nobody).status_code == 401
+    assert len([r for r in audit.rows if r["action"] == "login_failed"]) == 1
+
+
+def test_a_wrong_password_is_a_401_for_every_user_name_even_when_its_audit_event_cannot_be_written():
+    class DownAudit(Audit):
+        def factory(self, component, tenant_id):
+            raise ConnectionError("audit store down")
+
+    app = create_app(
+        SETTINGS,
+        user_store_factory=Users,
+        search_store_factory=lambda tenant_id: SearchStore(),
+        audit_factory=DownAudit().factory,
+    )
+    client = TestClient(app)
+    for user in ("alice", "mallory", "nobody"):  # known, a tenant ID that is not UUID v7, unknown
+        assert client.post("/login", json={"username": user, "password": "wrong"}).status_code == 401
+    client, audit, _ = make_client()  # the audit store up: a bad tenant ID is a 401 here too, and not audited
+    assert client.post("/login", json={"username": "mallory", "password": "wrong"}).status_code == 401
+    assert audit.rows == []
+
+
+def test_logout_audits_clears_the_cookie_and_refuses_the_old_session():
+    client, audit, _ = make_client()
+    assert login(client, "alice").status_code == 200
+    token = client.cookies.get("ctx_session")
+    assert client.post("/logout").status_code == 200
+    assert [r["tenant_id"] for r in audit.rows if r["action"] == "logout"] == [TENANT_A]
+    assert client.post("/query", json={"question": "q"}).status_code == 401  # the cookie is gone
+    client.cookies.set("ctx_session", token)  # a copy of it, kept by someone else
+    assert client.post("/query", json={"question": "q"}).status_code == 401
+    client.cookies.clear()  # the test client would otherwise send both the copy and the new cookie
+    assert login(client, "alice").status_code == 200  # a new login is a new session
+    assert client.post("/query", json={"question": "q"}).status_code == 200
+
+
+def test_a_question_with_sensitive_data_raises_a_data_protection_alert_with_counts_only():
+    alerts = Alerts()
+    client, _, _ = make_client(alerts=alerts)
+    login(client, "alice")
+    client.post("/query", json={"question": "who owns billing?"})
+    assert alerts.calls == []  # nothing redacted, nothing to tell anyone
+    client.post("/query", json={"question": "pay with 4111 1111 1111 1111"})
+    assert alerts.calls == [(TENANT_A, "question", {"card_number": 1})]
+
+
+def test_a_failing_alert_sink_refuses_the_question():
+    class Down:
+        def factory(self, tenant_id):
+            class Sink:
+                def alert(self, trace_id, where, counts):
+                    raise ConnectionError("alerts down")
+
+            return Sink()
+
+    client, audit, _ = make_client(alerts=Down())
+    login(client, "alice")
+    assert client.post("/query", json={"question": "pay with 4111 1111 1111 1111"}).status_code == 503
+    refused = [row for row in audit.rows if row["action"] == "refused"]
+    assert [row["reason"] for row in refused] == ["service error"]
+    assert (
+        client.post("/query", json={"question": "who owns billing?"}).status_code == 200
+    )  # nothing redacted
 
 
 def test_no_session_secret_means_no_app():
@@ -414,7 +508,9 @@ def test_wrong_passwords_sent_at_the_same_time_get_a_bounded_number_of_checks():
     with ThreadPoolExecutor(max_workers=20) as pool:
         codes = list(pool.map(attempt, range(20)))
     checked = codes.count(401)
-    assert LOGIN_MAX_FAILURES <= checked <= LOGIN_MAX_IN_FLIGHT  # not 20
+    # A new check is admitted while failures are below the cap and fewer than LOGIN_MAX_IN_FLIGHT are running, and each
+    # finished check frees a slot: at most LOGIN_MAX_IN_FLIGHT, plus one per failure that lands before the cap is reached.
+    assert LOGIN_MAX_FAILURES <= checked <= LOGIN_MAX_IN_FLIGHT + LOGIN_MAX_FAILURES - 1  # not 20
     assert codes.count(429) == 20 - checked
 
 

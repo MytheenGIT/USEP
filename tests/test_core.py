@@ -46,6 +46,18 @@ def test_redacts_ssn_pattern():
     assert result.counts.get("ssn") == 1
 
 
+def test_redacts_a_pan_in_any_case_and_leaves_longer_words_alone():
+    for written in (
+        "ABCDE1234F",
+        "abcde1234f",
+        "AbCde1234f",
+    ):  # the sample shape used in forms, not a real PAN
+        result = redact(f"pan {written} here")
+        assert written not in result.text
+        assert result.counts == {"pan": 1}
+    assert redact("abcdef1234g and abcd1234e").counts == {}  # needs exactly 5 letters, 4 digits, 1 letter
+
+
 # ---------- retrieval ----------
 
 

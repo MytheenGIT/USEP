@@ -7,6 +7,7 @@ other owners and are injected; there is no default, so nothing here guesses a da
 
 from __future__ import annotations
 
+import logging
 import secrets
 import threading
 import time
@@ -28,11 +29,14 @@ from gateway.settings import Settings
 from usep.adapters.voyage import embedder_for
 from usep.embeddings import EmbeddingProfile, new_profile_id
 from usep.ids import check_tenant_id, new_id
+from usep.ports.alerts import DataProtectionAlerts
 from usep.ports.audit import AuditWriter
 from usep.ports.entities import EntityDirectory
 from usep.ports.evidence import ChunkTextStore
 from usep.ports.models import LLM, Embedder
 from usep.search_filter import build_filter
+
+log = logging.getLogger(__name__)
 
 UI_FILE = Path(__file__).parent / "ui" / "index.html"
 # a session, and the access list it carries, is trusted for one hour, then the user logs in again
@@ -65,6 +69,7 @@ def create_app(
     audit_factory: Callable[[str, str], AuditWriter],
     text_store_factory: Callable[[str], ChunkTextStore] | None = None,
     entity_directory_factory: Callable[[str], EntityDirectory] | None = None,
+    alert_factory: Callable[[str], DataProtectionAlerts] | None = None,
 ) -> FastAPI:
     if (
         not settings.session_secret
@@ -91,12 +96,17 @@ def create_app(
         threading.Lock()
     )  # login runs on threadpool threads; every read and write of `failures` and `in_flight` holds it
     in_flight: dict[str, int] = {}  # password checks running now, per address and user name
+    # Sessions signed out here, by session ID (`sid`), until the time the cookie would have expired anyway.
+    # shortcut: per process, so with several workers a signed-out session still works on the others until it expires
+    # (an hour); share it, or keep sessions in the user store, when OIDC replaces login.
+    revoked: dict[str, float] = {}
     deps = engine_deps(
         settings,
         search_store_factory,
         audit_factory,
         text_store_factory,
         entity_directory_factory,
+        alert_factory,
     )
     app = FastAPI(title="Context Layer (PoC gateway)")
 
@@ -130,6 +140,9 @@ def create_app(
             )  # also raises for an expired session
         except BadSignature as exc:
             raise HTTPException(401, "invalid session") from exc
+        with guard:
+            if user.get("sid") in revoked:
+                raise HTTPException(401, "invalid session")
         return user
 
     @app.get("/")
@@ -145,6 +158,7 @@ def create_app(
             if recent_failures(key) >= LOGIN_MAX_FAILURES or in_flight.get(key, 0) >= LOGIN_MAX_IN_FLIGHT:
                 raise HTTPException(429, "too many failed attempts; try again later")
             in_flight[key] = in_flight.get(key, 0) + 1
+        wrong = False
         try:
             store = user_store_factory()
             try:
@@ -153,17 +167,29 @@ def create_app(
                 store.close()
             try:
                 hasher.verify(row[2] if row else dummy_hash, body.password)
-                ok = row is not None
+                wrong = row is None
             except VerifyMismatchError:
-                ok = False
-        finally:  # a user-store outage is not a wrong password: it leaves no failure behind
+                wrong = True
+        finally:
+            # One locked step: the attempt stops being in flight and, if the password was wrong, becomes a failure.
+            # Two steps would leave a gap where it counts as neither. A user-store outage is not a wrong password:
+            # it leaves no failure behind.
             with guard:
                 in_flight[key] -= 1
                 if not in_flight[key]:
                     del in_flight[key]
-        if not ok or row is None:
-            with guard:
-                note_failure(key)
+                if wrong:
+                    note_failure(key)
+        if wrong or row is None:
+            if row is not None:  # an unknown user name has no tenant to write the event under
+                try:
+                    audit_factory("gateway", check_tenant_id(row[0])).record(
+                        str(new_id()), body.username, "login_failed", "user", row[1]
+                    )
+                except Exception:
+                    # A wrong password is a 401 for every user name. If this write could turn it into a 500, the
+                    # answer would tell a known name from an unknown one (the audit store down, a bad tenant ID).
+                    log.exception("login_failed event not written")
             raise HTTPException(401, "bad credentials")
         with guard:
             failures.pop(key, None)
@@ -171,6 +197,7 @@ def create_app(
         audit_factory("gateway", tenant_id).record(str(new_id()), body.username, "login", "user", row[1])
         token = signer.dumps(
             {
+                "sid": str(new_id()),  # one per login, so signing out ends this session and not the next
                 "tenant_id": tenant_id,
                 "id": row[1],
                 "username": body.username,
@@ -185,6 +212,25 @@ def create_app(
             secure=settings.cookie_secure,
             max_age=SESSION_MAX_AGE_SECONDS,
         )
+        return {"status": "ok"}
+
+    @app.post("/logout")
+    def logout(
+        response: Response,
+        user: dict[str, Any] = Depends(current_user),  # noqa: B008 - FastAPI's own idiom
+    ) -> dict[str, str]:
+        now = time.time()
+        with guard:
+            for known in [k for k, until in revoked.items() if until <= now]:
+                del revoked[known]  # keeps the table to the sessions that could still be used
+            if user.get(
+                "sid"
+            ):  # a session issued before session IDs existed has none; it expires within the hour
+                revoked[user["sid"]] = now + SESSION_MAX_AGE_SECONDS
+        audit_factory("gateway", user["tenant_id"]).record(
+            str(new_id()), user["username"], "logout", "user", user["id"]
+        )
+        response.delete_cookie("ctx_session", httponly=True, samesite="strict", secure=settings.cookie_secure)
         return {"status": "ok"}
 
     @app.post("/query")
@@ -228,6 +274,7 @@ def engine_deps(
     audit_factory: Callable[[str, str], AuditWriter],
     text_store_factory: Callable[[str], ChunkTextStore] | None = None,
     entity_directory_factory: Callable[[str], EntityDirectory] | None = None,
+    alert_factory: Callable[[str], DataProtectionAlerts] | None = None,
 ) -> engine.EngineDeps:
     """Wires the model adapters to the context engine. Provider and model names come from settings only."""
     from context_engine.domain.answer import Judge
@@ -281,6 +328,7 @@ def engine_deps(
         embedder_for=shared_embedder,
         text_store_factory=text_store_factory,
         entity_directory_factory=entity_directory_factory,
+        alert_factory=alert_factory,
         llm=llm,
         judge=judge,
     )

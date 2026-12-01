@@ -20,6 +20,7 @@ from usep.code_terms import query_terms
 from usep.embeddings import EmbeddingProfile, embedder_from
 from usep.ids import new_id, utc_iso
 from usep.pii import redact
+from usep.ports.alerts import DataProtectionAlerts
 from usep.ports.audit import AuditWriter
 from usep.ports.entities import EntityDirectory
 from usep.ports.evidence import ChunkTextStore
@@ -41,6 +42,9 @@ class EngineDeps:
     text_store_factory: Callable[[str], ChunkTextStore] | None = None
     # tenant_id -> directory; none = no entity lane
     entity_directory_factory: Callable[[str], EntityDirectory] | None = None
+    # tenant_id -> data-protection alerts, called when a question held something the filter redacted; none = the audit
+    # count only
+    alert_factory: Callable[[str], DataProtectionAlerts] | None = None
     llm: LLM | None = None
     # see answer.Judge; None leaves numeric claims needs_judge
     judge: Callable[[str, str], bool] | None = None
@@ -193,6 +197,8 @@ def _answer(
     safe_question = redact(question)
     _merge = safe_question.counts
     audit.record(trace_id, requester, "pii_filtered", "query", trace_id, counts=_merge)
+    if _merge and deps.alert_factory is not None:
+        deps.alert_factory(tenant_id).alert(trace_id, "question", _merge)
     text, scope = normalize_query(safe_question.text)
 
     profile = deps.active_profile

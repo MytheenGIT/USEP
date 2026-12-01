@@ -13,6 +13,7 @@ import math
 import re
 import uuid
 from collections.abc import Iterable, Iterator, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,14 +21,28 @@ from pipeline.domain.manifests import is_lock_file, manifest_kind, parse_manifes
 from usep.chunk import Chunk
 from usep.code_model import Constant, Definition
 from usep.code_terms import extract_refs
+from usep.pii import redact
 from usep.ports.models import HtmlSections, SymbolExtractor
 from usep.search_filter import repo_path
 
 NAMESPACE = uuid.UUID("6f0c2b7e-0000-4000-8000-00000000c0de")
 
+# Where `_make` adds the counts of what it redacts (by kind), when the caller wants them. A context variable, so
+# chunking on several threads each counts into its own caller's dict.
+REDACTIONS: ContextVar[dict[str, int] | None] = ContextVar("chunk_redactions", default=None)
+
 
 def approx_tokens(text: str) -> int:
     return max(1, math.ceil(len(text) / 4))
+
+
+def _redacted(value: str, count: bool = True) -> str:
+    result = redact(value)
+    sink = REDACTIONS.get()
+    if count and sink is not None:
+        for kind, n in result.counts.items():
+            sink[kind] = sink.get(kind, 0) + n
+    return result.text
 
 
 def _make(
@@ -42,7 +57,14 @@ def _make(
 ) -> Chunk:
     """`id_context` is the part of the context that names the chunk: no page version, commit ref or line range, so an
     edit elsewhere in the object leaves this chunk's ID, row and vector alone. It defaults to the context.
+
+    The text and context are redacted first, so the ID and the content hash come from what is stored and embedded,
+    never from a secret or a personal number. A chunk the filter changes gets a new ID, so its old row and vector
+    (built from the unredacted text) are replaced, not kept.
     """
+    text, context = _redacted(text), _redacted(context)
+    if id_context is not None:
+        id_context = _redacted(id_context, count=False)  # a part of the context, already counted
     body = f"{context}\n{text}".strip()
     digest = hashlib.sha256(body.encode()).hexdigest()
     named = f"{context if id_context is None else id_context}\n{text}".strip()

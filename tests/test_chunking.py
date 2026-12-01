@@ -64,6 +64,19 @@ def test_jira_chunks_split_description_acceptance_criteria_and_comments():
     assert chunks[2].text == "Looks good."
 
 
+def test_a_chunks_id_and_hash_come_from_the_redacted_text():
+    def description_chunk(description: str):
+        issue = {"key": "P-1", "fields": {"summary": "Pay", "description": description}}
+        return chunk_jira(issue, "raw/j")[0]
+
+    raw = description_chunk(
+        "card 4111 1111 1111 1111 and pan abcde1234f"
+    )  # test card number, sample PAN shape
+    redacted = description_chunk("card [REDACTED:card_number] and pan [REDACTED:pan]")
+    assert "4111" not in raw.text and "abcde1234f" not in raw.text
+    assert (raw.chunk_id, raw.content_hash) == (redacted.chunk_id, redacted.content_hash)
+
+
 def test_confluence_chunks_split_by_heading_and_carry_title_version():
     filler = "x" * 700  # long enough that the sections are not packed together
     page = {

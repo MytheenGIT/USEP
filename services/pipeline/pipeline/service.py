@@ -40,7 +40,8 @@ from pipeline.ports import (
 from usep.chunk import Chunk
 from usep.code_terms import NoSymbols
 from usep.embeddings import EmbeddingProfile, embedder_from
-from usep.pii import redact, redact_payload
+from usep.pii import redact_payload
+from usep.ports.alerts import DataProtectionAlerts
 from usep.ports.audit import AuditWriter
 from usep.ports.entities import EntityDirectory
 from usep.ports.evidence import ChunkTextStore
@@ -67,6 +68,9 @@ class PipelineDeps:
     text_store_factory: Callable[[str], ChunkTextStore] | None = None
     # tenant_id -> directory; none = chunks untagged
     entity_directory_factory: Callable[[str], EntityDirectory] | None = None
+    # tenant_id -> data-protection alerts, called when a raw object held something the filter redacted; none = the
+    # audit count only
+    alert_factory: Callable[[str], DataProtectionAlerts] | None = None
     # tenant_id -> raw object reader; needed by process_raw_event
     raw_reader_factory: Callable[[str], RawObjectReader] | None = None
     # tenant_id -> chunk metadata store; needed by process_raw_event
@@ -110,7 +114,8 @@ def process_item(
 ) -> ProcessedItem:
     """The sensitive-data filter, then chunking. The caller stores the chunks and audits the storage.
 
-    The filter runs on the free-text fields of the payload first, and again on each chunk's text.
+    The filter runs on the free-text fields of the payload first, and again on each chunk's text and context as the chunk
+    is built (`chunking._make`), before its ID and content hash are computed.
 
     With a `tenant_id`, chunk IDs come from the tenant and the source object (`tenant/source/type/id`), not from the raw
     object's key. The key changes with every new version of the object, so IDs built on it would change for chunks whose
@@ -120,15 +125,13 @@ def process_item(
     """
     clean, counts = redact_payload(item.payload)
     identity = f"{tenant_id}/{source}/{item.object_type}/{item.object_id}" if tenant_id else object_key
-    chunks = _chunk(replace(item, payload=clean), source, identity, deps)
+    token = chunking.REDACTIONS.set(counts)  # the context (a title, a file name) is stored and embedded too
+    try:
+        chunks = _chunk(replace(item, payload=clean), source, identity, deps)
+    finally:
+        chunking.REDACTIONS.reset(token)
     for chunk in chunks:
         chunk.source_object_key = object_key
-        # the context (a title, a file name) is stored, embedded and sent as the source title too
-        text, context = redact(chunk.text), redact(chunk.context)
-        chunk.text, chunk.context = text.text, context.text
-        for result in (text, context):
-            for kind, n in result.counts.items():
-                counts[kind] = counts.get(kind, 0) + n
     return ProcessedItem(chunks=chunks, redactions=counts)
 
 
@@ -571,6 +574,8 @@ def process_raw_event(event: RawObjectEvent, trace_id: str, deps: PipelineDeps) 
                 event.object_key,
                 counts=redactions,
             )
+            if deps.alert_factory is not None:
+                deps.alert_factory(tenant).alert(trace_id, event.object_key, redactions)
         if chunks:
             write_chunk_text(chunks, tenant, trace_id, deps)
         result = store.replace_object_chunks(event.origin, raw.version, chunks)

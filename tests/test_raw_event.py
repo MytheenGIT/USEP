@@ -326,6 +326,39 @@ def test_sensitive_data_is_redacted_before_anything_is_stored_and_only_counts_ar
     assert event_row["counts"] == {"card_number": 1} and CARD not in str(world.audit.rows)
 
 
+def test_a_raw_object_with_sensitive_data_raises_a_data_protection_alert_with_counts_only():
+    calls = []
+
+    class Sink:
+        def alert(self, trace_id, where, counts):
+            calls.append((where, dict(counts)))
+
+    ev = event()
+    world = World({ev.object_key: RawObject(jira_raw(comments=(f"pay with {CARD}",)), "v1")})
+    deps = PipelineDeps(**{**world.deps().__dict__, "alert_factory": lambda t: Sink()})
+    process_raw_event(ev, "t-1", deps)
+    assert calls == [(ev.object_key, {"card_number": 1})]
+    clean = event(object_id="PAY-2")
+    calls.clear()
+    world.reader.objects[clean.object_key] = RawObject(jira_raw(comments=("all fine",)), "v1")
+    process_raw_event(clean, "t-2", deps)
+    assert calls == []  # nothing redacted, no alert
+
+
+def test_a_failing_alert_sink_raises_so_the_message_is_retried_and_nothing_is_stored():
+    class Down:
+        def alert(self, trace_id, where, counts):
+            raise ConnectionError("alerts down")
+
+    ev = event()
+    world = World({ev.object_key: RawObject(jira_raw(comments=(f"pay with {CARD}",)), "v1")})
+    deps = PipelineDeps(**{**world.deps().__dict__, "alert_factory": lambda t: Down()})
+    with pytest.raises(ConnectionError):
+        process_raw_event(ev, "t-1", deps)
+    assert world.stores[TENANT_A].rows == {}
+    assert not any(store.objects for store in world.texts.values())  # no chunk text was written either
+
+
 def test_a_failure_raises_so_the_message_is_retried_and_nothing_half_written_remains():
     ev = event()
     world = World({ev.object_key: ConnectionError("index not ready")})

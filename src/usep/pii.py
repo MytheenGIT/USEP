@@ -24,7 +24,7 @@ _PATTERNS: dict[str, re.Pattern[str]] = {
     # don't stop a match. Which runs are cards is decided in _card_end.
     "card_number": re.compile(r"(?<![\d/\\.a-fA-F])\d(?:[ -]?\d){12,18}(?![\d/\\._a-fA-F])"),
     "ssn": re.compile(r"(?<!\d)\d{3}-\d{2}-\d{4}(?!\d)"),
-    "pan": re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b"),
+    "pan": re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b", re.IGNORECASE),  # any case: people type it in lower case too
     # 12 digits starting 2-9, not part of a longer digit run (so a 16-digit number is not read as 12 digits + 4);
     # the Verhoeff checksum is checked on each match, as Aadhaar numbers carry one
     "aadhaar": re.compile(
