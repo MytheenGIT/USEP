@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -32,11 +33,25 @@ from common.sync_models import SyncResult, SyncStatus
 from db.repository import SyncRunRepository
 from usep.core.ids import new_id
 from usep.ingestion.cursor.manager import CursorManager
-from usep.ingestion.raw.writer import Outcome, RawPayloadWriter
+from usep.ingestion.domain.raw_object import canonicalize, content_hash
+from usep.ingestion.normalize.redact import mask_payload
+from usep.ingestion.raw.writer import STORED_SECRET, Outcome, RawPayloadWriter
 
 logger = structlog.get_logger(__name__)
 
 _KEY_SAFE_SCOPE = re.compile(r"[A-Za-z0-9._/-]{1,80}")
+
+
+def _masked(document: SourceDocument) -> SourceDocument:
+    """The document as the results and graph see it: the same masking the normalize step writes to S3."""
+    return type(document).model_validate(mask_payload(document.model_dump(mode="json"), Counter()))
+
+
+def _run_hash(landed: list[tuple[str, dict[str, Any]]]) -> str | None:
+    """One SHA-256 over the sorted object keys this run stored or found; each key ends in its content hash."""
+    if not landed:
+        return None
+    return content_hash(canonicalize(sorted(key for key, _ in landed)))
 
 
 class UnknownSourceError(ValueError):
@@ -71,8 +86,10 @@ class SyncService:
         connector_ids: dict[str, int] | None = None,
         configuration_ids: dict[str, int] | None = None,
         tenant_id: UUID | None = None,
+        normalizer: Any = None,
     ) -> None:
         self._connectors = connectors
+        self._normalizer = normalizer
         self._cursor_manager = cursor_manager
         self._writer_factory = writer_factory  # the writer is bound to one run
         self._audit_writer_factory = audit_writer_factory  # one audit chain per run
@@ -170,8 +187,8 @@ class SyncService:
         """Write each document. Returns (what to report, documents the cursor may pass, outcomes).
 
         A failed write becomes an object error and is not in the cursor list, so the cursor
-        will not pass it. A quarantined document is resolved for the cursor but is left out of
-        what is reported, because it may hold secrets or personal data.
+        will not pass it. A quarantined document is resolved for the cursor but left out of what is reported.
+        A document stored with a secret inside is reported with the secret masked.
         """
         reported: list[SourceDocument] = []
         resolved: list[SourceDocument] = []
@@ -207,7 +224,7 @@ class SyncService:
             resolved.append(document)
             outcomes.append(result.outcome)
             if result.outcome != Outcome.QUARANTINED:
-                reported.append(document)
+                reported.append(_masked(document) if result.reason == STORED_SECRET else document)
         return ScopeFetch(documents=reported, errors=errors), resolved, outcomes
 
     async def _sync_scope(
@@ -348,13 +365,18 @@ class SyncService:
                         status="FAILED" if status == SyncStatus.FAILED else "PASSED",
                         message="; ".join(result.errors[:3]) or None,
                         size=writer.bytes_written,
-                        hash_key=writer.last_object_key,
+                        hash_key=_run_hash(writer.landed),
                         tenant_id=self._tenant_id,
                         configuration_row_id=self._configuration_ids.get(source),
                         is_first=registry_is_first,
                     )
                 except Exception as exc:  # bookkeeping only
                     logger.warning("connector_registry.finish_failed", source=source, error=str(exc))
+            if self._normalizer is not None and registry_activity_id is not None and status != SyncStatus.FAILED:
+                try:
+                    await self._normalizer.run(registry_activity_id, source, writer.landed)
+                except Exception as exc:  # the raw data is stored; a failed normalize does not fail the sync
+                    logger.warning("normalize.run_failed", source=source, error=type(exc).__name__)
             return result
         finally:
             self._active_runs.pop(source, None)

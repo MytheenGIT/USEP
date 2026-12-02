@@ -12,7 +12,6 @@ import asyncio
 import base64
 import json
 import sys
-from uuid import UUID
 
 from sqlalchemy import select
 
@@ -21,21 +20,8 @@ from db.base import create_engine, create_session_factory
 from db.models import RawObjectRow
 from db.ports_sql import SqlRawIndex
 from raw_store import make_object_store
+from normalize_job import read_raw_object
 from usep.adapters.local_kek.key_store import LocalKeyEncryption
-from usep.ingestion.ports.object_store import ObjectStorePort
-from usep.ingestion.raw.crypto import decrypt, unpack
-
-
-async def read_raw_object(
-    index: SqlRawIndex, store: ObjectStorePort, keys: LocalKeyEncryption, tenant_id: UUID, object_key: str
-) -> dict:
-    """Decrypt one stored object with the data key from its index row."""
-    ref = next((r for r in await index.list_by_key(tenant_id, object_key)), None)
-    if ref is None or ref.wrapped_dek is None:
-        raise LookupError(f"no readable raw object with key {object_key!r} (unknown, or erased)")
-    data_key = await keys.unwrap(tenant_id, ref.wrapped_dek, ref.kek_id)
-    aad = object_key.encode() + str(tenant_id).encode()
-    return json.loads(decrypt(unpack(await store.get(object_key)), data_key, aad=aad))
 
 
 async def _main(argv: list[str]) -> int:

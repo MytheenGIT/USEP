@@ -190,7 +190,7 @@ async def test_run_snapshot_keeps_config_but_never_secrets(make_stack) -> None:
 
 
 async def test_read_raw_tool_decrypts_a_landed_object(make_stack) -> None:
-    from tools.read_raw import read_raw_object
+    from normalize_job import read_raw_object
 
     stack = make_stack(FakeConnector(SourceType.JIRA, [_doc(summary="visible in the demo")], scopes=[SCOPE]))
     await stack.service.sync_source("jira")
@@ -285,7 +285,7 @@ async def test_objects_land_in_postgres_with_the_same_keys_as_s3(make_stack, tmp
 
 
 async def test_objects_land_as_files_in_the_repo_folder_with_the_same_keys_as_s3(make_stack, tmp_path) -> None:
-    from tools.read_raw import read_raw_object
+    from normalize_job import read_raw_object
     from usep.adapters.local_files.object_store import FileObjectStore
 
     stack = make_stack(FakeConnector(SourceType.JIRA, [_doc(summary="in a file")], scopes=[SCOPE]), FileObjectStore(tmp_path / "raw"))

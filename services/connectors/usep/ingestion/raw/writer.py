@@ -35,6 +35,7 @@ from usep.ingestion.sensitive.detector import detect as _default_detect
 from usep.ingestion.sensitive.detector import payload_text
 
 SCHEMA_VERSION = "1.0"
+STORED_SECRET = "Q-SECRET"  # stored encrypted with a secret inside; the sync keeps it out of reported results
 _ENVELOPE_KEY = "_usep"
 _ENVELOPE_REQUIRED_FIELDS = ("object_type", "scope_id", "checkpoint")
 
@@ -115,7 +116,8 @@ class RawPayloadWriter:
         # shortcut: a per-run total for connector_activity_size/hash_key (db/connector_registry.py), not a
         # per-object breakdown; upgrade when that table needs the real figures.
         self.bytes_written = 0
-        self.last_object_key: str | None = None
+        # (object key, source permissions) for every object this run stored or found already stored, for the normalize step.
+        self.landed: list[tuple[str, dict[str, Any]]] = []
 
     async def write(self, source: str, source_object_id: str, raw_payload: dict[str, Any]) -> WriteResult:
         """Returns a `WriteResult` (written, skipped_unchanged, quarantined or failed);
@@ -206,10 +208,23 @@ class RawPayloadWriter:
         digest = content_hash(canonical)
         self.bytes_written += len(canonical)
 
-        # Step 3: sensitive scan before any write or publish.
+        # Step 3: sensitive scan before any write or publish. Restricted personal data is withheld; a secret is
+        # stored encrypted and masked later by the normalize step, so the object is kept and the hit is audited.
         detection = self._detect(payload_text(raw_payload))
-        if detection.matched:
-            reason_code = "Q-PII" if "Q-PII" in detection.counts else "Q-SECRET"
+        secret_reason = ""
+        if detection.matched and "Q-PII" not in detection.counts:
+            secret_reason = STORED_SECRET
+            await self._audit.record(
+                AuditEvent(
+                    source=source,
+                    action="object.secret_detected",
+                    status="ok",
+                    at=now,
+                    details={"object_id": object_id, "counts": detection.counts},
+                )
+            )
+        elif detection.matched:
+            reason_code = "Q-PII"
             await self._quarantine.quarantine(
                 tenant_id,
                 source,
@@ -241,12 +256,11 @@ class RawPayloadWriter:
                     details={"object_id": object_id},
                 )
             )
-            self.last_object_key = ref.object_key
+            self.landed.append((ref.object_key, envelope.get("acl") or {}))
             await self._mirror_to_activity_path(ref.object_key, object_type, object_id, digest)
-            return WriteResult(Outcome.SKIPPED_UNCHANGED, object_key=ref.object_key)
+            return WriteResult(Outcome.SKIPPED_UNCHANGED, object_key=ref.object_key, reason=secret_reason)
 
         key = object_key(tenant_id, source, scope_id, object_type, object_id, digest)
-        self.last_object_key = key
 
         aad = key.encode("utf-8") + str(tenant_id).encode("utf-8")
         just_inserted = False
@@ -307,6 +321,7 @@ class RawPayloadWriter:
         )
         await self._event_bus.publish_raw(event)
         await self._raw_index.mark_published(ref)
+        self.landed.append((key, envelope.get("acl") or {}))
 
         # Step 8: audit the import.
         await self._audit.record(
@@ -318,7 +333,7 @@ class RawPayloadWriter:
                 details={"object_id": object_id, "content_hash": digest},
             )
         )
-        return WriteResult(Outcome.WRITTEN, object_key=key)
+        return WriteResult(Outcome.WRITTEN, object_key=key, reason=secret_reason)
 
     async def _mirror_to_activity_path(self, canonical_key: str, object_type: str, object_id: str, digest: str) -> None:
         """Copies the same ciphertext bytes to ``raw_data/<connector_id>/<activity_id>/...`` (no-op outside the

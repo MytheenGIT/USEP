@@ -36,6 +36,7 @@ from common.client_base import ClientRuntime
 from common.event_publisher import LogEventPublisher
 from common.observer import StructlogObserver
 from db.connector_registry import ConnectorRegistry
+from normalize_job import NormalizeJob
 from db.ports_sql import ConfigScopedCursorStore, SqlCursorStore, SqlQuarantine, SqlRawIndex, SqlRunSnapshots
 from raw_store import make_audit_factory, make_object_store
 from scheduler import IngestionScheduler
@@ -263,6 +264,7 @@ class Container:
                 },
             )
 
+        self._normalizer = NormalizeJob(self.connector_registry, raw_index, object_store, key_store, tenant_id)
         self.sync_service = SyncService(
             connectors=connectors,
             cursor_manager=CursorManager(
@@ -275,6 +277,7 @@ class Container:
             json_sink=JsonFileSink(settings.output_dir) if settings.json_sink_enabled else None,
             connector_registry=self.connector_registry,
             tenant_id=tenant_id,
+            normalizer=self._normalizer,
         )
         self.scheduler = IngestionScheduler(self.sync_service, settings.scheduler)
 
@@ -318,6 +321,7 @@ class Container:
             connector_ids=connector_ids,
             configuration_ids=configuration_ids,
             tenant_id=self._tenant_id,
+            normalizer=self._normalizer,
         )
 
     async def register_server_connectors(self) -> None:

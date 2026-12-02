@@ -251,6 +251,38 @@ class ConnectorRegistry:
                 )
             await session.commit()
 
+    async def start_normalize(self, activity_row_id: int | None) -> int | None:
+        """Call before a normalize run starts. Returns the ``normalize.id`` for the run's files' folder."""
+        if not self.enabled or activity_row_id is None:
+            return None
+        async with self._sf() as session:
+            row = (
+                await session.execute(
+                    text(
+                        "INSERT INTO normalize (normalize_connector_activity_id, status, normalize_startdate) "
+                        "VALUES (:a, 'IN_PROGRESS', :s) RETURNING id"
+                    ),
+                    {"a": activity_row_id, "s": datetime.now(timezone.utc)},
+                )
+            ).first()
+            await session.commit()
+            return row[0]
+
+    async def finish_normalize(
+        self, normalize_id: int | None, *, status: str, details: str | None, size: int, hash_key: str
+    ) -> None:
+        if not self.enabled or normalize_id is None:
+            return
+        async with self._sf() as session:
+            await session.execute(
+                text(
+                    "UPDATE normalize SET status = :st, normalize_details = :d, normalize_size = :sz, "
+                    "normalize_enddate = :e, normalize_hashkey = :hk WHERE id = :id"
+                ),
+                {"st": status, "d": details, "sz": size, "e": datetime.now(timezone.utc), "hk": hash_key, "id": normalize_id},
+            )
+            await session.commit()
+
     # --- reads, for the console's Activity page. connector_password is never selected. ---
 
     async def _rows(self, sql: str, params: dict) -> list[dict]:

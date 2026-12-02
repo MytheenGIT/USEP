@@ -79,6 +79,14 @@ class SqlRawIndex:
             )
             return [_ref(r) for r in rows]
 
+    async def list_by_keys(self, tenant_id: UUID, object_keys: list[str]) -> list[RawObjectRef]:
+        """Index rows for a batch of object keys (the normalize step)."""
+        async with self._sf() as session:
+            rows = await session.scalars(
+                select(RawObjectRow).where(RawObjectRow.tenant_id == tenant_id, RawObjectRow.object_key.in_(object_keys))
+            )
+            return [_ref(r) for r in rows]
+
     async def insert_if_absent(self, ref: RawObjectRef) -> bool:
         async with self._sf() as session:
             result = await session.execute(
