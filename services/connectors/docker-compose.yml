@@ -27,7 +27,11 @@ services:
       PGPASSWORD: usep
     volumes:
       - ./db/init:/init:ro
-    command: ["psql", "-h", "postgres", "-U", "usep", "-d", "usep_ingestion", "-v", "ON_ERROR_STOP=1", "-f", "/init/001_schema.sql"]
+    # Runs every script in db/init in name order: 000 renames legacy names, 001 creates the data model.
+    command:
+      - sh
+      - -c
+      - 'for f in /init/*.sql; do echo "applying $$f"; psql -h postgres -U usep -d usep_ingestion -v ON_ERROR_STOP=1 -f "$$f" || exit 1; done'
     depends_on:
       postgres:
         condition: service_healthy

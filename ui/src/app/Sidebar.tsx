@@ -33,7 +33,7 @@ export function Sidebar({ route, collapsed, onToggleCollapsed }: Props) {
   };
 
   const groupButton = (group: "configs" | "graphs", icon: IconName, label: string, active: boolean, controls: string) => (
-    <button className={active ? "nav-item active" : "nav-item"} onClick={() => toggle(group)} aria-expanded={!collapsed && open[group]} aria-controls={controls} title={label} data-assistant-id={group === "configs" ? "nav-connectors" : undefined}>
+    <button className={active ? "nav-item active" : "nav-item"} onClick={() => toggle(group)} aria-expanded={!collapsed && open[group]} aria-controls={controls} title={label}>
       <Icon name={icon} />
       <span className="side-label nav-text">{label}</span>
       <span className="side-label"><Icon name={open[group] ? "chevronDown" : "chevronRight"} size={16} /></span>
@@ -57,7 +57,7 @@ export function Sidebar({ route, collapsed, onToggleCollapsed }: Props) {
         {!collapsed && open.configs && (
           <ul id="side-configs" className="sub-list">
             <li>
-              <Link to={paths.newConfiguration()} className={route.name === "new" ? "sub-item active" : "sub-item"} data-assistant-id="new-connector">
+              <Link to={paths.newConfiguration()} className={route.name === "new" ? "sub-item active" : "sub-item"}>
                 <Icon name="plus" size={15} /> New connector
               </Link>
             </li>
@@ -97,7 +97,12 @@ export function Sidebar({ route, collapsed, onToggleCollapsed }: Props) {
           <span className="side-label nav-text">Ask the agent</span>
         </Link>
 
-        <Link to={paths.settings()} className={route.name === "settings" ? "nav-item active" : "nav-item"} title="Settings" data-assistant-id="nav-settings">
+        <Link to={paths.activity()} className={route.name === "activity" ? "nav-item active" : "nav-item"} title="Activity">
+          <Icon name="layers" />
+          <span className="side-label nav-text">Activity</span>
+        </Link>
+
+        <Link to={paths.settings()} className={route.name === "settings" ? "nav-item active" : "nav-item"} title="Settings">
           <Icon name="settings" />
           <span className="side-label nav-text">Settings</span>
         </Link>

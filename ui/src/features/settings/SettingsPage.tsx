@@ -65,7 +65,7 @@ export function SettingsPage() {
 
       <div className="tabs" role="tablist" aria-label="Settings sections">
         {TABS.map((t) => (
-          <button key={t.id} role="tab" id={`tab-${t.id}`} aria-selected={tab === t.id} aria-controls={`panel-${t.id}`} className={tab === t.id ? "tab active" : "tab"} onClick={() => setTab(t.id)} data-assistant-id={t.id === "scheduler" ? "settings-tab-scheduler" : undefined}>
+          <button key={t.id} role="tab" id={`tab-${t.id}`} aria-selected={tab === t.id} aria-controls={`panel-${t.id}`} className={tab === t.id ? "tab active" : "tab"} onClick={() => setTab(t.id)}>
             {t.label}
           </button>
         ))}
@@ -160,7 +160,7 @@ function SchedulerPanel({ initial, onSaved }: { initial: SchedulerSettings; onSa
                 <div className="schedule-cron">
                   <input
                     id={`cron-${key}`}
-                    data-assistant-id={`cron-${key}`}
+
                     className="mono"
                     value={draft.cron[key]}
                     disabled={!draft.enabled}
@@ -177,7 +177,7 @@ function SchedulerPanel({ initial, onSaved }: { initial: SchedulerSettings; onSa
           })}
         </div>
         <div className="profile-actions row-gap">
-          <Button variant="primary" data-assistant-id="settings-save" loading={busy} disabled={!dirty} onClick={() => void save()}>Save</Button>
+          <Button variant="primary" loading={busy} disabled={!dirty} onClick={() => void save()}>Save</Button>
           <Button variant="secondary" disabled={!dirty || busy} onClick={() => { setDraft(saved); setFieldErrors({}); }}>Discard changes</Button>
         </div>
       </Card>

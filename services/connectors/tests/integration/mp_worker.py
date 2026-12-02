@@ -54,7 +54,7 @@ async def main() -> None:
     service = SyncService(
         connectors={"jira": Connector(int(os.environ["DOC_COUNT"]))},
         cursor_manager=CursorManager(SqlCursorStore(sf, tenant), overlap_seconds=0),
-        writer_factory=lambda connector_activity_id, audit: RawPayloadWriter(
+        writer_factory=lambda connector_activity_id, audit, **_kw: RawPayloadWriter(
             index, store, keys, _Log(), quarantine, audit, SystemClock(), tenant, connector_activity_id
         ),
         audit_writer_factory=lambda connector_activity_id: SqlAuditWriter(sf, tenant, connector_activity_id, "mp"),

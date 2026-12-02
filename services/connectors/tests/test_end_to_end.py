@@ -46,7 +46,7 @@ class Stack:
         self.service = SyncService(
             connectors={"jira": connector},
             cursor_manager=CursorManager(self.cursors, overlap_seconds=0),
-            writer_factory=lambda connector_activity_id, audit: RawPayloadWriter(
+            writer_factory=lambda connector_activity_id, audit, **_kw: RawPayloadWriter(
                 self.index, store, self.keys, LogEventPublisher(), quarantine, audit, SystemClock(), TENANT, connector_activity_id
             ),
             audit_writer_factory=lambda connector_activity_id: SqlAuditWriter(session_factory, TENANT, connector_activity_id, "test"),

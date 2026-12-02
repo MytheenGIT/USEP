@@ -59,6 +59,8 @@ def create_app() -> FastAPI:
         await container.check_object_store()  # fail fast: nothing is fetched if it could not be stored
         await container.init_db()  # cursors, data keys and the audit trail live here: no database, no start
         await container.sync_service.refresh_scopes()  # e.g. every GitLab repository the token's user is a member of
+        await container.register_server_connectors()  # after the scopes are known: they are the connector's repo list
+        app.state.connector_registry = container.connector_registry
         container.scheduler.start()
         # The Settings page's schedule: what the admin saved there is what runs, with no change to the server.
         enabled, cron = await app.state.scheduler_settings.get(settings.tenant_id, list(SPECS))

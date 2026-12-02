@@ -257,3 +257,29 @@ async def get_graph(config_id: str, request: Request, session: Session = Depends
         raise ConsoleError(409, "graph_not_ready", "The knowledge graph is not ready yet")
     await _audit(request, "graph.read", "success", session.username, configuration_id=config.id, tenant_id=config.tenant_id)
     return graph
+
+
+# --- The new data model, read back for the Activity page. Rows are scoped to the server's tenant; a connector's
+# --- token is never returned (only whether one is stored). Empty when the database is not Postgres.
+
+
+def _json_rows(rows: list[dict]) -> list[dict]:
+    return [{k: v.isoformat() if isinstance(v, datetime) else v for k, v in row.items()} for row in rows]
+
+
+@router.get("/data/connectors")
+async def list_registered_connectors(request: Request, session: Session = Depends(require_session)) -> list[dict]:
+    state = request.app.state
+    return _json_rows(await state.connector_registry.list_connectors(state.settings.tenant_id))
+
+
+@router.get("/data/activities")
+async def list_connector_activities(request: Request, limit: int = 50, session: Session = Depends(require_session)) -> list[dict]:
+    state = request.app.state
+    return _json_rows(await state.connector_registry.list_activities(state.settings.tenant_id, max(1, min(limit, 200))))
+
+
+@router.get("/data/audit")
+async def list_audit_log(request: Request, limit: int = 50, session: Session = Depends(require_session)) -> list[dict]:
+    state = request.app.state
+    return _json_rows(await state.connector_registry.list_audit(state.settings.tenant_id, max(1, min(limit, 200))))

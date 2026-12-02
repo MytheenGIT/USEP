@@ -20,7 +20,7 @@ def _service(connectors, cursor_manager, raw_payload_writer, audit_writer) -> Sy
     return SyncService(
         connectors=connectors,
         cursor_manager=cursor_manager,
-        writer_factory=lambda _connector_activity_id, _audit: raw_payload_writer,
+        writer_factory=lambda _connector_activity_id, _audit, **_kw: raw_payload_writer,
         audit_writer_factory=lambda _connector_activity_id: audit_writer,
     )
 
@@ -225,7 +225,7 @@ async def test_sync_all_keeps_other_results_when_one_source_raises(cursor_manage
     # factory itself blowing up, which nothing inside sync_source catches.
     calls = {"n": 0}
 
-    def writer_factory(_connector_activity_id, _audit):
+    def writer_factory(_connector_activity_id, _audit, **_kw):
         calls["n"] += 1
         if calls["n"] == 1:
             raise RuntimeError("writer backend unreachable")

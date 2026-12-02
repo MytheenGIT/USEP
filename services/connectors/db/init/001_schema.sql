@@ -1,5 +1,6 @@
--- The platform's data model. docker-compose's db-init service runs this at every start, so every statement must be
--- safe to run again: CREATE TABLE IF NOT EXISTS, and seed rows with ON CONFLICT DO NOTHING.
+-- The platform's data model, as in the Excel sheet "Connector". docker-compose's db-init service runs every script in
+-- this folder at every start, in name order (000 first), so every statement must be safe to run again: CREATE TABLE
+-- IF NOT EXISTS, ADD COLUMN IF NOT EXISTS, and seed rows with ON CONFLICT DO NOTHING.
 -- Lookup tables come first so the foreign keys below them resolve.
 
 CREATE TABLE IF NOT EXISTS tenant (
@@ -10,7 +11,8 @@ CREATE TABLE IF NOT EXISTS tenant (
     t_logo TEXT
 );
 
-CREATE TABLE IF NOT EXISTS role (
+-- The sheet calls this table "Groups" (it was "role" before; 000_legacy_renames.sql renames an old database).
+CREATE TABLE IF NOT EXISTS groups (
     id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     role_type TEXT NOT NULL UNIQUE
 );
@@ -60,7 +62,7 @@ CREATE TABLE IF NOT EXISTS users (
     user_email TEXT NOT NULL UNIQUE,
     user_phone_no TEXT,
     user_theme TEXT NOT NULL DEFAULT 'system' CHECK (user_theme IN ('dark', 'light', 'system')),
-    user_role INT NOT NULL REFERENCES role (id),
+    user_role INT NOT NULL REFERENCES groups (id),
     user_password TEXT  -- a password hash, never the password itself; null for the console's single built-in
                          -- admin account, which the app still checks against an environment variable, not this row
 );
@@ -91,10 +93,26 @@ CREATE TABLE IF NOT EXISTS connector_activity (
     connector_activity_executed_start_time TIMESTAMPTZ,
     connector_activity_executed_end_time TIMESTAMPTZ,
     connector_activity_status_name TEXT NOT NULL DEFAULT 'IN_PROGRESS' REFERENCES status (type),
-    connector_activity_message TEXT,
+    connector_activity_details TEXT,  -- the error message, when the activity failed
     connector_activity_executed_by INT REFERENCES users (id)  -- empty when the scheduler started it
 );
 CREATE INDEX IF NOT EXISTS ix_connector_activity_connector_id ON connector_activity (connector_id);
+
+-- The hash of the normalized JSON stored in S3 for this activity (the sheet's normalize_hashkey).
+ALTER TABLE connector_activity ADD COLUMN IF NOT EXISTS normalize_hashkey TEXT;
+
+-- One row per normalization run of a connector activity.
+CREATE TABLE IF NOT EXISTS normalize (
+    id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    normalize_connector_activity_id INT NOT NULL REFERENCES connector_activity (id),
+    status TEXT REFERENCES status (type),
+    normalize_details TEXT,
+    normalize_size BIGINT,
+    normalize_startdate TIMESTAMPTZ,
+    normalize_enddate TIMESTAMPTZ,
+    normalize_hashkey TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_normalize_connector_activity_id ON normalize (normalize_connector_activity_id);
 
 CREATE TABLE IF NOT EXISTS configuration (
     id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -120,11 +138,14 @@ CREATE TABLE IF NOT EXISTS audit_log (
     tenant_id INT REFERENCES tenant (id),
     trace_type INT REFERENCES trace_type (id),
     trace_id INT,  -- the id of the row this entry is about, in the table trace_type names
-    message TEXT   -- PASSED, or FAILED with the message the system gave
+    details TEXT   -- PASSED, or FAILED with the message the system gave
 );
 CREATE INDEX IF NOT EXISTS ix_audit_log_trace ON audit_log (trace_type, trace_id);
 
-INSERT INTO role (role_type) VALUES ('ADMIN') ON CONFLICT DO NOTHING;
+-- The sheet's version field: every audit entry carries the version of the data model it was written under.
+ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS version TEXT NOT NULL DEFAULT '1.0.0';
+
+INSERT INTO groups (role_type) VALUES ('ADMIN') ON CONFLICT DO NOTHING;
 
 INSERT INTO status (type, name) VALUES
     ('PASSED', 'Passed'), ('FAILED', 'Failed'), ('IN_PROGRESS', 'In progress')
@@ -135,6 +156,7 @@ INSERT INTO connector_type (type, name) VALUES
     ('GITHUB', 'GitHub'), ('SERVICENOW', 'ServiceNow'), ('ADO', 'Azure DevOps')
 ON CONFLICT DO NOTHING;
 
+-- The sheet writes these as "FULL DATA INGESTION" and "DELTA INGESTION"; the code uses the underscore form.
 INSERT INTO schedule_type (st_type) VALUES ('FULL_DATA_INGESTION'), ('DELTA_INGESTION') ON CONFLICT DO NOTHING;
 
 INSERT INTO config_type (config_type) VALUES ('INGESTION'), ('LLM'), ('DATA') ON CONFLICT DO NOTHING;

@@ -18,9 +18,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+import structlog
+
 from usep.core.clock import Clock
 from usep.ingestion.domain.events import QuarantineRecord, RawObjectPublished
-from usep.ingestion.domain.raw_object import RawObjectRef, canonicalize, content_hash, object_key
+from usep.ingestion.domain.raw_object import RawObjectRef, canonicalize, content_hash, object_key, raw_data_key
 from usep.ingestion.domain.sensitive import DetectionResult
 from usep.ingestion.ports.audit import AuditEvent, AuditPort
 from usep.ingestion.ports.event_bus import EventPublisherPort
@@ -37,6 +39,8 @@ _ENVELOPE_KEY = "_usep"
 _ENVELOPE_REQUIRED_FIELDS = ("object_type", "scope_id", "checkpoint")
 
 _EVENT_ID_NAMESPACE = uuid.UUID("3f4b8e2a-7d1c-4e9a-9c2b-5a6d8f1e0b3c")
+
+logger = structlog.get_logger(__name__)
 
 
 def _derive_event_id(
@@ -89,6 +93,8 @@ class RawPayloadWriter:
         tenant_id: uuid.UUID,
         connector_activity_id: uuid.UUID,
         detector: Callable[[str], DetectionResult] = _default_detect,
+        connector_row_id: int | None = None,
+        activity_row_id: int | None = None,
     ) -> None:
         self._raw_index = raw_index
         self._object_store = object_store
@@ -100,6 +106,12 @@ class RawPayloadWriter:
         self._tenant_id = tenant_id
         self._connector_activity_id = connector_activity_id
         self._detect = detector
+        # The new data model's S3 layout (db/connector_registry.py): raw_data/<connector_id>/<activity_id>/*.json.
+        # Both are None outside the console (the env-driven /sync route, the scheduler), where there is no
+        # connector row to mirror into. When set, every object this run handles -- written or unchanged -- gets a
+        # second copy here, so one activity's folder always holds everything that activity read.
+        self._connector_row_id = connector_row_id
+        self._activity_row_id = activity_row_id
         # shortcut: a per-run total for connector_activity_size/hash_key (db/connector_registry.py), not a
         # per-object breakdown; upgrade when that table needs the real figures.
         self.bytes_written = 0
@@ -230,6 +242,7 @@ class RawPayloadWriter:
                 )
             )
             self.last_object_key = ref.object_key
+            await self._mirror_to_activity_path(ref.object_key, object_type, object_id, digest)
             return WriteResult(Outcome.SKIPPED_UNCHANGED, object_key=ref.object_key)
 
         key = object_key(tenant_id, source, scope_id, object_type, object_id, digest)
@@ -272,6 +285,7 @@ class RawPayloadWriter:
         # writer). Any writer encrypts with the key in the index row, so every copy decrypts.
         if just_inserted or not await self._object_store.exists(key):
             await self._object_store.put(key, pack(encrypt(canonical, data_key, aad=aad)))
+        await self._mirror_to_activity_path(key, object_type, object_id, digest)
 
         # Step 7: publish the reference-only event. event_id is deterministic, so a
         # retried publish after a lost ack reuses the same idempotency key.
@@ -305,3 +319,17 @@ class RawPayloadWriter:
             )
         )
         return WriteResult(Outcome.WRITTEN, object_key=key)
+
+    async def _mirror_to_activity_path(self, canonical_key: str, object_type: str, object_id: str, digest: str) -> None:
+        """Copies the same ciphertext bytes to ``raw_data/<connector_id>/<activity_id>/...`` (no-op outside the
+        console). The copy decrypts only with the canonical key above, because the AAD is bound to it -- this is a
+        second address for the same encrypted file, not a second encryption. Never fails the run: a storage hiccup
+        here is logged, and the canonical object (already written) is unaffected."""
+        if self._connector_row_id is None or self._activity_row_id is None:
+            return
+        mirror_key = raw_data_key(self._connector_row_id, self._activity_row_id, object_type, object_id, digest)
+        try:
+            data = await self._object_store.get(canonical_key)
+            await self._object_store.put(mirror_key, data)
+        except Exception as exc:  # noqa: BLE001 -- bookkeeping only; the canonical object already exists
+            logger.warning("raw_data_path.mirror_failed", key=mirror_key, error=type(exc).__name__)

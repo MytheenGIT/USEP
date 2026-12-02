@@ -220,6 +220,24 @@ export const mockApi: Api = {
   },
   async logout(token) { sessions.delete(token); },
   async connectorDefaults(token) { auth(token); return DEFAULTS; },
+  async listConnectorRows(token) {
+    auth(token);
+    return [{ id: 1, type: "JIRA", name: "Jira", url: "https://example.atlassian.net", project_id: "PAY", query: null, user_email: "admin@example.com", repo_list: ["PAY"], has_token: true, activities: 2, last_activity_at: "2026-11-25T09:00:00Z" }];
+  },
+  async listActivities(token) {
+    auth(token);
+    return [
+      { id: 2, connector_id: 1, connector_type: "JIRA", url: "https://example.atlassian.net", started_at: "2026-11-25T09:00:00Z", ended_at: "2026-11-25T09:00:04Z", status: "PASSED", details: null, size: 20480, hash_key: "raw/demo/jira/PAY/issue/PAY-2/abc.json", ingestion_type: "DELTA_INGESTION" },
+      { id: 1, connector_id: 1, connector_type: "JIRA", url: "https://example.atlassian.net", started_at: "2026-11-24T09:00:00Z", ended_at: "2026-11-24T09:00:31Z", status: "PASSED", details: null, size: 512000, hash_key: "raw/demo/jira/PAY/issue/PAY-1/def.json", ingestion_type: "FULL_DATA_INGESTION" },
+    ];
+  },
+  async listAudit(token) {
+    auth(token);
+    return [
+      { id: 2, created_at: "2026-11-25T09:00:04Z", trace_type: "CONNECTOR_ACTIVITY", trace_id: 2, details: "PASSED", version: "1.0.0" },
+      { id: 1, created_at: "2026-11-24T09:00:31Z", trace_type: "CONNECTOR_ACTIVITY", trace_id: 1, details: "PASSED", version: "1.0.0" },
+    ];
+  },
   async getSchedulerSettings(token) { auth(token); return { ...scheduler, cron: { ...scheduler.cron } }; },
   async saveSchedulerSettings(token, settings) {
     auth(token);

@@ -58,7 +58,7 @@ class ConnectorRegistry:
         async with self._sf() as session:
             row = (await session.execute(text("SELECT id FROM users WHERE user_email = :e"), {"e": email})).first()
             if row is None:
-                admin_role = (await session.execute(text("SELECT id FROM role WHERE role_type = 'ADMIN'"))).first()
+                admin_role = (await session.execute(text("SELECT id FROM groups WHERE role_type = 'ADMIN'"))).first()
                 row = (
                     await session.execute(
                         text(
@@ -219,7 +219,7 @@ class ConnectorRegistry:
                 text(
                     "UPDATE connector_activity SET connector_activity_endtime = :e, "
                     "connector_activity_executed_end_time = :e, connector_activity_status_name = :st, "
-                    "connector_activity_message = :m, connector_activity_size = :sz, "
+                    "connector_activity_details = :m, connector_activity_size = :sz, "
                     "connector_activity_hash_key = :hk WHERE id = :id"
                 ),
                 {"e": now, "st": status, "m": message, "sz": size, "hk": hash_key, "id": activity_row_id},
@@ -245,8 +245,54 @@ class ConnectorRegistry:
                 trace_type = (await session.execute(text("SELECT id FROM trace_type WHERE type = 'CONNECTOR_ACTIVITY'"))).first()
                 await session.execute(
                     text(
-                        "INSERT INTO audit_log (tenant_id, trace_type, trace_id, message) VALUES (:tn, :tt, :ti, :m)"
+                        "INSERT INTO audit_log (tenant_id, trace_type, trace_id, details) VALUES (:tn, :tt, :ti, :m)"
                     ),
                     {"tn": tenant_row_id, "tt": trace_type[0] if trace_type else None, "ti": activity_row_id, "m": f"{status}: {message}" if message else status},
                 )
             await session.commit()
+
+    # --- reads, for the console's Activity page. connector_password is never selected. ---
+
+    async def _rows(self, sql: str, params: dict) -> list[dict]:
+        async with self._sf() as session:
+            return [dict(r) for r in (await session.execute(text(sql), params)).mappings()]
+
+    async def list_connectors(self, tenant_id: UUID) -> list[dict]:
+        if not self.enabled:
+            return []
+        return await self._rows(
+            "SELECT c.id, ct.type, ct.name, c.connector_url AS url, c.connector_project_id AS project_id, "
+            "c.connector_query AS query, c.connector_user_email AS user_email, c.connector_repo_list AS repo_list, "
+            "c.connector_password IS NOT NULL AS has_token, count(ca.id) AS activities, "
+            "max(ca.connector_activity_start_time) AS last_activity_at "
+            "FROM connector c JOIN connector_type ct ON ct.id = c.connector_type_id "
+            "LEFT JOIN connector_activity ca ON ca.connector_id = c.id "
+            "WHERE c.connector_tenant_id = :tn GROUP BY c.id, ct.type, ct.name ORDER BY c.id DESC",
+            {"tn": await self._tenant_row_id(tenant_id)},
+        )
+
+    async def list_activities(self, tenant_id: UUID, limit: int = 50) -> list[dict]:
+        if not self.enabled:
+            return []
+        return await self._rows(
+            "SELECT ca.id, ca.connector_id, ct.type AS connector_type, c.connector_url AS url, "
+            "ca.connector_activity_start_time AS started_at, ca.connector_activity_endtime AS ended_at, "
+            "ca.connector_activity_status_name AS status, ca.connector_activity_details AS details, "
+            "ca.connector_activity_size AS size, ca.connector_activity_hash_key AS hash_key, "
+            "(SELECT st.st_type FROM schedule s JOIN schedule_type st ON st.id = s.scheduler_st_type "
+            " WHERE s.scheduler_configuration_id_value = ca.id::text ORDER BY s.id DESC LIMIT 1) AS ingestion_type "
+            "FROM connector_activity ca JOIN connector c ON c.id = ca.connector_id "
+            "JOIN connector_type ct ON ct.id = c.connector_type_id "
+            "WHERE c.connector_tenant_id = :tn ORDER BY ca.id DESC LIMIT :n",
+            {"tn": await self._tenant_row_id(tenant_id), "n": limit},
+        )
+
+    async def list_audit(self, tenant_id: UUID, limit: int = 50) -> list[dict]:
+        if not self.enabled:
+            return []
+        return await self._rows(
+            "SELECT a.id, a.created_at, tt.type AS trace_type, a.trace_id, a.details, a.version "
+            "FROM audit_log a LEFT JOIN trace_type tt ON tt.id = a.trace_type "
+            "WHERE a.tenant_id = :tn ORDER BY a.id DESC LIMIT :n",
+            {"tn": await self._tenant_row_id(tenant_id), "n": limit},
+        )

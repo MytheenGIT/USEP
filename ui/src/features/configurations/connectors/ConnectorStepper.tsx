@@ -40,7 +40,7 @@ export function ConnectorStepper({ steps, activeKey, onSelect }: Props) {
           <button
             key={s.key} id={stepTabId(s.key)} role="tab" type="button" className={cls}
             aria-selected={active} aria-controls={stepPanelId(s.key)} tabIndex={active ? 0 : -1}
-            data-assistant-id={`connector-tab-${s.key}`}
+
             onClick={() => onSelect(s.key)} onKeyDown={(e) => onKeyDown(e, i)}
           >
             <span className="step-logo">

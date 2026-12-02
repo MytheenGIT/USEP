@@ -44,7 +44,7 @@ def _client(connectors) -> TestClient:
     service = SyncService(
         connectors=connectors,
         cursor_manager=_FakeCursorManager(),
-        writer_factory=lambda connector_activity_id, audit: _FakeWriter(),
+        writer_factory=lambda connector_activity_id, audit, **_kw: _FakeWriter(),
         audit_writer_factory=lambda connector_activity_id: _FakeAudit(),
     )
     app = FastAPI()

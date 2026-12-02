@@ -11,7 +11,7 @@ async def test_one_job_per_source_and_scope(cursor_manager, raw_payload_writer, 
     service = SyncService(
         connectors={"jira": FakeConnector(SourceType.JIRA, [], scopes=["project = A", "project = B"])},
         cursor_manager=cursor_manager,
-        writer_factory=lambda _connector_activity_id, _audit: raw_payload_writer,
+        writer_factory=lambda _connector_activity_id, _audit, **_kw: raw_payload_writer,
         audit_writer_factory=lambda _connector_activity_id: audit_writer,
     )
     scheduler = IngestionScheduler(service, SchedulerSettings(jira_cron="", jira_interval_minutes=15))
@@ -28,7 +28,7 @@ async def test_scope_interval_override(cursor_manager, raw_payload_writer, audit
     service = SyncService(
         connectors={"jira": FakeConnector(SourceType.JIRA, [], scopes=["project = A", "project = B"])},
         cursor_manager=cursor_manager,
-        writer_factory=lambda _connector_activity_id, _audit: raw_payload_writer,
+        writer_factory=lambda _connector_activity_id, _audit, **_kw: raw_payload_writer,
         audit_writer_factory=lambda _connector_activity_id: audit_writer,
     )
     settings = SchedulerSettings(jira_cron="", jira_interval_minutes=30, scope_interval_minutes={"jira:project = A": 5})
@@ -46,7 +46,7 @@ def _service(source: SourceType, scopes, cursor_manager, raw_payload_writer, aud
     return SyncService(
         connectors={source.value: FakeConnector(source, [], scopes=scopes)},
         cursor_manager=cursor_manager,
-        writer_factory=lambda _connector_activity_id, _audit: raw_payload_writer,
+        writer_factory=lambda _connector_activity_id, _audit, **_kw: raw_payload_writer,
         audit_writer_factory=lambda _connector_activity_id: audit_writer,
     )
 
@@ -61,7 +61,7 @@ async def test_jira_and_confluence_run_on_cron_and_others_on_an_interval(cursor_
             "github": FakeConnector(SourceType.GITHUB, [], scopes=["acme/app"]),
         },
         cursor_manager=cursor_manager,
-        writer_factory=lambda _connector_activity_id, _audit: raw_payload_writer,
+        writer_factory=lambda _connector_activity_id, _audit, **_kw: raw_payload_writer,
         audit_writer_factory=lambda _connector_activity_id: audit_writer,
     )
     scheduler = IngestionScheduler(service, SchedulerSettings(jira_cron="15 6 * * 1-5", confluence_cron="0 2 * * *"))

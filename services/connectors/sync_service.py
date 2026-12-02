@@ -88,6 +88,12 @@ class SyncService:
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._active_runs: dict[str, str] = {}  # source -> connector_activity_id, while sync_source is in flight
 
+    def set_registry_ids(self, connector_ids: dict[str, int], configuration_ids: dict[str, int]) -> None:
+        """Gives the server's own sources (the /sync route and the scheduler) their connector rows, so their runs
+        are recorded as connector_activity rows like a console run's (see Container.register_server_connectors)."""
+        self._connector_ids = connector_ids
+        self._configuration_ids = configuration_ids
+
     @property
     def available_sources(self) -> list[str]:
         return list(self._connectors.keys())
@@ -276,7 +282,11 @@ class SyncService:
                 logger.warning("connector_registry.start_failed", source=source, error=str(exc))
         try:
             audit = self._audit_writer_factory(connector_activity_id)
-            writer = self._writer_factory(connector_activity_id, audit)  # same audit writer, so the run has one hash chain
+            # same audit writer, so the run has one hash chain. connector_row_id/registry_activity_id are None
+            # outside the console, so the writer mirrors nothing there (see RawPayloadWriter's own docstring).
+            writer = self._writer_factory(
+                connector_activity_id, audit, connector_row_id=connector_row_id, activity_row_id=registry_activity_id
+            )
             started_at = datetime.now(UTC)
             if self._record_snapshot:
                 try:

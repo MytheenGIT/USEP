@@ -237,8 +237,11 @@ class Container:
         self._tenant_id = tenant_id
         self._sync_run_repository = self.sync_run_repository
 
-        def writer_factory(connector_activity_id, audit):
-            return RawPayloadWriter(raw_index, object_store, key_store, event_publisher, quarantine, audit, clock, tenant_id, connector_activity_id)
+        def writer_factory(connector_activity_id, audit, connector_row_id=None, activity_row_id=None):
+            return RawPayloadWriter(
+                raw_index, object_store, key_store, event_publisher, quarantine, audit, clock, tenant_id,
+                connector_activity_id, connector_row_id=connector_row_id, activity_row_id=activity_row_id,
+            )
 
         audit_factory = make_audit_factory(settings, session_factory, tenant_id, APP_VERSION)
 
@@ -316,6 +319,40 @@ class Container:
             configuration_ids=configuration_ids,
             tenant_id=self._tenant_id,
         )
+
+    async def register_server_connectors(self) -> None:
+        """The sources set up on the server itself (read by POST /sync and by the scheduler) get a connector row and
+        a configuration row each, so every one of their runs is a connector_activity row, with its schedule and
+        audit_log rows, the same as a console run. Never stops the service: a source that cannot be registered is
+        logged and its runs go unrecorded in the new tables."""
+        from console_api.validation import server_base_url, server_credentials  # here: console_api imports this module
+
+        connector_ids: dict[str, int] = {}
+        configuration_ids: dict[str, int] = {}
+        user_row_id = None
+        for source in self.sync_service.available_sources:
+            try:
+                creds = server_credentials(self.settings, source)
+                token = (creds.secret or creds.ssh_key) if creds else ""
+                scopes = self.sync_service.scopes(source)
+                connector_id = await self.connector_registry.get_or_create_connector(
+                    tenant_id=self._tenant_id, connector_type=source, url=server_base_url(self.settings, source),
+                    project_id=scopes[0] if len(scopes) == 1 else None, query=None,
+                    user_email=(creds.email if creds else None) or None, repo_list=scopes,
+                    encrypted_password=await self.encrypt_connector_token(token) if token else None,
+                )
+                if connector_id is None:  # the registry is off (not Postgres)
+                    return
+                user_row_id = user_row_id or await self.connector_registry.get_or_create_user(self._tenant_id, "server")
+                configuration_id = await self.connector_registry.record_configuration(
+                    connector_id, user_row_id, {"targets": scopes, "credentials": "server"}
+                )
+                connector_ids[source] = connector_id
+                if configuration_id is not None:
+                    configuration_ids[source] = configuration_id
+            except Exception as exc:  # noqa: BLE001 -- bookkeeping only
+                logger.warning("connector_registry.server_source_failed", source=source, error=type(exc).__name__)
+        self.sync_service.set_registry_ids(connector_ids, configuration_ids)
 
     async def encrypt_connector_token(self, token: str) -> str:
         """``connector.connector_password``: the same AES-GCM wrap the raw data keys use, under the tenant's own

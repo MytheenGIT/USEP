@@ -143,6 +143,22 @@ export interface SchedulerSettings {
   cron: Record<ConnectorKey, string>;
 }
 
+/** A row of the connector table. The token itself is never sent, only whether one is stored. */
+export interface ConnectorRow {
+  id: number; type: string; name: string; url: string | null; project_id: string | null; query: string | null;
+  user_email: string | null; repo_list: string[]; has_token: boolean; activities: number; last_activity_at: string | null;
+}
+/** A row of connector_activity: one read of a connector. */
+export interface ActivityRow {
+  id: number; connector_id: number; connector_type: string; url: string | null; started_at: string | null;
+  ended_at: string | null; status: string; details: string | null; size: number | null; hash_key: string | null;
+  ingestion_type: string | null;
+}
+/** A row of audit_log. */
+export interface AuditRow {
+  id: number; created_at: string; trace_type: string | null; trace_id: number | null; details: string | null; version: string;
+}
+
 export interface Api {
   connectorDefaults(token: string): Promise<Record<string, ConnectorDefault>>;
   testConnector(token: string, key: ConnectorKey, input: ConnectorInput): Promise<ConnectionCheck>;
@@ -160,6 +176,10 @@ export interface Api {
   getGraph(token: string, id: string): Promise<GraphDto>;
   getSchedulerSettings(token: string): Promise<SchedulerSettings>;
   saveSchedulerSettings(token: string, settings: SchedulerSettings): Promise<SchedulerSettings>;
+  /** The database's connector, connector_activity and audit_log tables, newest first. */
+  listConnectorRows(token: string): Promise<ConnectorRow[]>;
+  listActivities(token: string): Promise<ActivityRow[]>;
+  listAudit(token: string): Promise<AuditRow[]>;
 }
 
 /** Field errors keyed "name", "connectors", or "<connector>.<field>" such as "jira.project_keys". */
