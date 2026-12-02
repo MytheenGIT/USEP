@@ -2,7 +2,7 @@
 is trusted (section 5.1). Lives here, not in `usep.core.config`, because
 `usep.core` has no dependency on any other usep package (`usep/core/__init__.py`);
 this module legitimately depends on both `usep.core.config` and
-`usep.ingestion.sensitive.patterns`, so the scan lives on this side of that line.
+`usep.sensitive.patterns`, so the scan lives on this side of that line.
 
 Use `load_settings()` wherever `Settings` is built from real configuration; the
 plain `Settings(...)` constructor (used directly by `usep.core`'s own unit tests)
@@ -16,7 +16,7 @@ from typing import Any
 
 from usep.core.config import Settings
 from usep.core.errors import ConfigError
-from usep.ingestion.sensitive import patterns as p
+from usep.sensitive import patterns as p
 
 
 def find_leaked_secret_pattern(value: str) -> str | None:

@@ -7,7 +7,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from usep.ingestion.sensitive.detector import payload_text
+from usep.sensitive.detector import payload_text
 
 LEVELS = ("PUBLIC", "INTERNAL", "CONFIDENTIAL", "RESTRICTED")
 KEYWORDS = re.compile(r"\b(?:confidential|internal only|do not distribute|nda|salary)\b", re.IGNORECASE)

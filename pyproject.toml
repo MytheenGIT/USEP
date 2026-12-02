@@ -58,7 +58,7 @@ addopts = "-q"
 source = [
   "usep.ingestion.domain",
   "usep.ingestion.runtime",
-  "usep.ingestion.sensitive",
+  "usep.sensitive",
   "usep.ingestion.cursor",
   "usep.ingestion.raw",
 ]
@@ -100,7 +100,7 @@ module = [
   "usep.ingestion.domain.*",
   "usep.ingestion.ports.*",
   "usep.ingestion.runtime.*",
-  "usep.ingestion.sensitive.*",
+  "usep.sensitive.*",
 ]
 strict = true
 
@@ -121,7 +121,7 @@ source_modules = [
   "usep.ingestion.domain",
   "usep.ingestion.ports",
   "usep.ingestion.runtime",
-  "usep.ingestion.sensitive",
+  "usep.sensitive",
   "usep.ingestion.cursor",
   "usep.ingestion.raw",
   "usep.ingestion.pipeline",
