@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -24,11 +25,19 @@ from console_api.store import ConfigurationStore
 from container import Container
 from logging_setup import configure_logging
 from usep.ingestion.ports.audit import AuditEvent
+from usep.observability.telemetry import setup as setup_telemetry
 
 
 def create_app() -> FastAPI:
     settings = get_settings()
     configure_logging(settings.log_level)
+    # Telemetry goes to the OpenTelemetry collector only when OTEL_EXPORTER_OTLP_ENDPOINT is set.
+    shutdown_telemetry = (
+        setup_telemetry(service="usep-connectors", version=APP_VERSION, component="C-01",
+                        environment=os.environ.get("DEPLOY_ENV", "poc"))
+        if os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")
+        else (lambda: None)
+    )
     container = Container(settings)
 
     @asynccontextmanager
@@ -76,6 +85,7 @@ def create_app() -> FastAPI:
         app.state.console_scheduler.shutdown()
         container.scheduler.shutdown()
         await container.aclose()
+        shutdown_telemetry()
 
     app = FastAPI(title="USEP Ingestion Layer", version=APP_VERSION, lifespan=lifespan)
     app.state.api_token = settings.api_token
