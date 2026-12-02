@@ -66,7 +66,7 @@ Plans, status and evidence are kept in a `phases/` folder next to this repositor
 ```
 services/connectors/   FastAPI ingestion service: connectors, sync, scheduler, data model, console API,
                        and the ingestion package (services/connectors/usep/ingestion)
-src/usep/              Shared Python package: core, adapters, ontology loader and gate, observability
+src/usep/              Shared Python package: core, adapters, ontology loader and gate, observability, sensitive-data detector
 ui/                    Admin console (React 18, TypeScript, Vite, Cytoscape.js)
 ontology/              World model as YAML and SHACL: core, packs, templates, checks and tests
 evals/                 Golden set (draft), checker and tests; regression and red-team suites (later)
@@ -261,8 +261,9 @@ npm run build   # type-check and production build
 | `adapters/` | Vendor code behind ports: `local_files`, `local_kek`, `s3`, `vault` |
 | `ontology/` | Bundle loader (fails closed) and gate G1 |
 | `observability/` | Telemetry setup, logging, metrics, context, propagation, serverless flush |
+| `sensitive/` | The sensitive-data detector and patterns (`detector.py`, `patterns.py`, `result.py`). The ingestion writer, the normalize step and telemetry redaction all use it |
 
-The ingestion package is no longer here. It is in `services/connectors/usep/ingestion/` (domain, ports, runtime, raw, cursor, sensitive, normalize, audit chain).
+The ingestion package is no longer here. It is in `services/connectors/usep/ingestion/` (domain, ports, runtime, raw, cursor, normalize, audit chain). Its `sensitive/` folder now holds only the settings guard.
 
 Rule: `domain/` and `ports/` import no vendor SDK. Vendor code lives only in `adapters/`.
 
@@ -313,7 +314,7 @@ cd services\connectors; python -m pytest -q     # connector service, incl. inges
 cd ..\..\ui; npm test; npm run build
 ```
 
-Python 3.12 is required (`requires-python` in `pyproject.toml`). Install dependencies as described in `CLAUDE.md`. The coverage, mypy and import-linter settings in the root `pyproject.toml` still name `usep.ingestion.*`, which now lives in the connectors service, so those checks do not cover the ingestion code yet.
+Python 3.12 is required (`requires-python` in `pyproject.toml`). Install dependencies as described in `CLAUDE.md`. The coverage, mypy and import-linter settings in the root `pyproject.toml` still name `usep.ingestion.domain`, `runtime`, `ports`, `cursor`, `raw` and `pipeline`, which now live in the connectors service, so those checks do not cover that code yet. The `sensitive` entries have been moved to `usep.sensitive`.
 
 ## Git and contribution rules
 
@@ -362,4 +363,4 @@ Full list: `docs/claude-project/knowledge/07-open-items.md`.
 - The production observability config is not run against a real bucket, and the bucket and region are hard-coded there.
 - Raw-object write-once protection depends on bucket settings the service cannot enforce.
 - The readable output in `output/` is unencrypted and must be disabled before real data.
-- Stale configuration: the root `pyproject.toml` coverage, mypy and import-linter settings still name `usep.ingestion.*`. `services/connectors/README.md` still says webhooks and normalization are not built, and it describes the old `src/usep` layout.
+- Stale configuration: the root `pyproject.toml` coverage, mypy and import-linter settings still name `usep.ingestion.domain`, `runtime`, `ports`, `cursor`, `raw` and `pipeline`. `services/connectors/README.md` still says webhooks and normalization are not built, and it describes the old `src/usep` layout.

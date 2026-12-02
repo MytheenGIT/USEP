@@ -36,8 +36,8 @@ USEP_TEST_DATABASE_URL=postgresql+asyncpg://usep:usep@localhost:55432/usep_check
 
 ```powershell
 ruff check src tests                 # rules: E, F, I, UP, B, SIM, ASYNC; line length 110; src/usep/ontology excluded
-mypy                                 # strict overrides name usep.ingestion.*, which now lives in services/connectors (see Known stale config)
-lint-imports                         # contracts name usep.ingestion.*, same caveat
+mypy                                 # strict overrides: usep.core, usep.sensitive, and usep.ingestion.{domain,ports,runtime}, which now live in services/connectors (see Known stale config)
+lint-imports                         # contracts: usep.ingestion.* modules are stale, same caveat
 ```
 
 **Ontology and golden set** (separate checks, run before a push)
@@ -78,7 +78,7 @@ Vitest tests are `*.test.ts(x)` beside their sources.
 
 ### Where the code lives
 
-- `src/usep/` is the shared, vendor-free core: `core` (config, errors, ids, models), `adapters` (`local_files`, `local_kek`, `s3`, `vault`), `ontology` (bundle loader and gate G1) and `observability` (telemetry, redaction, metrics). It has no `ingestion` package any more.
+- `src/usep/` is the shared, vendor-free core: `core` (config, errors, ids, models), `adapters` (`local_files`, `local_kek`, `s3`, `vault`), `ontology` (bundle loader and gate G1), `observability` (telemetry, redaction, metrics) and `sensitive` (the detector and patterns used by the ingestion writer, the normalize step and telemetry redaction). It has no `ingestion` package any more.
 - `services/connectors/usep/ingestion/` is the ingestion package (domain, ports, runtime, raw, cursor, sensitive, normalize, audit chain). It moved here with the Postgres data-model work (PR #10). Its tests are in `services/connectors/tests/unit/ingestion/`.
 - `services/connectors/` is the FastAPI service. Its folders (`api`, `common`, `console_api`, `db`, `jira`, `github`, `usep`, ...) are top-level packages, imported without a `services.connectors.` prefix, so commands run from inside `services/connectors`.
 
@@ -135,7 +135,7 @@ The UI's API layer is `ui/src/shared/api/`; `mock.ts` is the in-browser stand-in
 ## Conventions that are not obvious from the code
 
 - The ontology is out of scope for code changes in this phase: `src/usep/ontology` is excluded from ruff, and `ontology/` should not be edited as part of ingestion work.
-- Domain and port code must not import vendor SDKs or `usep.adapters`. The contract that enforces this names `usep.ingestion.*`, so it does not check the code in `services/connectors/usep` until it is updated.
+- Domain and port code must not import vendor SDKs or `usep.adapters`. The contract that enforces this still names `usep.ingestion.*` modules that now live in `services/connectors/usep`, so it does not check that code until it is updated.
 - Keep sensitive data out of logs, run snapshots and responses. Secrets are stored encrypted and masked, not quarantined; restricted personal data is quarantined. The telemetry redaction filter is the last line of defence.
 - Figma stays disabled until `USEP_INGESTION_FIGMA_DPIA_APPROVED=true` (ADR-025, O-05).
 - Development-only pieces to replace before real data: the local key-encryption key (`usep.adapters.local_kek`, O-04), tokens in `.env` (O-18), the Kafka publisher (O-19, log-only), the unencrypted JSON output under `output/`, and Jira attachments saved under `output/binaries` without scanning. The Postgres tables have no migration tool beyond the init scripts.
@@ -147,6 +147,6 @@ The UI's API layer is `ui/src/shared/api/`; `mock.ts` is the in-browser stand-in
 
 ## Known stale config
 
-These do not match the code after PR #10 and should be fixed in one change: root `pyproject.toml` still names `usep.ingestion.*` in the coverage source (`fail_under = 85`), the mypy strict overrides and the import-linter contracts. `services/connectors/README.md` still says webhooks and normalization are not built, and it describes the old `src/usep` layout.
+These do not match the code after PR #10 and PR #11 and should be fixed in one change. Root `pyproject.toml` still names `usep.ingestion.domain`, `runtime`, `cursor`, `raw`, `ports` and `pipeline` in the coverage source (`fail_under = 85`), the mypy strict overrides and the import-linter contracts. The `sensitive` entries already point at `usep.sensitive`. `services/connectors/README.md` still says webhooks and normalization are not built, and it describes the old `src/usep` layout.
 
 Commit and branch rules, the open items and the component plan are in `README.md`.
