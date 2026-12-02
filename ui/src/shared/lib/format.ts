@@ -1,5 +1,5 @@
 import { CONNECTOR_META } from "../api/connectors";
-import { ConnectorKey } from "../api/types";
+import { ConnectorKey, ConnectorSummary } from "../api/types";
 
 export function formatDateTime(iso: string): string {
   const d = new Date(iso);
@@ -18,3 +18,11 @@ export function timeAgo(iso: string, now: number = Date.now()): string {
 }
 
 export const sourceLabel = (key: string): string => (key in CONNECTOR_META ? CONNECTOR_META[key as ConnectorKey].label : key);
+
+/** The least recent `last_read_at` among the enabled connectors: the one most overdue for a fresh read. `null` if
+ * nothing is enabled, or if any enabled connector has never recorded a read (an older configuration). */
+export function oldestLastRead(connectors: Record<string, ConnectorSummary>): string | null {
+  const times = Object.values(connectors).filter((c) => c.enabled).map((c) => c.last_read_at ?? null);
+  if (times.length === 0 || times.some((t) => !t)) return null;
+  return times.reduce((oldest, t) => (t! < oldest! ? t : oldest))!;
+}

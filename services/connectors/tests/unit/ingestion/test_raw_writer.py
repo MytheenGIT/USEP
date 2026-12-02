@@ -11,7 +11,7 @@ from tests.fakes.object_store import InMemoryObjectStore
 from tests.fakes.quarantine import InMemoryQuarantine
 from tests.fakes.raw_index import InMemoryRawIndex
 
-from usep.ingestion.raw.writer import EnvelopeError, RawPayloadWriter
+from usep.ingestion.raw.writer import STORED_SECRET, EnvelopeError, RawPayloadWriter
 
 TENANT = uuid4()
 RUN = uuid4()
@@ -226,3 +226,16 @@ async def test_a_failing_audit_sink_does_not_hide_a_failed_write() -> None:
     result = await writer.write("jira", "PROJ-1", {"summary": "s", **_envelope()})
 
     assert result.outcome == "failed"
+
+
+@pytest.mark.asyncio
+async def test_secret_payload_is_stored_marked_and_never_leaks_its_value() -> None:
+    writer, raw_index, object_store, event_bus, quarantine, audit = _writer()
+    token = "glpat-" + "x" * 20
+    ref = await writer.write("jira", "PROJ-4", {"summary": f"deploy with {token}", **_envelope()})
+    assert (ref.outcome, ref.reason) == ("written", STORED_SECRET)
+    assert len(object_store.objects) == 1
+    assert len(event_bus.published) == 1
+    assert quarantine.entries == []
+    assert any(e.action == "object.secret_detected" for e in audit.entries)
+    assert token not in repr(audit.entries)

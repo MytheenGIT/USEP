@@ -1,6 +1,6 @@
 """`AuditPort`: records one audit event. Matches the connectors branch's
 `AuditWriter` Protocol exactly: `record(event: AuditEvent) -> None`. `tenant_id`
-and `run_id` (used as `trace_id`) are bound at adapter construction, not passed
+and `connector_activity_id` (used as `trace_id`) are bound at adapter construction, not passed
 per call.
 """
 

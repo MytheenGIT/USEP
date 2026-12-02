@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -97,7 +98,7 @@ def _make_client(tmp_path, monkeypatch, **extra_env):
     BEHAVIOUR.clear()
     PLANNED.clear()
 
-    def fake_plan(self, config):
+    async def fake_plan(self, config):
         plans = []
         for key, summary in config.connectors.items():
             if not summary.enabled:
@@ -349,7 +350,7 @@ def test_every_selected_source_read_gives_the_full_graph_and_never_leaks_secrets
         if path.is_file():
             everything += path.read_bytes()
     assert TOKEN.encode() not in everything
-    assert client.app.state.secrets.get(cfg["id"], "jira") is None
+    assert asyncio.run(client.app.state.secrets.get(cfg["id"], "jira")) is None
 
 
 def test_a_console_run_lands_the_raw_objects_through_the_real_pipeline(client, tmp_path) -> None:
@@ -476,7 +477,7 @@ def test_an_ssh_key_can_replace_the_token_when_the_server_knows_the_hosts(tmp_pa
             if path.is_file():
                 everything += path.read_bytes()
         assert b"SECRETKEYBODY" not in everything  # the key is never stored, returned or logged
-        assert c.app.state.secrets.get(created.json()["id"], "github") is None
+        assert asyncio.run(c.app.state.secrets.get(created.json()["id"], "github")) is None
 
 
 def test_ssh_works_for_the_public_platforms_and_other_hosts_need_the_operator(client) -> None:
@@ -571,7 +572,7 @@ def test_the_token_of_the_new_connector_is_not_kept_or_shown(client, tmp_path) -
         if path.is_file():
             everything += path.read_bytes()
     assert TOKEN.encode() not in everything
-    assert client.app.state.secrets.get(cfg["id"], "confluence") is None
+    assert asyncio.run(client.app.state.secrets.get(cfg["id"], "confluence")) is None
 
 
 def test_a_connector_that_cannot_be_read_is_taken_out_again_and_the_graph_stays(client) -> None:
@@ -633,3 +634,45 @@ def test_a_configuration_that_is_not_ready_cannot_take_another_connector(client)
     assert _wait_done(client, headers, cfg["id"])["status"] == "failed"
     r = _add(client, headers, cfg["id"], confluence=CONFLUENCE)
     assert r.status_code == 409 and r.json()["code"] == "not_ready"
+
+
+def _refresh(client, headers, config_id, source):
+    return client.post(f"/api/configurations/{config_id}/connectors/{source}/refresh", headers=headers)
+
+
+def test_one_connector_can_be_refreshed_and_only_that_one_is_read(client) -> None:
+    headers = _auth(client)
+    cfg = _ready(client, headers, _only(jira=JIRA, gitlab=GITLAB))
+    PLANNED.clear()
+
+    r = _refresh(client, headers, cfg["id"], "jira")
+
+    assert r.status_code == 202 and r.json()["status"] == "processing"
+    done = _wait_done(client, headers, cfg["id"])
+    assert done["status"] == "ready" and done["status_detail"] is None
+    assert PLANNED["jira"].fetched and "gitlab" not in PLANNED
+    graph = client.get(f"/api/configurations/{cfg['id']}/graph", headers=headers).json()
+    assert {n["id"] for n in graph["nodes"]} == {"jira:PAY-12", "gitlab:acme/checkout!7"}  # gitlab kept from its saved results
+
+
+def test_a_refresh_that_fails_keeps_the_results_and_the_graph(client) -> None:
+    headers = _auth(client)
+    cfg = _ready(client, headers, _only(jira=JIRA, gitlab=GITLAB))
+    before = client.get(f"/api/configurations/{cfg['id']}/graph", headers=headers).json()
+    BEHAVIOUR["jira"] = "fail"
+
+    _refresh(client, headers, cfg["id"], "jira")
+    done = _wait_done(client, headers, cfg["id"])
+
+    assert done["status"] == "ready" and "Could not refresh Jira" in done["status_detail"]
+    assert {s["source"]: s["state"] for s in done["sources"]} == {"jira": "success", "gitlab": "success"}
+    assert client.get(f"/api/configurations/{cfg['id']}/graph", headers=headers).json()["nodes"] == before["nodes"]
+
+
+def test_refresh_needs_a_session_and_a_connector_that_is_in_the_configuration(client) -> None:
+    headers = _auth(client)
+    cfg = _ready(client, headers, _only(jira=JIRA))
+
+    assert client.post(f"/api/configurations/{cfg['id']}/connectors/jira/refresh").status_code == 401
+    assert _refresh(client, headers, cfg["id"], "gitlab").status_code == 404
+    assert _refresh(client, headers, "00000000-0000-0000-0000-000000000000", "jira").status_code == 404

@@ -7,7 +7,7 @@ event). The caller passes them in `raw_payload["_usep"]`:
 `extracted_at` and `acl` (the source's permission attributes), which go on the published event
 and not into the stored object. This key is stripped
 before canonicalizing/hashing, so a metadata-only change never bumps the content
-hash. `tenant_id` and `run_id` are bound at construction, not passed per call.
+hash. `tenant_id` and `connector_activity_id` are bound at construction, not passed per call.
 """
 
 from __future__ import annotations
@@ -18,9 +18,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+import structlog
+
 from usep.core.clock import Clock
 from usep.ingestion.domain.events import QuarantineRecord, RawObjectPublished
-from usep.ingestion.domain.raw_object import RawObjectRef, canonicalize, content_hash, object_key
+from usep.ingestion.domain.raw_object import RawObjectRef, canonicalize, content_hash, object_key, raw_data_key
 from usep.ingestion.domain.sensitive import DetectionResult
 from usep.ingestion.ports.audit import AuditEvent, AuditPort
 from usep.ingestion.ports.event_bus import EventPublisherPort
@@ -33,10 +35,13 @@ from usep.ingestion.sensitive.detector import detect as _default_detect
 from usep.ingestion.sensitive.detector import payload_text
 
 SCHEMA_VERSION = "1.0"
+STORED_SECRET = "Q-SECRET"  # stored encrypted with a secret inside; the sync keeps it out of reported results
 _ENVELOPE_KEY = "_usep"
 _ENVELOPE_REQUIRED_FIELDS = ("object_type", "scope_id", "checkpoint")
 
 _EVENT_ID_NAMESPACE = uuid.UUID("3f4b8e2a-7d1c-4e9a-9c2b-5a6d8f1e0b3c")
+
+logger = structlog.get_logger(__name__)
 
 
 def _derive_event_id(
@@ -87,8 +92,10 @@ class RawPayloadWriter:
         audit: AuditPort,
         clock: Clock,
         tenant_id: uuid.UUID,
-        run_id: uuid.UUID,
+        connector_activity_id: uuid.UUID,
         detector: Callable[[str], DetectionResult] = _default_detect,
+        connector_row_id: int | None = None,
+        activity_row_id: int | None = None,
     ) -> None:
         self._raw_index = raw_index
         self._object_store = object_store
@@ -98,8 +105,19 @@ class RawPayloadWriter:
         self._audit = audit
         self._clock = clock
         self._tenant_id = tenant_id
-        self._run_id = run_id
+        self._connector_activity_id = connector_activity_id
         self._detect = detector
+        # The new data model's S3 layout (db/connector_registry.py): raw_data/<connector_id>/<activity_id>/*.json.
+        # Both are None outside the console (the env-driven /sync route, the scheduler), where there is no
+        # connector row to mirror into. When set, every object this run handles -- written or unchanged -- gets a
+        # second copy here, so one activity's folder always holds everything that activity read.
+        self._connector_row_id = connector_row_id
+        self._activity_row_id = activity_row_id
+        # shortcut: a per-run total for connector_activity_size/hash_key (db/connector_registry.py), not a
+        # per-object breakdown; upgrade when that table needs the real figures.
+        self.bytes_written = 0
+        # (object key, source permissions) for every object this run stored or found already stored, for the normalize step.
+        self.landed: list[tuple[str, dict[str, Any]]] = []
 
     async def write(self, source: str, source_object_id: str, raw_payload: dict[str, Any]) -> WriteResult:
         """Returns a `WriteResult` (written, skipped_unchanged, quarantined or failed);
@@ -163,7 +181,7 @@ class RawPayloadWriter:
         envelope: dict[str, Any],
     ) -> WriteResult:
         tenant_id = self._tenant_id
-        run_id = self._run_id
+        connector_activity_id = self._connector_activity_id
 
         # Steps 1-2: canonicalize, hash.
         try:
@@ -188,11 +206,25 @@ class RawPayloadWriter:
             )
             return WriteResult(Outcome.QUARANTINED, reason="Q-SCHEMA")
         digest = content_hash(canonical)
+        self.bytes_written += len(canonical)
 
-        # Step 3: sensitive scan before any write or publish.
+        # Step 3: sensitive scan before any write or publish. Restricted personal data is withheld; a secret is
+        # stored encrypted and masked later by the normalize step, so the object is kept and the hit is audited.
         detection = self._detect(payload_text(raw_payload))
-        if detection.matched:
-            reason_code = "Q-PII" if "Q-PII" in detection.counts else "Q-SECRET"
+        secret_reason = ""
+        if detection.matched and "Q-PII" not in detection.counts:
+            secret_reason = STORED_SECRET
+            await self._audit.record(
+                AuditEvent(
+                    source=source,
+                    action="object.secret_detected",
+                    status="ok",
+                    at=now,
+                    details={"object_id": object_id, "counts": detection.counts},
+                )
+            )
+        elif detection.matched:
+            reason_code = "Q-PII"
             await self._quarantine.quarantine(
                 tenant_id,
                 source,
@@ -224,7 +256,9 @@ class RawPayloadWriter:
                     details={"object_id": object_id},
                 )
             )
-            return WriteResult(Outcome.SKIPPED_UNCHANGED, object_key=ref.object_key)
+            self.landed.append((ref.object_key, envelope.get("acl") or {}))
+            await self._mirror_to_activity_path(ref.object_key, object_type, object_id, digest)
+            return WriteResult(Outcome.SKIPPED_UNCHANGED, object_key=ref.object_key, reason=secret_reason)
 
         key = object_key(tenant_id, source, scope_id, object_type, object_id, digest)
 
@@ -245,7 +279,7 @@ class RawPayloadWriter:
                 scope_id=scope_id,
                 object_key=key,
                 byte_size=len(canonical),
-                run_id=run_id,
+                connector_activity_id=connector_activity_id,
                 imported_at=now,
                 published_at=None,
                 wrapped_dek=wrapped_dek,
@@ -265,6 +299,7 @@ class RawPayloadWriter:
         # writer). Any writer encrypts with the key in the index row, so every copy decrypts.
         if just_inserted or not await self._object_store.exists(key):
             await self._object_store.put(key, pack(encrypt(canonical, data_key, aad=aad)))
+        await self._mirror_to_activity_path(key, object_type, object_id, digest)
 
         # Step 7: publish the reference-only event. event_id is deterministic, so a
         # retried publish after a lost ack reuses the same idempotency key.
@@ -278,7 +313,7 @@ class RawPayloadWriter:
             object_id=object_id,
             object_key=key,
             content_hash=digest,
-            run_id=run_id,
+            connector_activity_id=connector_activity_id,
             checkpoint=checkpoint,
             source_version=envelope.get("source_version"),
             extracted_at=envelope.get("extracted_at"),
@@ -286,6 +321,7 @@ class RawPayloadWriter:
         )
         await self._event_bus.publish_raw(event)
         await self._raw_index.mark_published(ref)
+        self.landed.append((key, envelope.get("acl") or {}))
 
         # Step 8: audit the import.
         await self._audit.record(
@@ -297,4 +333,18 @@ class RawPayloadWriter:
                 details={"object_id": object_id, "content_hash": digest},
             )
         )
-        return WriteResult(Outcome.WRITTEN, object_key=key)
+        return WriteResult(Outcome.WRITTEN, object_key=key, reason=secret_reason)
+
+    async def _mirror_to_activity_path(self, canonical_key: str, object_type: str, object_id: str, digest: str) -> None:
+        """Copies the same ciphertext bytes to ``raw_data/<connector_id>/<activity_id>/...`` (no-op outside the
+        console). The copy decrypts only with the canonical key above, because the AAD is bound to it -- this is a
+        second address for the same encrypted file, not a second encryption. Never fails the run: a storage hiccup
+        here is logged, and the canonical object (already written) is unaffected."""
+        if self._connector_row_id is None or self._activity_row_id is None:
+            return
+        mirror_key = raw_data_key(self._connector_row_id, self._activity_row_id, object_type, object_id, digest)
+        try:
+            data = await self._object_store.get(canonical_key)
+            await self._object_store.put(mirror_key, data)
+        except Exception as exc:  # noqa: BLE001 -- bookkeeping only; the canonical object already exists
+            logger.warning("raw_data_path.mirror_failed", key=mirror_key, error=type(exc).__name__)

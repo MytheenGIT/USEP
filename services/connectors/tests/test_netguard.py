@@ -55,3 +55,13 @@ async def test_allow_list_restricts_hosts() -> None:
     assert await _check("https://gitlab.example.com", allowed=["gitlab.example.com"]) == "https://gitlab.example.com"
     with pytest.raises(UnsafeUrlError, match="allowed list"):
         await _check("https://evil.example.com", allowed=["gitlab.example.com"])
+
+
+
+async def test_an_azure_devops_organisation_and_a_github_enterprise_api_root_keep_their_path() -> None:
+    from console_api.netguard import check_outbound_url
+
+    public = _resolver("8.8.8.8")
+    assert await check_outbound_url("https://dev.azure.com/acme/", allow_private=False, allowed_hosts=[], resolver=public, keep_path=True) == "https://dev.azure.com/acme"
+    assert await check_outbound_url("https://ghe.example.com/api/v3", allow_private=False, allowed_hosts=[], resolver=public, keep_path=True) == "https://ghe.example.com/api/v3"
+    assert await check_outbound_url("https://acme.atlassian.net/jira/software/projects/PAY", allow_private=False, allowed_hosts=[], resolver=public) == "https://acme.atlassian.net"

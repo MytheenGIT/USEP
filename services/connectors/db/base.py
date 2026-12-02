@@ -24,6 +24,20 @@ async def create_tables(engine: AsyncEngine) -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         if conn.dialect.name == "postgresql":
+            # create_all does not add a column to a table that already exists: development databases created before
+            # run records had a tenant get it here. Their old rows keep no tenant and so never show in a tenant query.
+            await conn.execute(text("ALTER TABLE ingestion_sync_runs ADD COLUMN IF NOT EXISTS tenant_id uuid"))
+            await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_ingestion_sync_runs_tenant_id ON ingestion_sync_runs (tenant_id)"))
+            # run_id was renamed connector_activity_id. create_all cannot rename a column, so a database created before
+            # the rename is brought over here; on a new database the old column is absent and nothing happens.
+            for table in ("ingestion_sync_runs", "raw_object", "run_snapshot"):
+                await conn.execute(
+                    text(
+                        f"DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = "
+                        f"current_schema() AND table_name = '{table}' AND column_name = 'run_id') THEN "
+                        f"ALTER TABLE {table} RENAME COLUMN run_id TO connector_activity_id; END IF; END $$"
+                    )
+                )
             # Append-only audit trail (spec 7.5): refuse UPDATE and DELETE, even for the table owner.
             await conn.execute(
                 text(

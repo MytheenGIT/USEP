@@ -22,7 +22,9 @@ class SyncRunRecord(Base):
     __tablename__ = "ingestion_sync_runs"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    run_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    # Nullable so rows written before tenants were recorded can exist; they never match a tenant query.
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True, index=True)
+    connector_activity_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     source: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -46,13 +48,25 @@ class RawObjectRow(Base):
     scope_id: Mapped[str] = mapped_column(Text, nullable=False, index=True)
     object_key: Mapped[str] = mapped_column(Text, nullable=False)
     byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
-    run_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    connector_activity_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     wrapped_dek: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)  # None once crypto-shredded
     kek_id: Mapped[str] = mapped_column(String(128), nullable=False)
     tombstoned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     first_seen_extra_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class RawBlobRow(Base):
+    """The encrypted bytes of one raw object (``ObjectStorePort``), keyed the same way a file path or an S3 key
+    would be. Used when ``raw_store=postgres``: a stand-in for S3 that needs nothing beyond the database you
+    already have. ``RawObjectRow`` is the index (hash, size, who can decrypt it); this table is only the bytes."""
+
+    __tablename__ = "raw_blob"
+
+    key: Mapped[str] = mapped_column(String(1024), primary_key=True)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class CursorRow(Base):
@@ -102,12 +116,24 @@ class AuditEventRow(Base):
     hash: Mapped[str] = mapped_column(String(64), nullable=False)
 
 
+class SchedulerSettingsRow(Base):
+    """The admin's scheduler choices from the Settings page (Settings > Scheduler): whether automatic
+    updates are on, and a cron expression per connector. One row per tenant. ``ConsoleScheduler`` runs it."""
+
+    __tablename__ = "console_scheduler_settings"
+
+    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    enabled: Mapped[bool] = mapped_column(nullable=False, default=False)
+    cron: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class RunSnapshotRow(Base):
     """The source configuration in effect for one run, so editing it later does not rewrite history."""
 
     __tablename__ = "run_snapshot"
 
-    run_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    connector_activity_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
     source: Mapped[str] = mapped_column(String(32), nullable=False)
     taken_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

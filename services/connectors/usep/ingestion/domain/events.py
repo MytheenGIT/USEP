@@ -22,7 +22,7 @@ class RawObjectPublished:
     object_id: str
     object_key: str
     content_hash: str
-    run_id: UUID
+    connector_activity_id: UUID
     checkpoint: str | None
     # LLD 3.5: every event carries source_version, acl_ref and extracted_at.
     source_version: str | None = None

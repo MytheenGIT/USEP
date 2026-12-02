@@ -45,12 +45,14 @@ Figma file keys are ignored until `USEP_INGESTION_FIGMA_DPIA_APPROVED=true` (ADR
 ### Run it
 
 While S3 is not connected, raw objects land as files in the repo folder and S3 is a setting away
-(`USEP_INGESTION_RAW_STORE=file` is the default; `s3` switches to the bucket). Both stores use the same keys
-and the same encrypted bytes.
+(`USEP_INGESTION_RAW_STORE=file` is the default; `s3` switches to the bucket). A third option, `postgres`,
+stores the same encrypted bytes in a `raw_blob` table instead of a folder or a bucket — useful when you have
+a database running (for example from `docker-compose.yml`) but no S3 access yet. All three stores use the
+same keys and the same encrypted bytes, so switching between them is one setting.
 
 ```bash
 cd services/connectors
-cp .env.example .env     # tenant id, key, API token, source values
+# .env in this folder is the only settings file: tenant id, key, API token, source values. It is git-ignored; never commit it.
 docker compose up --build    # Postgres and the service on http://localhost:8000
 ```
 
@@ -185,7 +187,8 @@ their metadata with `skipped_reason: "Q-SIZE"`.
    with a `scopes` property and `fetch_scope(scope, cursor) -> ScopeFetch`; set
    `source_version` on every document so the cursor can advance).
 2. Register it in `container.py`'s `connectors` dict and add its settings block to `config.py`.
-3. Add a `POST /sync/<source>` route in `api/routes/sync.py` (copy an existing one) and a scheduler interval in `config.py`'s `SchedulerSettings`.
+3. Add a scheduler interval in `config.py`'s `SchedulerSettings`. `POST /sync/<source>` itself needs no change:
+   it is one route for every registered connector, not one handler per source.
 
 `SyncService`, the scheduler loop, and the response contract are source-agnostic and need no changes.
 
@@ -194,8 +197,12 @@ their metadata with `skipped_reason: "Q-SIZE"`.
 ```bash
 pip install -e ".[crypto,s3]"            # from the repo root: the shared code in src/usep
 pip install -r services/connectors/requirements.txt
-cd services/connectors && uvicorn main:app --reload
+cd services/connectors && uvicorn main:app --reload --env-file .env
 ```
+
+`--env-file .env` is required: plain `uvicorn` never reads `.env` on its own (only `python-dotenv` does, and only when
+asked to). Without it, anything set only in `.env` (for example the Infisical vault settings below) is silently
+missing, even though the file looks right.
 
 Configure via environment variables, e.g. `USEP_INGESTION_JIRA_BASE_URL`,
 `USEP_INGESTION_JIRA_EMAIL`, `USEP_INGESTION_JIRA_API_TOKEN`,
@@ -265,8 +272,10 @@ with the graph it had and a note saying what could not be added. A configuration
 connector (the graph would lose the earlier ones); the service says so before it uses the new token, and Edit and resubmit reads everything again.
 
 A configuration is processed through the same ingestion path as a scheduled run: rate limit and retry, the raw payload writer into
-the raw store, the audit trail and a run snapshot. Its cursors start empty, so the whole configuration is read and the graph is
-complete. It is `ready` when every selected source was read; a source that was not selected never counts. Typed hosts are guarded
+the raw store, the audit trail and a run snapshot, and a cursor per source and scope (one Jira project, one GitLab or GitHub
+repository, and so on) persisted the same way a scheduled run's is. The first read of a scope is always full, since it has no
+cursor yet; a later Refetch, or resubmitting with the same scopes, reads only what changed since that scope was last read. It is
+`ready` when every selected source was read; a source that was not selected never counts. Typed hosts are guarded
 (https only, no private addresses unless `USEP_INGESTION_ALLOW_PRIVATE_SOURCE_HOSTS=true`, and an optional allow-list in
 `USEP_INGESTION_ALLOWED_SOURCE_HOSTS`).
 
@@ -280,17 +289,21 @@ CORS is enabled for the origins in `USEP_INGESTION_CORS_ORIGINS` (default: `http
 | Method | Path | Returns |
 |---|---|---|
 | GET | `/health` | `{"status": "ok"}` |
-| POST | `/sync/{jira,gitlab,confluence,figma}` | One sync result, including documents (`?include_documents=false` to omit them; `?scope=...` repeatable, to run only those scopes) |
+| POST | `/sync/{source}` | One sync result (`?include_documents=true` to also return every document, off by default; `?scope=...` repeatable, to run only those scopes). 404 for an unknown source, 400 for an unknown scope, 409 if this source already has a run in flight, 502 if every attempted scope failed |
 | GET | `/sync/{source}/scopes` | The configured scopes for a source |
-| POST | `/sync/all` | A list of sync results, one per configured source |
+| POST | `/sync/all` | A list of sync results, one per configured source. Always 200: a source that failed to sync still gets an entry, with its own `status` in the body, rather than a failure there costing every other source its result |
 | GET | `/results/{source}` | Summaries of saved runs, newest first: `run_id`, `status`, `started_at`, `finished_at`, `documents_count`, `errors` |
 | GET | `/results/{source}/{run_id}` | Full saved run, including `documents` |
 
-`source` is one of `jira`, `gitlab`, `confluence`, `figma`. A sync result has `run_id`, `status`
+`source` is one of the connectors registered in `container.py` (currently `ado`, `jira`, `gitlab`,
+`confluence`, `figma`, `github`, `servicenow`). A sync result has `connector_activity_id`, `status`
 (`success`, `partial`, `failed`), `cursors` (scope to cursor), `skipped_scopes`, `object_errors`
 and `errors`. Every document keeps its provenance fields (`source`, `source_type`, `source_object_id`,
 `source_url`, `retrieved_at`, `scope`, `source_version`, `content_hash`, `acl`, `raw_payload`) plus
 its structured fields, so the UI can show the same data the chunker will later use.
+
+A `partial` run (some scopes ok, some not) still answers 200: read `status` in the body for that case too;
+only a wholly `failed` run gets a non-2xx code.
 
 Example from a UI hook (fetch, no extra dependencies):
 
@@ -309,6 +322,40 @@ routes return 503. For local development only, `USEP_INGESTION_AUTH_DISABLED=tru
 
 `GET /results/{source}` is paginated with `limit` (default 50, max 200) and `offset`, ordered by each
 run's `started_at` (newest first); the `X-Total-Count` header has the total. Unreadable run files are skipped.
+
+## Schedules, webhooks and refetch
+
+- **Two schedulers, for two different things.** The settings below (`USEP_INGESTION_SCHEDULER_*`, in `.env`) schedule the sources set in `.env`. The **Settings > Scheduler** page schedules the configurations the admin makes in the console; that is the next bullet, and it needs nothing in `.env`.
+- **Jira and Confluence** run on cron: `USEP_INGESTION_SCHEDULER_JIRA_CRON` (default every 30 minutes) and `..._CONFLUENCE_CRON` (hourly). Five fields, UTC. A wrong expression stops the service at start. A per-scope entry in `scope_interval_minutes` still wins, and an empty cron falls back to the interval. The other sources keep their interval.
+- **GitLab** also reads on a webhook. In the GitLab project add a webhook to `https://<host>/webhooks/gitlab`, tick push, merge request and comment events, and set the Secret token to `USEP_INGESTION_GITLAB_WEBHOOK_SECRET`. The call is checked with that secret (not the API bearer token) and answers 202 at once; the repository is then read in the background. Several events during one read cause one more read. The interval job stays as the safety net for a lost webhook.
+- **Refetch** (admin console): `POST /api/configurations/{id}/connectors/{source}/refresh` (the path keeps its original name) reads one connector of a ready configuration again and rebuilds the graph from all saved results. The read starts from the connector's cursor, so it fetches only what changed since the last read, and that is added to the saved results (a changed object replaces its old copy, a new one is added). An object deleted at the source stays until the configuration is read in full again (Edit and resubmit). The first successful read of a connector (at creation, or when it is added) records `first_read_at` and `last_read_at` together; every later read (this one, or a scheduled one) moves only `last_read_at`. The UI shows both; a failed read changes neither. A configuration made before these were recorded shows "not recorded" for both until its next read, which sets the last-read time; its first-read time stays "not recorded", since that moment was not saved and a later read is not put in its place. If the read fails, the saved results and graph stay and `status_detail` says why. It needs the connector's credentials: server credentials always work; a token typed into the form is kept only when the vault is on.
+- **Settings > Scheduler** (admin console): the admin turns automatic updates on and gives each connector a cron expression (five fields, UTC). It is saved in Postgres (`console_scheduler_settings`) and applied at once, with no restart; after a restart the saved choice is applied again. When a connector's time comes, it is refetched, exactly as the Refetch button does, for every **ready** configuration that uses it. A configuration that is busy (the admin pressed Refetch) is skipped until the next time. A connector with a typed-in token is refetched only when the vault is on. The jobs live in this process, so run one service instance. After a restart, a configuration cut off in the middle of a refetch goes back to ready with its saved results; one that never finished its first read shows as failed.
+
+## Secrets vault (Infisical)
+
+Credentials and secrets can live in Infisical instead of `.env`. It is off until the settings below are set, and then it does two things:
+
+1. **Server settings at startup.** Every secret in the project environment named `USEP_INGESTION_*` (or `AWS_*`) is read
+   and used as if it were an environment variable, for example `USEP_INGESTION_JIRA_API_TOKEN`. A variable already set in
+   the environment wins, so a developer can override one locally. Any other name in the vault is ignored.
+2. **Credentials typed into the console** are stored in the vault, in the folder `INFISICAL_CONSOLE_PATH`, one secret per
+   configuration and source (`CFG_<id>_<SOURCE>`), instead of being held in memory and dropped after the run. They stay
+   until someone deletes them in Infisical. If the vault is unreachable, saving a configuration fails with a 503.
+
+Set these in the environment of the service (never in the vault, never in git):
+
+| Variable | Meaning |
+|---|---|
+| `INFISICAL_PROJECT_ID` | The project's id (project Settings in Infisical) |
+| `INFISICAL_CLIENT_ID`, `INFISICAL_CLIENT_SECRET` | A machine identity using Universal Auth (recommended: short-lived tokens) |
+| `INFISICAL_TOKEN` | Instead of the two above: a static access token (it expires, so it must be renewed) |
+| `INFISICAL_ENVIRONMENT` | `dev` (default), `staging` or `prod` |
+| `INFISICAL_URL` | Default `https://app.infisical.com` |
+| `INFISICAL_SETTINGS_PATH` | Folder with the `USEP_INGESTION_*` secrets, default `/` (subfolders are read too) |
+| `INFISICAL_CONSOLE_PATH` | Folder for console credentials, default `/console`. **Create this folder once in Infisical.** |
+
+The machine identity needs read access to the settings folders, and read and write access to the console folder. A
+half-set group (a project id but no login) stops the service at startup instead of being ignored.
 
 ## Docker
 

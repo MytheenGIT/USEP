@@ -15,9 +15,10 @@ from console_api.errors import ConsoleError
 from console_api.ids import utc_now_iso, uuid7
 from console_api.connectivity import check_connection
 from console_api.models import (
-    Configuration, ConnectorDefault, Graph, LoginBody, RepositoryList, SessionOut, ConnectionCheck,
+    Configuration, ConnectorDefault, Graph, LoginBody, RepositoryList, SessionOut, ConnectionCheck, SchedulerSettings,
 )
 from console_api.repositories import RepositoryListError, list_repositories
+from console_api.scheduler_store import resolve_cron_settings
 from console_api.secrets_store import Credentials
 from console_api.validation import FIGMA_DPIA_MESSAGE, SPECS, parse_config, parse_connector, server_base_url, server_credentials
 
@@ -138,7 +139,7 @@ async def create_configuration(
     )
     for key, connector in parsed.connectors.items():
         if connector.credentials is not None:
-            state.secrets.put(config.id, key, Credentials(connector.credentials.email, connector.credentials.secret, connector.credentials.ssh_key))
+            await state.secrets.put(config.id, key, Credentials(connector.credentials.email, connector.credentials.secret, connector.credentials.ssh_key))
     state.store.save(config)
     await _audit(
         request, "configuration.create", "success", session.username, configuration_id=config.id,
@@ -182,11 +183,32 @@ async def add_connectors(
     for key, parsed in added.items():
         config.connectors[key] = parsed.summary
         if parsed.credentials is not None:
-            state.secrets.put(config.id, key, Credentials(parsed.credentials.email, parsed.credentials.secret, parsed.credentials.ssh_key))
+            await state.secrets.put(config.id, key, Credentials(parsed.credentials.email, parsed.credentials.secret, parsed.credentials.ssh_key))
     config.status, config.status_detail = "processing", None
     state.store.save(config)
     await _audit(request, "configuration.add_connectors", "success", session.username, configuration_id=config.id, tenant_id=config.tenant_id, connectors=list(added))
     task = asyncio.create_task(state.processor.run_added(config.model_copy(deep=True), list(added)))
+    state.background_tasks.add(task)
+    task.add_done_callback(state.background_tasks.discard)
+    return config
+
+
+@router.post("/configurations/{config_id}/connectors/{source}/refresh", response_model=Configuration, status_code=202)
+async def refetch_connector(
+    config_id: str, source: str, request: Request, session: Session = Depends(require_session)
+) -> Configuration:
+    """Read one connector of a ready configuration again, now. The rest of the configuration is not read."""
+    state = request.app.state
+    config = _get_or_404(request, config_id)
+    summary = config.connectors.get(source)
+    if summary is None or not summary.enabled:
+        raise ConsoleError(404, "not_found", "That connector is not in this configuration")
+    if config.status != "ready":  # no await from here to the save, so two clicks cannot both start a refetch
+        raise ConsoleError(409, "not_ready", "A connector can be refetched once the configuration is ready.")
+    config.status, config.status_detail = "processing", None
+    state.store.save(config)
+    await _audit(request, "configuration.refetch_connector", "success", session.username, configuration_id=config.id, tenant_id=config.tenant_id, connector=source)
+    task = asyncio.create_task(state.processor.refetch(config.model_copy(deep=True), source))
     state.background_tasks.add(task)
     task.add_done_callback(state.background_tasks.discard)
     return config
@@ -204,6 +226,27 @@ async def get_configuration(config_id: str, request: Request, session: Session =
     return _get_or_404(request, config_id)
 
 
+@router.get("/settings/scheduler", response_model=SchedulerSettings)
+async def get_scheduler_settings(request: Request, session: Session = Depends(require_session)) -> SchedulerSettings:
+    settings = request.app.state.settings
+    enabled, cron = await request.app.state.scheduler_settings.get(settings.tenant_id, list(SPECS))
+    return SchedulerSettings(enabled=enabled, cron=cron)
+
+
+@router.put("/settings/scheduler", response_model=SchedulerSettings)
+async def save_scheduler_settings(
+    payload: SchedulerSettings, request: Request, session: Session = Depends(require_session)
+) -> SchedulerSettings:
+    cron, errors = resolve_cron_settings(payload.enabled, payload.cron, list(SPECS))
+    if errors:
+        raise ConsoleError(422, "validation_failed", "Check the highlighted fields", errors)
+    settings = request.app.state.settings
+    await request.app.state.scheduler_settings.save(settings.tenant_id, payload.enabled, cron)
+    request.app.state.console_scheduler.apply(payload.enabled, cron)  # takes effect now, no restart
+    await _audit(request, "settings.scheduler.save", "success", session.username, enabled=payload.enabled)
+    return SchedulerSettings(enabled=payload.enabled, cron=cron)
+
+
 @router.get("/configurations/{config_id}/graph", response_model=Graph)
 async def get_graph(config_id: str, request: Request, session: Session = Depends(require_session)) -> Graph:
     config = _get_or_404(request, config_id)
@@ -214,3 +257,29 @@ async def get_graph(config_id: str, request: Request, session: Session = Depends
         raise ConsoleError(409, "graph_not_ready", "The knowledge graph is not ready yet")
     await _audit(request, "graph.read", "success", session.username, configuration_id=config.id, tenant_id=config.tenant_id)
     return graph
+
+
+# --- The new data model, read back for the Activity page. Rows are scoped to the server's tenant; a connector's
+# --- token is never returned (only whether one is stored). Empty when the database is not Postgres.
+
+
+def _json_rows(rows: list[dict]) -> list[dict]:
+    return [{k: v.isoformat() if isinstance(v, datetime) else v for k, v in row.items()} for row in rows]
+
+
+@router.get("/data/connectors")
+async def list_registered_connectors(request: Request, session: Session = Depends(require_session)) -> list[dict]:
+    state = request.app.state
+    return _json_rows(await state.connector_registry.list_connectors(state.settings.tenant_id))
+
+
+@router.get("/data/activities")
+async def list_connector_activities(request: Request, limit: int = 50, session: Session = Depends(require_session)) -> list[dict]:
+    state = request.app.state
+    return _json_rows(await state.connector_registry.list_activities(state.settings.tenant_id, max(1, min(limit, 200))))
+
+
+@router.get("/data/audit")
+async def list_audit_log(request: Request, limit: int = 50, session: Session = Depends(require_session)) -> list[dict]:
+    state = request.app.state
+    return _json_rows(await state.connector_registry.list_audit(state.settings.tenant_id, max(1, min(limit, 200))))

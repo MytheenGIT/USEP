@@ -4,7 +4,7 @@
 import { CONNECTOR_KEYS, CONNECTOR_META } from "./connectors";
 import { validateConfigInput } from "../lib/configValidation";
 import {
-  Api, ApiError, ConfigInput, Configuration, ConnectorDefault, ConnectorKey, ConnectorSummary, GraphDto, GraphEdgeDto, GraphNodeDto, RepositoryChoice,
+  Api, ApiError, ConfigInput, Configuration, ConnectorDefault, ConnectorKey, ConnectorSummary, GraphDto, GraphEdgeDto, GraphNodeDto, RepositoryChoice, SchedulerSettings,
 } from "./types";
 
 export const MOCK_USER = "admin";
@@ -168,6 +168,12 @@ function summarise(input: ConfigInput): Configuration["connectors"] {
   })) as Configuration["connectors"];
 }
 
+/** A connector was just read: the first time is kept, the last one moves. */
+function markRead(c: Configuration, key: ConnectorKey) {
+  const now = new Date().toISOString();
+  c.connectors[key] = { ...c.connectors[key], first_read_at: c.connectors[key].first_read_at ?? now, last_read_at: now };
+}
+
 const DOCS: Record<ConnectorKey, number> = { ado: 45, jira: 124, confluence: 58, gitlab: 63, github: 41, servicenow: 37, figma: 9 };
 
 /** A configuration that is already read, so a demo opens on something to look at. */
@@ -177,6 +183,9 @@ function seed(name: string, hoursAgo: number, input: ConfigInput) {
     created_at: new Date(Date.now() - hoursAgo * 3_600_000).toISOString(), created_by: MOCK_USER,
     sources: CONNECTOR_KEYS.filter((k) => input.connectors[k]?.enabled).map((k) => ({ source: k, state: "success" as const, documents_count: DOCS[k] })),
   };
+  for (const k of CONNECTOR_KEYS.filter((k) => input.connectors[k]?.enabled)) {
+    c.connectors[k] = { ...c.connectors[k], first_read_at: c.created_at, last_read_at: new Date(Date.now() - 25 * 60_000).toISOString() };
+  }
   configs.push(c);
 }
 
@@ -197,6 +206,11 @@ seed("Checkout team (Jira and GitLab)", 26, {
   connectors: { jira: on({ base_url: "https://acme.atlassian.net", email: "dev@acme.test", project_keys: ["PAY"] }), gitlab: on({ use_server_credentials: true, all_member_projects: true }) },
 });
 
+let scheduler: SchedulerSettings = {
+  enabled: true,
+  cron: { ado: "*/30 * * * *", jira: "*/30 * * * *", gitlab: "*/30 * * * *", confluence: "0 * * * *", figma: "0 * * * *", github: "*/30 * * * *", servicenow: "*/30 * * * *" },
+};
+
 export const mockApi: Api = {
   async login(username, password) {
     if (username !== MOCK_USER || password !== MOCK_PASSWORD) throw new ApiError(401, "Invalid username or password");
@@ -206,6 +220,31 @@ export const mockApi: Api = {
   },
   async logout(token) { sessions.delete(token); },
   async connectorDefaults(token) { auth(token); return DEFAULTS; },
+  async listConnectorRows(token) {
+    auth(token);
+    return [{ id: 1, type: "JIRA", name: "Jira", url: "https://example.atlassian.net", project_id: "PAY", query: null, user_email: "admin@example.com", repo_list: ["PAY"], has_token: true, activities: 2, last_activity_at: "2026-11-25T09:00:00Z" }];
+  },
+  async listActivities(token) {
+    auth(token);
+    return [
+      { id: 2, connector_id: 1, connector_type: "JIRA", url: "https://example.atlassian.net", started_at: "2026-11-25T09:00:00Z", ended_at: "2026-11-25T09:00:04Z", status: "PASSED", details: null, size: 20480, hash_key: "raw/demo/jira/PAY/issue/PAY-2/abc.json", ingestion_type: "DELTA_INGESTION" },
+      { id: 1, connector_id: 1, connector_type: "JIRA", url: "https://example.atlassian.net", started_at: "2026-11-24T09:00:00Z", ended_at: "2026-11-24T09:00:31Z", status: "PASSED", details: null, size: 512000, hash_key: "raw/demo/jira/PAY/issue/PAY-1/def.json", ingestion_type: "FULL_DATA_INGESTION" },
+    ];
+  },
+  async listAudit(token) {
+    auth(token);
+    return [
+      { id: 2, created_at: "2026-11-25T09:00:04Z", trace_type: "CONNECTOR_ACTIVITY", trace_id: 2, details: "PASSED", version: "1.0.0" },
+      { id: 1, created_at: "2026-11-24T09:00:31Z", trace_type: "CONNECTOR_ACTIVITY", trace_id: 1, details: "PASSED", version: "1.0.0" },
+    ];
+  },
+  async getSchedulerSettings(token) { auth(token); return { ...scheduler, cron: { ...scheduler.cron } }; },
+  async saveSchedulerSettings(token, settings) {
+    auth(token);
+    await wait(400);
+    scheduler = { ...settings, cron: { ...settings.cron } };
+    return { ...scheduler, cron: { ...scheduler.cron } };
+  },
   async testConnector(token, key, input) {
     auth(token);
     await wait(700);
@@ -240,6 +279,7 @@ export const mockApi: Api = {
     const keys = CONNECTOR_KEYS.filter((k) => c.connectors[k].enabled);
     keys.forEach((k, i) => setTimeout(() => {
       c.sources = [...(c.sources ?? []), { source: k, state: "success", documents_count: DOCS[k] }];
+      markRead(c, k);
     }, STEP_MS * (i + 1)));
     setTimeout(() => { c.status = "ready"; }, STEP_MS * (keys.length + 1));
     return { ...c };
@@ -258,8 +298,18 @@ export const mockApi: Api = {
     const summaries = summarise({ name: c.name, connectors });
     for (const k of wanted) c.connectors[k] = summaries[k];
     c.status = "processing";
-    wanted.forEach((k, i) => setTimeout(() => { c.sources = [...(c.sources ?? []), { source: k, state: "success", documents_count: DOCS[k] }]; }, STEP_MS * (i + 1)));
+    wanted.forEach((k, i) => setTimeout(() => { c.sources = [...(c.sources ?? []), { source: k, state: "success", documents_count: DOCS[k] }]; markRead(c, k); }, STEP_MS * (i + 1)));
     setTimeout(() => { c.status = "ready"; }, STEP_MS * (wanted.length + 1));
+    return { ...c };
+  },
+  async refetchConnector(token, id, key) {
+    auth(token);
+    const c = configs.find((x) => x.id === id);
+    if (!c) throw new ApiError(404, "Configuration not found");
+    if (!c.connectors[key]?.enabled) throw new ApiError(404, "That connector is not in this configuration", undefined, "not_found");
+    if (c.status !== "ready") throw new ApiError(409, "A connector can be refetched once the configuration is ready.", undefined, "not_ready");
+    c.status = "processing";
+    setTimeout(() => { markRead(c, key); c.status = "ready"; }, STEP_MS);
     return { ...c };
   },
   async getConfiguration(token, id) {

@@ -1,7 +1,7 @@
 # Local stack: Postgres for the indexes and the audit trail, and the ingestion service.
-# Raw objects land as encrypted files in ./output/raw (git-ignored) until USEP_INGESTION_RAW_STORE=s3 is set in .env.
-#   cp .env.example .env   # fill in the values, then:
-#   docker compose up --build
+# Raw objects land as encrypted files in ./output/raw (git-ignored) by default; set USEP_INGESTION_RAW_STORE=postgres
+# in .env to keep them in this Postgres instead (no S3 needed), or =s3 once a bucket is connected.
+#   docker compose up --build   # reads the values from .env in this folder
 services:
   postgres:
     image: postgres:16
@@ -18,6 +18,23 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  # Creates the platform's tables (db/init/*.sql) at every start. The scripts are safe to run again, so this also
+  # works on a data volume that already exists, which /docker-entrypoint-initdb.d would skip.
+  db-init:
+    image: postgres:16
+    environment:
+      PGPASSWORD: usep
+    volumes:
+      - ./db/init:/init:ro
+    # Runs every script in db/init in name order: 000 renames legacy names, 001 creates the data model.
+    command:
+      - sh
+      - -c
+      - 'for f in /init/*.sql; do echo "applying $$f"; psql -h postgres -U usep -d usep_ingestion -v ON_ERROR_STOP=1 -f "$$f" || exit 1; done'
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   connectors:
     build:
@@ -39,6 +56,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
 
 volumes:
   pgdata:

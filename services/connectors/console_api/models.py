@@ -41,6 +41,10 @@ class ConnectorSummary(BaseModel):
     auth_method: str = "token"  # GitLab and GitHub: "token", or "ssh_key" (reads the commit history over SSH)
     encoded_query: str = ""  # ServiceNow only: an encoded query that narrows every table
     credentials: CredentialMode = "none"
+    # When this connector was first read for this configuration, and last read successfully (UTC ISO 8601). Empty until
+    # a read succeeds, and for a configuration made before these were recorded.
+    first_read_at: str | None = None
+    last_read_at: str | None = None
 
 
 class Configuration(BaseModel):
@@ -106,6 +110,13 @@ class RepositoryChoice(BaseModel):
     name: str
     visibility: str | None = None
     description: str | None = None
+
+
+class SchedulerSettings(BaseModel):
+    """Settings page > Scheduler: whether automatic updates are on, and a cron expression per connector."""
+
+    enabled: bool
+    cron: dict[str, str]
 
 
 class RepositoryList(BaseModel):

@@ -2,6 +2,8 @@ import { lazy, Suspense } from "react";
 import { AuthProvider, useAuth } from "../features/auth/AuthContext";
 import { LoginPage } from "../features/auth/LoginPage";
 import { ProfilePage } from "../features/auth/ProfilePage";
+import { SettingsPage } from "../features/settings/SettingsPage";
+import { ActivityPage } from "../features/activity/ActivityPage";
 import { AgentPage } from "../features/agent/AgentPage";
 import { ProcessingPage } from "../features/configurations/ProcessingPage";
 import { ConfigDetailPage } from "../features/configurations/ConfigDetailPage";
@@ -22,6 +24,7 @@ function Routes() {
   const { theme, setTheme } = useTheme();
   if (!session) return <LoginPage />;
   return (
+    <>
     <ConfigurationsProvider>
     <AppShell route={route} theme={theme} onSetTheme={setTheme}>
       {route.name === "configurations" && <ConfigurationsPage />}
@@ -31,6 +34,8 @@ function Routes() {
       {route.name === "processing" && <ProcessingPage key={route.id} id={route.id} />}
       {route.name === "agent" && <AgentPage key={route.id ?? "latest"} id={route.id} />}
       {route.name === "profile" && <ProfilePage theme={theme} onTheme={setTheme} />}
+      {route.name === "settings" && <SettingsPage />}
+      {route.name === "activity" && <ActivityPage />}
       {route.name === "graph" && (
         <Suspense fallback={<Spinner label="Loading graph view" />}>
           <GraphPage key={route.id} id={route.id} themeKey={theme} />
@@ -41,6 +46,7 @@ function Routes() {
       )}
     </AppShell>
     </ConfigurationsProvider>
+    </>
   );
 }
 

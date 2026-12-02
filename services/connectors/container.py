@@ -21,7 +21,7 @@ from gitlab.client import GitLabClient
 from servicenow.client import ServiceNowClient
 from servicenow.connector import ServiceNowConnector
 from jira.client import JiraClient
-from config import APP_VERSION, SOURCES, Settings, source_problems
+from config import APP_VERSION, SOURCES, Settings, public_settings, source_problems
 from confluence.connector import ConfluenceConnector
 from figma.connector import FigmaConnector
 from gitlab.connector import GitLabConnector
@@ -34,9 +34,10 @@ from urllib.parse import urlparse
 
 from common.client_base import ClientRuntime
 from common.event_publisher import LogEventPublisher
-from common.memory_cursor_store import InMemoryCursorStore
 from common.observer import StructlogObserver
-from db.ports_sql import SqlCursorStore, SqlQuarantine, SqlRawIndex, SqlRunSnapshots
+from db.connector_registry import ConnectorRegistry
+from normalize_job import NormalizeJob
+from db.ports_sql import ConfigScopedCursorStore, SqlCursorStore, SqlQuarantine, SqlRawIndex, SqlRunSnapshots
 from raw_store import make_audit_factory, make_object_store
 from scheduler import IngestionScheduler
 from sync_service import SyncService
@@ -89,7 +90,8 @@ class Container:
         engine = create_engine(settings.database_url)
         self._engine = engine
         session_factory = create_session_factory(engine)
-        self.sync_run_repository = SyncRunRepository(session_factory)
+        self.session_factory = session_factory
+        self.sync_run_repository = SyncRunRepository(session_factory, tenant_id)
 
         clock = SystemClock()
         limiter = RateLimiter(clock, backfill_fraction=0.5)  # LLD 4.3: backfill lane gets half the live rate
@@ -221,10 +223,14 @@ class Container:
 
         raw_index = SqlRawIndex(session_factory)
         quarantine = SqlQuarantine(session_factory)
-        object_store = make_object_store(settings)
+        object_store = make_object_store(settings, session_factory)
         self._object_store = object_store
         key_store = LocalKeyEncryption(_kek(settings))
+        self._key_store = key_store
         event_publisher = LogEventPublisher()
+        # The new data model (db/init/001_schema.sql) exists only on Postgres; a SQLite test database never has
+        # these tables, so the registry is a no-op there (see ConnectorRegistry's own docstring).
+        self.connector_registry = ConnectorRegistry(session_factory, engine.dialect.name == "postgresql")
 
         snapshots = SqlRunSnapshots(session_factory, tenant_id)
         self._snapshots = snapshots
@@ -232,8 +238,11 @@ class Container:
         self._tenant_id = tenant_id
         self._sync_run_repository = self.sync_run_repository
 
-        def writer_factory(run_id, audit):
-            return RawPayloadWriter(raw_index, object_store, key_store, event_publisher, quarantine, audit, clock, tenant_id, run_id)
+        def writer_factory(connector_activity_id, audit, connector_row_id=None, activity_row_id=None):
+            return RawPayloadWriter(
+                raw_index, object_store, key_store, event_publisher, quarantine, audit, clock, tenant_id,
+                connector_activity_id, connector_row_id=connector_row_id, activity_row_id=activity_row_id,
+            )
 
         audit_factory = make_audit_factory(settings, session_factory, tenant_id, APP_VERSION)
 
@@ -243,18 +252,19 @@ class Container:
         # The console's own actions (sign-in, configurations) share one chain, written by one writer.
         self.console_audit = audit_factory(None)
 
-        async def record_snapshot(run_id, source: str, scopes: list[str]) -> None:
+        async def record_snapshot(connector_activity_id, source: str, scopes: list[str]) -> None:
             await snapshots.record(
-                run_id,
+                connector_activity_id,
                 source,
                 {
                     "scopes": scopes,
-                    "source_settings": getattr(settings, source).model_dump(mode="json"),
+                    "source_settings": public_settings(getattr(settings, source)),
                     "cursor_overlap_seconds": settings.cursor_overlap_seconds,
                     "app_version": APP_VERSION,
                 },
             )
 
+        self._normalizer = NormalizeJob(self.connector_registry, raw_index, object_store, key_store, tenant_id)
         self.sync_service = SyncService(
             connectors=connectors,
             cursor_manager=CursorManager(
@@ -265,6 +275,9 @@ class Container:
             record_snapshot=record_snapshot,
             sync_run_repository=self.sync_run_repository,
             json_sink=JsonFileSink(settings.output_dir) if settings.json_sink_enabled else None,
+            connector_registry=self.connector_registry,
+            tenant_id=tenant_id,
+            normalizer=self._normalizer,
         )
         self.scheduler = IngestionScheduler(self.sync_service, settings.scheduler)
 
@@ -273,24 +286,85 @@ class Container:
         return self._runtime(source, base_url, getattr(self.settings, source).requests_per_second)
 
     def new_sync_service(
-        self, connectors: dict[str, Any], *, json_sink: JsonFileSink | None = None, snapshot_extra: dict[str, dict[str, Any]] | None = None
+        self,
+        connectors: dict[str, Any],
+        *,
+        config_id: str,
+        json_sink: JsonFileSink | None = None,
+        snapshot_extra: dict[str, dict[str, Any]] | None = None,
+        connector_ids: dict[str, int] | None = None,
+        configuration_ids: dict[str, int] | None = None,
     ) -> SyncService:
-        """A service for one console configuration: the same writer, raw store and audit as everything else, but
-        cursors that start empty, so the whole configuration is read in full and the graph is complete."""
+        """A service for one console configuration: the same writer, raw store and audit as everything else, and the
+        same persistent, per-scope cursor as a scheduled run (keyed by configuration, source and scope, e.g. one
+        Jira project or JQL query). A scope read for the first time by this configuration has no cursor yet and is
+        read in full; pressing Refetch reads only what changed since this configuration last read that scope.
+        The configuration id is part of the key so two configurations that read the same scope -- including a
+        resubmitted configuration, which gets a new id -- never share a cursor and each starts with a full read."""
         extra = snapshot_extra or {}
 
-        async def record_snapshot(run_id, source: str, scopes: list[str]) -> None:
-            await self._snapshots.record(run_id, source, {"scopes": scopes, "app_version": APP_VERSION, **extra.get(source, {})})
+        async def record_snapshot(connector_activity_id, source: str, scopes: list[str]) -> None:
+            await self._snapshots.record(connector_activity_id, source, {"scopes": scopes, "app_version": APP_VERSION, **extra.get(source, {})})
 
         return SyncService(
             connectors=connectors,
-            cursor_manager=CursorManager(InMemoryCursorStore(), overlap_seconds=0),
+            cursor_manager=CursorManager(
+                ConfigScopedCursorStore(SqlCursorStore(self._session_factory, self._tenant_id), config_id),
+                overlap_seconds=self.settings.cursor_overlap_seconds,
+            ),
             writer_factory=self._writer_factory,
             audit_writer_factory=self._audit_factory,
             record_snapshot=record_snapshot,
             sync_run_repository=self._sync_run_repository,
             json_sink=json_sink,
+            connector_registry=self.connector_registry,
+            connector_ids=connector_ids,
+            configuration_ids=configuration_ids,
+            tenant_id=self._tenant_id,
+            normalizer=self._normalizer,
         )
+
+    async def register_server_connectors(self) -> None:
+        """The sources set up on the server itself (read by POST /sync and by the scheduler) get a connector row and
+        a configuration row each, so every one of their runs is a connector_activity row, with its schedule and
+        audit_log rows, the same as a console run. Never stops the service: a source that cannot be registered is
+        logged and its runs go unrecorded in the new tables."""
+        from console_api.validation import server_base_url, server_credentials  # here: console_api imports this module
+
+        connector_ids: dict[str, int] = {}
+        configuration_ids: dict[str, int] = {}
+        user_row_id = None
+        for source in self.sync_service.available_sources:
+            try:
+                creds = server_credentials(self.settings, source)
+                token = (creds.secret or creds.ssh_key) if creds else ""
+                scopes = self.sync_service.scopes(source)
+                connector_id = await self.connector_registry.get_or_create_connector(
+                    tenant_id=self._tenant_id, connector_type=source, url=server_base_url(self.settings, source),
+                    project_id=scopes[0] if len(scopes) == 1 else None, query=None,
+                    user_email=(creds.email if creds else None) or None, repo_list=scopes,
+                    encrypted_password=await self.encrypt_connector_token(token) if token else None,
+                )
+                if connector_id is None:  # the registry is off (not Postgres)
+                    return
+                user_row_id = user_row_id or await self.connector_registry.get_or_create_user(self._tenant_id, "server")
+                configuration_id = await self.connector_registry.record_configuration(
+                    connector_id, user_row_id, {"targets": scopes, "credentials": "server"}
+                )
+                connector_ids[source] = connector_id
+                if configuration_id is not None:
+                    configuration_ids[source] = configuration_id
+            except Exception as exc:  # noqa: BLE001 -- bookkeeping only
+                logger.warning("connector_registry.server_source_failed", source=source, error=type(exc).__name__)
+        self.sync_service.set_registry_ids(connector_ids, configuration_ids)
+
+    async def encrypt_connector_token(self, token: str) -> str:
+        """``connector.connector_password``: the same AES-GCM wrap the raw data keys use, under the tenant's own
+        KEK, never the token in plain text. ``"<kek_id>:<base64 of nonce+ciphertext>"``."""
+        import base64
+
+        wrapped, kek_id = await self._key_store.wrap(self._tenant_id, token.encode("utf-8"))
+        return f"{kek_id}:{base64.b64encode(wrapped).decode('ascii')}"
 
     def source_overview(self) -> list[dict[str, Any]]:
         """For every source: whether the admin selected it, whether it is running, its scopes, and why it is not."""

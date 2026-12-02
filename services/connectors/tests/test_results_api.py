@@ -8,9 +8,16 @@ from fastapi.testclient import TestClient
 from api.routes.results import router
 
 
+class _FakeSyncService:
+    """Just enough of SyncService for _check_source to validate a source name."""
+
+    available_sources = ["jira", "gitlab", "confluence", "figma", "github", "servicenow", "ado"]
+
+
 def _client(output_dir) -> TestClient:
     app = FastAPI()
     app.state.output_dir = str(output_dir)
+    app.state.sync_service = _FakeSyncService()
     app.include_router(router)
     return TestClient(app)
 
