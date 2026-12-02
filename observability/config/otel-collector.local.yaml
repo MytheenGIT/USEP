@@ -1,0 +1,100 @@
+# LOCAL TEST ONLY: same pipelines as otel-collector.yaml, with the S3 exporters pointed at the local
+# S3 endpoint from observability/tools/local_s3.py (usep-local-s3:4566). Do not deploy this file.
+# OpenTelemetry Collector (C-17, HLD 16). Same file for PoC (one gateway) and pilot (gateway behind agents).
+# Restricted attributes are dropped here; see USEP_Observability section 10.
+# Storage: logs, traces and metrics are written to S3 as OTLP JSON (gzip, hourly partitions). Metrics are also
+# remote-written to Prometheus for the Grafana panels. Vendor swap (Datadog/Dynatrace): add an exporter, keep S3.
+# AWS credentials come from the standard SDK chain (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY), never from this file.
+# Bucket, region, prefixes and retention: observability/config/telemetry-storage.yaml.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 20
+  attributes/drop-restricted:
+    actions:
+      - { key: prompt, action: delete }
+      - { key: completion, action: delete }
+      - { key: source_content, action: delete }
+      - { key: authorization, action: delete }
+      - { key: http.request.header.authorization, action: delete }
+      - { key: http.request.header.cookie, action: delete }
+      - { key: exception.message, action: delete }
+  resource/identity:
+    attributes:
+      - { key: deployment.environment, value: "${env:DEPLOY_ENV}", action: upsert }
+  tail_sampling:
+    # Decides after the trace is complete. Any matching policy keeps the trace.
+    decision_wait: 30s
+    num_traces: 50000
+    policies:
+      - name: commit-class-all
+        type: string_attribute
+        string_attribute: { key: usep.tier, values: [commit] }
+      - name: errors-all
+        type: status_code
+        status_code: { status_codes: [ERROR] }
+      - name: baseline-10-percent
+        type: probabilistic
+        probabilistic: { sampling_percentage: 10 }
+  batch: {}
+
+exporters:
+  awss3/logs:
+    marshaler: otlp_json
+    s3uploader:
+      region: ap-south-1
+      s3_bucket: usep-observability-telemetry
+      s3_prefix: observability/otel/logs
+      s3_partition: hour
+      endpoint: http://usep-local-s3:4566
+      s3_force_path_style: true
+      disable_ssl: true
+      compression: gzip
+  awss3/traces:
+    marshaler: otlp_json
+    s3uploader:
+      region: ap-south-1
+      s3_bucket: usep-observability-telemetry
+      s3_prefix: observability/otel/traces
+      s3_partition: hour
+      endpoint: http://usep-local-s3:4566
+      s3_force_path_style: true
+      disable_ssl: true
+      compression: gzip
+  awss3/metrics:
+    marshaler: otlp_json
+    s3uploader:
+      region: ap-south-1
+      s3_bucket: usep-observability-telemetry
+      s3_prefix: observability/otel/metrics
+      s3_partition: hour
+      endpoint: http://usep-local-s3:4566
+      s3_force_path_style: true
+      disable_ssl: true
+      compression: gzip
+  prometheusremotewrite:
+    endpoint: http://prometheus:9090/api/v1/write
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, attributes/drop-restricted, resource/identity, tail_sampling, batch]
+      exporters: [awss3/traces]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, attributes/drop-restricted, resource/identity, batch]
+      exporters: [awss3/metrics, prometheusremotewrite]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, attributes/drop-restricted, batch]
+      exporters: [awss3/logs]
