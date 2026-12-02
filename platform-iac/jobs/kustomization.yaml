@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: usep-observability
+resources:
+  - 00-namespace-and-config.yaml
+  - 30-metric-rollup.yaml
+images:
+  # Registry: GitHub Container Registry, next to the repository (decision 16). Release tags are immutable; the
+  # publish workflow refuses to overwrite one. After the first push, pin the digest it prints as `digest: sha256:...`.
+  - name: usep-observability
+    newName: ghcr.io/mytheengit/usep-observability
+    newTag: "0.1.0"

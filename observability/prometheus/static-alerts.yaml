@@ -1,0 +1,64 @@
+# Static alerts from USEP_Observability 9.3. Severity: sev1/sev2 page, sev3/sev4 ticket (see alertmanager.yaml).
+# Metrics marked PROPOSED are not in the HLD/LLD metric list and must be added with their code path.
+groups:
+  - name: usep-static
+    rules:
+      - alert: EvidenceStoreUnavailable  # HLD 10 Table 22
+        expr: max(usep_evidence_store_up) == 0  # PROPOSED metric
+        labels: { severity: sev2 }
+        annotations: { summary: "Evidence store unavailable; commit-class actions stop", runbook_url: "runbooks/observability.md#evidence-store-unavailable" }
+      - alert: SecretDetectedInQuarantine  # LLD 4.5, Table 13
+        expr: sum(increase(usep_quarantine_total{reason="Q-SECRET"}[15m])) > 0
+        labels: { severity: sev3 }
+        annotations: { summary: "A payload was quarantined as Q-SECRET", runbook_url: "runbooks/observability.md#secret-detected" }
+      - alert: RestrictedValueInTelemetry  # OB-11
+        expr: sum(increase(usep_telemetry_restricted_value_total[15m])) > 0  # PROPOSED metric (scanner)
+        labels: { severity: sev1 }
+        annotations: { summary: "The telemetry scanner found a restricted value", runbook_url: "runbooks/observability.md#restricted-value-in-telemetry" }
+      - alert: ProjectionLagHigh  # HLD Table 22; warning at 10 minutes
+        expr: max by (tenant, store) (usep_projection_lag_seconds) > 600
+        for: 5m
+        labels: { severity: sev3 }
+        annotations: { summary: "Projection lag above 10 minutes", runbook_url: "runbooks/observability.md#projection-lag" }
+      - alert: PolicyDecisionPointDown  # HLD Table 22
+        expr: sum(rate(usep_policy_decision_total[2m])) == 0 and on() sum(rate(usep_harness_run_total[10m])) > 0  # no decisions while runs are active
+        for: 2m
+        labels: { severity: sev1 }
+        annotations: { summary: "No policy decisions served while runs are active", runbook_url: "runbooks/observability.md#policy-decision-point-down" }
+      - alert: QueueBacklogHigh  # ADR-29, proposed
+        expr: max by (tenant, queue) (usep_queue_oldest_message_age_seconds) > 900  # PROPOSED metric
+        for: 10m
+        labels: { severity: sev3 }
+        annotations: { summary: "Queue oldest message older than 15 minutes", runbook_url: "runbooks/observability.md#queue-or-dlq-growth" }
+      - alert: DeadLetterQueueGrowing  # ADR-29, proposed
+        expr: max by (tenant, queue) (usep_dlq_messages) > 0  # PROPOSED metric
+        for: 10m
+        labels: { severity: sev2 }
+        annotations: { summary: "Messages in a dead-letter queue", runbook_url: "runbooks/observability.md#queue-or-dlq-growth" }
+      - alert: RunBudgetEscalated  # HLD 15
+        expr: sum(increase(usep_harness_run_total{state="ESCALATED"}[1h])) > 0
+        labels: { severity: sev3 }
+        annotations: { summary: "Runs ended ESCALATED on a budget breach", runbook_url: "runbooks/observability.md#run-budget-stop" }
+      - alert: TelemetryGapCollectorDown  # proposed
+        expr: up{job="otel-collector"} == 0
+        for: 5m
+        labels: { severity: sev2 }
+        annotations: { summary: "OpenTelemetry Collector is down", runbook_url: "runbooks/observability.md#telemetry-gap" }
+  - name: usep-tenant-spend
+    rules:
+      # HLD 13: monthly model spend per tenant, alerts at 50%, 80% and 100%. A 30-day window stands in for the
+      # calendar month (see docs/observability-decisions.md). The budget gauge is set per tenant from config.
+      - record: usep:tenant_spend_ratio:30d
+        expr: sum by (tenant) (increase(usep_model_cost_usd_total[30d])) / on (tenant) max by (tenant) (usep_tenant_budget_usd > 0)
+      - alert: TenantSpendAt50Percent
+        expr: usep:tenant_spend_ratio:30d >= 0.5 and usep:tenant_spend_ratio:30d < 0.8
+        labels: { severity: sev4 }
+        annotations: { summary: "Tenant model spend reached 50% of its monthly budget", runbook_url: "runbooks/observability.md#tenant-spend" }
+      - alert: TenantSpendAt80Percent
+        expr: usep:tenant_spend_ratio:30d >= 0.8 and usep:tenant_spend_ratio:30d < 1
+        labels: { severity: sev3 }
+        annotations: { summary: "Tenant model spend reached 80% of its monthly budget", runbook_url: "runbooks/observability.md#tenant-spend" }
+      - alert: TenantSpendAt100Percent
+        expr: usep:tenant_spend_ratio:30d >= 1
+        labels: { severity: sev2 }
+        annotations: { summary: "Tenant model spend reached its monthly budget", runbook_url: "runbooks/observability.md#tenant-spend" }

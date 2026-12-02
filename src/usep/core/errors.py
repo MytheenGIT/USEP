@@ -9,6 +9,13 @@ matched sensitive value (ground rule, section 1; LLD CC-05).
 
 from __future__ import annotations
 
+import traceback
+
+
+def frames_only(exc: BaseException) -> str:
+    """The stack frames of `exc` without its message, which may echo secrets or source content."""
+    return "".join(traceback.format_tb(exc.__traceback__))
+
 
 class UsepError(Exception):
     """Base class for every USEP application error."""

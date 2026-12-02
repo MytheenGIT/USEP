@@ -13,6 +13,7 @@ hash. `tenant_id` and `run_id` are bound at construction, not passed per call.
 from __future__ import annotations
 
 import contextlib
+import logging
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -31,11 +32,13 @@ from usep.ingestion.ports.raw_index import RawIndexPort
 from usep.ingestion.raw.crypto import encrypt, generate_data_key, pack
 from usep.ingestion.sensitive.detector import detect as _default_detect
 from usep.ingestion.sensitive.detector import payload_text
+from usep.observability.ingest import instrumented_write
 
 SCHEMA_VERSION = "1.0"
 _ENVELOPE_KEY = "_usep"
 _ENVELOPE_REQUIRED_FIELDS = ("object_type", "scope_id", "checkpoint")
 
+logger = logging.getLogger(__name__)
 _EVENT_ID_NAMESPACE = uuid.UUID("3f4b8e2a-7d1c-4e9a-9c2b-5a6d8f1e0b3c")
 
 
@@ -101,6 +104,7 @@ class RawPayloadWriter:
         self._run_id = run_id
         self._detect = detector
 
+    @instrumented_write
     async def write(self, source: str, source_object_id: str, raw_payload: dict[str, Any]) -> WriteResult:
         """Returns a `WriteResult` (written, skipped_unchanged, quarantined or failed);
         never raises for a content- or storage-level failure (one object's failure
@@ -284,17 +288,19 @@ class RawPayloadWriter:
             extracted_at=envelope.get("extracted_at"),
             source_acl=envelope.get("acl") or {},
         )
-        await self._event_bus.publish_raw(event)
-        await self._raw_index.mark_published(ref)
-
-        # Step 8: audit the import.
+        # Audit before publish (OB-10): a refused or failed record stops the write with nothing delivered, so the
+        # chain never says "not imported" for an event consumers already have. If the publish then fails, the chain
+        # reads `object.imported` then `object.failed`, and a retry may add a second `object.imported`.
         await self._audit.record(
             AuditEvent(
                 source=source,
                 action="object.imported",
                 status="ok",
                 at=now,
-                details={"object_id": object_id, "content_hash": digest},
+                details={"object_id": object_id},
+                content_hash=digest,
             )
         )
+        await self._event_bus.publish_raw(event)
+        await self._raw_index.mark_published(ref)
         return WriteResult(Outcome.WRITTEN, object_key=key)

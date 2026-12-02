@@ -11,11 +11,10 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
+from db.base import Base
 from sqlalchemy import JSON, DateTime, Integer, LargeBinary, String, Text, Uuid
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
-
-from db.base import Base
 
 
 class SyncRunRecord(Base):

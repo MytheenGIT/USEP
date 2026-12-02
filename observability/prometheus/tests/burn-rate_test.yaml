@@ -1,0 +1,143 @@
+# Burn-rate rule tests (USEP_Observability 12.1, OB-07). Run with observability/tools/test_rules.sh
+# or: promtool test rules observability/prometheus/tests/burn-rate_test.yaml
+rule_files:
+  - ../slo-rules.yaml
+  - ../static-alerts.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # 10% of requests fail for 90 minutes: 100x the 0.1% budget, so the fast burn page fires.
+  - name: fast burn fires when errors burn the budget 100x
+    interval: 1m
+    input_series:
+      - series: 'usep_http_requests_total{service="context-engine",outcome="error_5xx"}'
+        values: '0+1x120'
+      - series: 'usep_http_requests_total{service="context-engine",outcome="ok"}'
+        values: '0+9x120'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: ContextApiAvailabilityFastBurn
+        exp_alerts:
+          - exp_labels:
+              severity: sev1
+              slo: context_api_availability
+              window: fast
+            exp_annotations:
+              summary: "Context API burning error budget 14.4x"
+              runbook_url: "runbooks/observability.md#context-api-availability-fast-burn"
+
+  # No errors at all: nothing fires.
+  - name: healthy traffic fires no burn-rate alert
+    interval: 1m
+    input_series:
+      - series: 'usep_http_requests_total{service="context-engine",outcome="error_5xx"}'
+        values: '0x120'
+      - series: 'usep_http_requests_total{service="context-engine",outcome="ok"}'
+        values: '0+9x120'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: ContextApiAvailabilityFastBurn
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: ContextApiAvailabilitySlowBurn
+        exp_alerts: []
+
+  # Assemblies never finish within 1.5 s: the latency SLO burns at 100x its 5% budget.
+  - name: assembly latency fast burn fires when no assembly meets 1.5 s
+    interval: 1m
+    input_series:
+      - series: 'usep_context_assembly_seconds_bucket{le="1.5"}'
+        values: '0x120'
+      - series: 'usep_context_assembly_seconds_count'
+        values: '0+10x120'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: AssemblyLatencyFastBurn
+        exp_alerts:
+          - exp_labels:
+              severity: sev1
+              slo: assembly_latency
+              window: fast
+            exp_annotations:
+              summary: "Context assembly slow burn 14.4x"
+              runbook_url: "runbooks/observability.md#assembly-latency-fast-burn"
+
+  # Tenant spend (HLD 13). Hourly samples over 30 days; spend is 72% of the budget, so only the 50% alert fires.
+  - name: tenant spend at 72 percent fires the 50 percent ticket only
+    interval: 1h
+    input_series:
+      - series: 'usep_model_cost_usd_total{tenant="t1",model="m1"}'
+        values: '0+0.1x720'
+      - series: 'usep_tenant_budget_usd{tenant="t1"}'
+        values: '100x720'
+    alert_rule_test:
+      - eval_time: 720h
+        alertname: TenantSpendAt50Percent
+        exp_alerts:
+          - exp_labels:
+              severity: sev4
+              tenant: t1
+            exp_annotations:
+              summary: "Tenant model spend reached 50% of its monthly budget"
+              runbook_url: "runbooks/observability.md#tenant-spend"
+      - eval_time: 720h
+        alertname: TenantSpendAt100Percent
+        exp_alerts: []
+      - eval_time: 720h
+        alertname: TenantSpendAt80Percent
+        exp_alerts: []
+
+  # Spend is 144% of the budget: the 100 percent page fires.
+  - name: tenant spend over budget fires the 100 percent page
+    interval: 1h
+    input_series:
+      - series: 'usep_model_cost_usd_total{tenant="t1",model="m1"}'
+        values: '0+0.2x720'
+      - series: 'usep_tenant_budget_usd{tenant="t1"}'
+        values: '100x720'
+    alert_rule_test:
+      - eval_time: 720h
+        alertname: TenantSpendAt100Percent
+        exp_alerts:
+          - exp_labels:
+              severity: sev2
+              tenant: t1
+            exp_annotations:
+              summary: "Tenant model spend reached its monthly budget"
+              runbook_url: "runbooks/observability.md#tenant-spend"
+
+  # Spend is 85% of the budget: the 80 percent ticket fires and the 50 percent one does not.
+  - name: tenant spend at 85 percent fires the 80 percent ticket only
+    interval: 1h
+    input_series:
+      - series: 'usep_model_cost_usd_total{tenant="t1",model="m1"}'
+        values: '0+0.118x720'
+      - series: 'usep_tenant_budget_usd{tenant="t1"}'
+        values: '100x720'
+    alert_rule_test:
+      - eval_time: 720h
+        alertname: TenantSpendAt80Percent
+        exp_alerts:
+          - exp_labels:
+              severity: sev3
+              tenant: t1
+            exp_annotations:
+              summary: "Tenant model spend reached 80% of its monthly budget"
+              runbook_url: "runbooks/observability.md#tenant-spend"
+      - eval_time: 720h
+        alertname: TenantSpendAt50Percent
+        exp_alerts: []
+
+  # No budget set (0): the ratio must stay silent instead of dividing by zero.
+  - name: a zero budget never pages
+    interval: 1h
+    input_series:
+      - series: 'usep_model_cost_usd_total{tenant="t1",model="m1"}'
+        values: '0+0.2x720'
+      - series: 'usep_tenant_budget_usd{tenant="t1"}'
+        values: '0x720'
+    alert_rule_test:
+      - eval_time: 720h
+        alertname: TenantSpendAt100Percent
+        exp_alerts: []

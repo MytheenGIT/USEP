@@ -1,0 +1,75 @@
+# ServiceNow bridge for the pilot (decision 1). One replica: its duplicate protection is per process (see paging.py).
+# Secrets are created out of band and never stored in git:
+#   usep-servicenow:  SERVICENOW_INSTANCE_URL, SERVICENOW_USER, SERVICENOW_PASSWORD, SERVICENOW_ASSIGNMENT_GROUP
+#   usep-bridge-token: key bridge_token, the shared bearer token Alertmanager sends (at least 32 characters)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: servicenow-bridge
+  namespace: usep-observability
+  labels:
+    app.kubernetes.io/name: servicenow-bridge
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: servicenow-bridge
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: servicenow-bridge
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: bridge
+          image: usep-observability:0.1.0
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "usep.observability.paging"]
+          ports:
+            - name: http
+              containerPort: 8088
+          env:
+            - name: BRIDGE_TOKEN_FILE
+              value: /run/bridge/bridge_token
+          envFrom:
+            - secretRef:
+                name: usep-servicenow
+          volumeMounts:
+            - name: bridge-token
+              mountPath: /run/bridge
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+      volumes:
+        - name: bridge-token
+          secret:
+            secretName: usep-bridge-token
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: servicenow-bridge
+  namespace: usep-observability
+spec:
+  selector:
+    app.kubernetes.io/name: servicenow-bridge
+  ports:
+    - name: http
+      port: 8088
+      targetPort: http

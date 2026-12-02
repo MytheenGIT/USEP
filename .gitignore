@@ -178,3 +178,4 @@ $RECYCLE.BIN/
 !.gitattributes
 !.editorconfig
 !.env.example
+platform-iac/images/observability/certs/
