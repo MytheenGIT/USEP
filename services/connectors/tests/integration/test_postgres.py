@@ -96,5 +96,5 @@ async def test_several_processes_syncing_the_same_scope_at_once(engine, tmp_path
     # every run has its own intact audit chain, and nothing failed
     for result in results:
         assert result["status"] == "success", result
-        assert await verify_audit_chain(sf, tenant, UUID(result["run_id"]))
+        assert await verify_audit_chain(sf, tenant, UUID(result["connector_activity_id"]))
     assert cursor == f"2026-01-01T00:00:{docs - 1:02d}.000Z"

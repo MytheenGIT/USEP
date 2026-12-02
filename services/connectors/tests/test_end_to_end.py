@@ -46,12 +46,12 @@ class Stack:
         self.service = SyncService(
             connectors={"jira": connector},
             cursor_manager=CursorManager(self.cursors, overlap_seconds=0),
-            writer_factory=lambda run_id, audit: RawPayloadWriter(
-                self.index, store, self.keys, LogEventPublisher(), quarantine, audit, SystemClock(), TENANT, run_id
+            writer_factory=lambda connector_activity_id, audit: RawPayloadWriter(
+                self.index, store, self.keys, LogEventPublisher(), quarantine, audit, SystemClock(), TENANT, connector_activity_id
             ),
-            audit_writer_factory=lambda run_id: SqlAuditWriter(session_factory, TENANT, run_id, "test"),
-            record_snapshot=lambda run_id, source, scopes: SqlRunSnapshots(session_factory, TENANT).record(
-                run_id, source, {"scopes": scopes, "base_url": "https://x", "api_token": "SECRET", "email": "a@b.c"}
+            audit_writer_factory=lambda connector_activity_id: SqlAuditWriter(session_factory, TENANT, connector_activity_id, "test"),
+            record_snapshot=lambda connector_activity_id, source, scopes: SqlRunSnapshots(session_factory, TENANT).record(
+                connector_activity_id, source, {"scopes": scopes, "base_url": "https://x", "api_token": "SECRET", "email": "a@b.c"}
             ),
         )
 
@@ -161,19 +161,19 @@ async def test_every_run_has_a_verifiable_hash_chained_audit_trail(make_stack) -
 
     from uuid import UUID
 
-    run_id = UUID(result.run_id)
+    connector_activity_id = UUID(result.connector_activity_id)
     async with stack.session_factory() as session:
-        rows = list((await session.scalars(select(AuditEventRow).where(AuditEventRow.trace_id == run_id).order_by(AuditEventRow.id))).all())
+        rows = list((await session.scalars(select(AuditEventRow).where(AuditEventRow.trace_id == connector_activity_id).order_by(AuditEventRow.id))).all())
     actions = [r.action for r in rows]
     assert "object.imported" in actions and actions[-1] == "sync"  # writer events and sync events share one chain
     assert rows[0].prev_hash is None and all(r.prev_hash == p.hash for p, r in zip(rows, rows[1:]))
-    assert await verify_audit_chain(stack.session_factory, TENANT, run_id)
+    assert await verify_audit_chain(stack.session_factory, TENANT, connector_activity_id)
 
     async with stack.session_factory() as session:  # tamper with the first event
         first = await session.get(AuditEventRow, rows[0].id)
         first.status = "tampered"
         await session.commit()
-    assert not await verify_audit_chain(stack.session_factory, TENANT, run_id)
+    assert not await verify_audit_chain(stack.session_factory, TENANT, connector_activity_id)
 
 
 async def test_run_snapshot_keeps_config_but_never_secrets(make_stack) -> None:
@@ -184,7 +184,7 @@ async def test_run_snapshot_keeps_config_but_never_secrets(make_stack) -> None:
     from uuid import UUID
 
     async with stack.session_factory() as session:
-        snap = await session.get(RunSnapshotRow, UUID(result.run_id))
+        snap = await session.get(RunSnapshotRow, UUID(result.connector_activity_id))
     assert snap.config == {"scopes": [SCOPE], "base_url": "https://x"}
     assert snap.config_hash
 
@@ -221,7 +221,7 @@ async def test_tombstone_shreds_only_the_chosen_version(make_stack) -> None:
     def ref(content_hash: str) -> RawObjectRef:
         return RawObjectRef(
             tenant_id=TENANT, source="jira", object_type="issue", object_id="ABC-1", content_hash=content_hash,
-            scope_id="s", object_key=f"raw/{content_hash}", byte_size=1, run_id=uuid4(), imported_at=now,
+            scope_id="s", object_key=f"raw/{content_hash}", byte_size=1, connector_activity_id=uuid4(), imported_at=now,
             published_at=now, wrapped_dek=b"key-" + content_hash.encode(), kek_id="k",
         )
 

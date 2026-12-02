@@ -20,8 +20,8 @@ def _service(connectors, cursor_manager, raw_payload_writer, audit_writer) -> Sy
     return SyncService(
         connectors=connectors,
         cursor_manager=cursor_manager,
-        writer_factory=lambda _run_id, _audit: raw_payload_writer,
-        audit_writer_factory=lambda _run_id: audit_writer,
+        writer_factory=lambda _connector_activity_id, _audit: raw_payload_writer,
+        audit_writer_factory=lambda _connector_activity_id: audit_writer,
     )
 
 
@@ -32,12 +32,12 @@ async def test_sync_source_success_persists_cursor_per_scope(cursor_manager, raw
     result = await service.sync_source("jira")
 
     assert result.status == SyncStatus.SUCCESS
-    assert result.run_id
+    assert result.connector_activity_id
     assert result.documents_count == 2
     assert await cursor_store.get_cursor(cursor_key("jira", "project = A")) == "2026-01-01T00:00:00.000Z"
     assert await cursor_store.get_cursor(cursor_key("jira", "project = B")) == "2026-01-01T00:00:00.000Z"
     assert [e.action for e in audit_writer.events] == ["sync_scope", "sync_scope", "sync"]
-    assert all(e.details["run_id"] == result.run_id for e in audit_writer.events)
+    assert all(e.details["connector_activity_id"] == result.connector_activity_id for e in audit_writer.events)
 
 
 async def test_sync_only_requested_scope(cursor_manager, raw_payload_writer, audit_writer) -> None:
@@ -225,7 +225,7 @@ async def test_sync_all_keeps_other_results_when_one_source_raises(cursor_manage
     # factory itself blowing up, which nothing inside sync_source catches.
     calls = {"n": 0}
 
-    def writer_factory(_run_id, _audit):
+    def writer_factory(_connector_activity_id, _audit):
         calls["n"] += 1
         if calls["n"] == 1:
             raise RuntimeError("writer backend unreachable")
@@ -238,7 +238,7 @@ async def test_sync_all_keeps_other_results_when_one_source_raises(cursor_manage
         },
         cursor_manager=cursor_manager,
         writer_factory=writer_factory,
-        audit_writer_factory=lambda _run_id: audit_writer,
+        audit_writer_factory=lambda _connector_activity_id: audit_writer,
     )
 
     results = await service.sync_all()

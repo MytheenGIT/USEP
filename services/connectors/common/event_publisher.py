@@ -20,5 +20,5 @@ class LogEventPublisher:
             "raw_object.published",
             event_id=str(event.event_id), source=event.source, scope_id=event.scope_id,
             object_type=event.object_type, object_id=event.object_id, object_key=event.object_key,
-            content_hash=event.content_hash, run_id=str(event.run_id),
+            content_hash=event.content_hash, connector_activity_id=str(event.connector_activity_id),
         )

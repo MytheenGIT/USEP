@@ -54,14 +54,14 @@ async def main() -> None:
     service = SyncService(
         connectors={"jira": Connector(int(os.environ["DOC_COUNT"]))},
         cursor_manager=CursorManager(SqlCursorStore(sf, tenant), overlap_seconds=0),
-        writer_factory=lambda run_id, audit: RawPayloadWriter(
-            index, store, keys, _Log(), quarantine, audit, SystemClock(), tenant, run_id
+        writer_factory=lambda connector_activity_id, audit: RawPayloadWriter(
+            index, store, keys, _Log(), quarantine, audit, SystemClock(), tenant, connector_activity_id
         ),
-        audit_writer_factory=lambda run_id: SqlAuditWriter(sf, tenant, run_id, "mp"),
+        audit_writer_factory=lambda connector_activity_id: SqlAuditWriter(sf, tenant, connector_activity_id, "mp"),
     )
     result = await service.sync_source("jira")
     await engine.dispose()
-    print(json.dumps({"run_id": result.run_id, "status": result.status.value, "documents": result.documents_count, "errors": result.errors}))
+    print(json.dumps({"connector_activity_id": result.connector_activity_id, "status": result.status.value, "documents": result.documents_count, "errors": result.errors}))
 
 
 class _Log:

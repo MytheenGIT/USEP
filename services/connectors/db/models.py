@@ -24,7 +24,7 @@ class SyncRunRecord(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     # Nullable so rows written before tenants were recorded can exist; they never match a tenant query.
     tenant_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True, index=True)
-    run_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    connector_activity_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     source: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -48,7 +48,7 @@ class RawObjectRow(Base):
     scope_id: Mapped[str] = mapped_column(Text, nullable=False, index=True)
     object_key: Mapped[str] = mapped_column(Text, nullable=False)
     byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
-    run_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
+    connector_activity_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
     imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     wrapped_dek: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)  # None once crypto-shredded
@@ -133,7 +133,7 @@ class RunSnapshotRow(Base):
 
     __tablename__ = "run_snapshot"
 
-    run_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    connector_activity_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
     source: Mapped[str] = mapped_column(String(32), nullable=False)
     taken_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

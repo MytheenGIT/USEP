@@ -49,7 +49,8 @@ def create_app() -> FastAPI:
         app.state.secrets = VaultSecretStore(InfisicalClient(vault), vault.console_path) if vault.enabled else SecretStore()
         app.state.runtime_for = container.runtime_for
         app.state.processor = ConfigProcessor(
-            settings, app.state.store, app.state.audit, app.state.secrets, container.new_sync_service, container.runtime_for
+            settings, app.state.store, app.state.audit, app.state.secrets, container.new_sync_service, container.runtime_for,
+            registry=container.connector_registry, encrypt_token=container.encrypt_connector_token,
         )
         app.state.console_scheduler = ConsoleScheduler(
             app.state.store, app.state.processor, app.state.secrets, str(settings.tenant_id)

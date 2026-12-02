@@ -18,6 +18,7 @@ import hashlib
 import re
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 import structlog
@@ -66,6 +67,10 @@ class SyncService:
         sync_run_repository: SyncRunRepository | None = None,
         json_sink: JsonFileSink | None = None,
         record_snapshot: Callable[[UUID, str, list[str]], Awaitable[None]] | None = None,
+        connector_registry: Any = None,
+        connector_ids: dict[str, int] | None = None,
+        configuration_ids: dict[str, int] | None = None,
+        tenant_id: UUID | None = None,
     ) -> None:
         self._connectors = connectors
         self._cursor_manager = cursor_manager
@@ -74,8 +79,14 @@ class SyncService:
         self._record_snapshot = record_snapshot
         self._sync_run_repository = sync_run_repository
         self._json_sink = json_sink
+        # The new data model (db/connector_registry.py): one connector_activity row per run, when this source has
+        # a connector row (console runs only -- the env-driven /sync route and the scheduler have none).
+        self._connector_registry = connector_registry
+        self._connector_ids = connector_ids or {}
+        self._configuration_ids = configuration_ids or {}
+        self._tenant_id = tenant_id
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
-        self._active_runs: dict[str, str] = {}  # source -> run_id, while sync_source is in flight
+        self._active_runs: dict[str, str] = {}  # source -> connector_activity_id, while sync_source is in flight
 
     @property
     def available_sources(self) -> list[str]:
@@ -132,7 +143,7 @@ class SyncService:
         if self._json_sink:
             try:
                 path = self._json_sink.write(result)
-                logger.info("sync.saved_json", source=result.source.value, run_id=result.run_id, path=str(path))
+                logger.info("sync.saved_json", source=result.source.value, connector_activity_id=result.connector_activity_id, path=str(path))
             except Exception as exc:
                 logger.warning("json_sink.write_failed", source=result.source.value, error=str(exc))
         if self._sync_run_repository:
@@ -194,7 +205,7 @@ class SyncService:
         return ScopeFetch(documents=reported, errors=errors), resolved, outcomes
 
     async def _sync_scope(
-        self, run_id: UUID, source: str, connector: SourceConnector, scope: str, writer: RawPayloadWriter,
+        self, connector_activity_id: UUID, source: str, connector: SourceConnector, scope: str, writer: RawPayloadWriter,
         audit: AuditWriter,
     ) -> tuple[ScopeFetch, str | None, bool]:
         """Returns (fetched, new_cursor, scope_failed)."""
@@ -203,8 +214,8 @@ class SyncService:
             batch = await self._cursor_manager.start_batch(source, scope)
             fetched = await connector.fetch_scope(scope, batch.fetch_from)
         except Exception as exc:  # the cursor or the scope itself could not be read
-            logger.error("sync.scope_failed", source=source, scope=scope, run_id=str(run_id), error=str(exc))
-            await self._audit(audit, source, "sync_scope", SyncStatus.FAILED.value, {"run_id": str(run_id), "scope": scope, "error": str(exc)})
+            logger.error("sync.scope_failed", source=source, scope=scope, connector_activity_id=str(connector_activity_id), error=str(exc))
+            await self._audit(audit, source, "sync_scope", SyncStatus.FAILED.value, {"connector_activity_id": str(connector_activity_id), "scope": scope, "error": str(exc)})
             return ScopeFetch(errors=[ObjectError(scope=scope, error=str(exc))]), batch.cursor if batch else None, True
 
         fetched, resolved, outcomes = await self._land_raw(writer, fetched, scope)
@@ -213,7 +224,7 @@ class SyncService:
             try:
                 await self._cursor_manager.advance(batch, new_cursor, outcomes)
             except Exception as exc:  # data is stored; the next run fetches it again and the writer dedupes
-                logger.error("sync.cursor_not_saved", source=source, scope=scope, run_id=str(run_id), error=str(exc))
+                logger.error("sync.cursor_not_saved", source=source, scope=scope, connector_activity_id=str(connector_activity_id), error=str(exc))
                 fetched.errors.append(ObjectError(scope=scope, error=f"cursor not saved: {exc}"))
                 new_cursor = batch.cursor
 
@@ -223,7 +234,7 @@ class SyncService:
                 source,
                 "fetch_object",
                 SyncStatus.FAILED.value,
-                {"run_id": str(run_id), "scope": scope, "object_id": error.object_id, "error": error.error},
+                {"connector_activity_id": str(connector_activity_id), "scope": scope, "object_id": error.object_id, "error": error.error},
             )
         await self._audit(
             audit,
@@ -231,7 +242,7 @@ class SyncService:
             "sync_scope",
             SyncStatus.PARTIAL.value if fetched.errors else SyncStatus.SUCCESS.value,
             {
-                "run_id": str(run_id),
+                "connector_activity_id": str(connector_activity_id),
                 "scope": scope,
                 "documents_count": len(fetched.documents),
                 "quarantined_count": len(resolved) - len(fetched.documents),
@@ -251,19 +262,27 @@ class SyncService:
                 raise UnknownScopeError(f"Unknown scope(s) for source '{source}': {unknown}")
         target_scopes = scopes if scopes is not None else configured
 
-        run_id = new_id()
+        connector_activity_id = new_id()
         # Recorded before any await, so a second caller's active_run() check (the HTTP route's 409 guard) can
         # never interleave with this one going unseen: nothing yields control between this line and the try.
-        self._active_runs[source] = str(run_id)
+        self._active_runs[source] = str(connector_activity_id)
+        connector_row_id = self._connector_ids.get(source)
+        registry_activity_id: int | None = None
+        registry_is_first = False
+        if self._connector_registry is not None:
+            try:
+                registry_activity_id, registry_is_first = await self._connector_registry.start_activity(connector_row_id)
+            except Exception as exc:  # bookkeeping only; the run still goes ahead
+                logger.warning("connector_registry.start_failed", source=source, error=str(exc))
         try:
-            audit = self._audit_writer_factory(run_id)
-            writer = self._writer_factory(run_id, audit)  # same audit writer, so the run has one hash chain
+            audit = self._audit_writer_factory(connector_activity_id)
+            writer = self._writer_factory(connector_activity_id, audit)  # same audit writer, so the run has one hash chain
             started_at = datetime.now(UTC)
             if self._record_snapshot:
                 try:
-                    await self._record_snapshot(run_id, source, target_scopes)
+                    await self._record_snapshot(connector_activity_id, source, target_scopes)
                 except Exception as exc:  # provenance bookkeeping; the run still goes ahead
-                    logger.warning("run_snapshot.record_failed", source=source, run_id=str(run_id), error=str(exc))
+                    logger.warning("run_snapshot.record_failed", source=source, connector_activity_id=str(connector_activity_id), error=str(exc))
             documents: list[SourceDocument] = []
             object_errors: list[ObjectError] = []
             cursors: dict[str, str | None] = {}
@@ -277,7 +296,7 @@ class SyncService:
                     skipped.append(scope)
                     continue
                 async with lock:
-                    fetched, new_cursor, scope_failed = await self._sync_scope(run_id, source, connector, scope, writer, audit)
+                    fetched, new_cursor, scope_failed = await self._sync_scope(connector_activity_id, source, connector, scope, writer, audit)
                 documents.extend(fetched.documents)
                 object_errors.extend(fetched.errors)
                 cursors[scope] = new_cursor
@@ -292,7 +311,7 @@ class SyncService:
                 status = SyncStatus.SUCCESS
 
             result = SyncResult(
-                run_id=str(run_id),
+                connector_activity_id=str(connector_activity_id),
                 source=connector.source,
                 status=status,
                 started_at=started_at,
@@ -308,10 +327,24 @@ class SyncService:
                 source,
                 "sync",
                 status.value,
-                {"run_id": str(run_id), "documents_count": result.documents_count, "errors_count": len(object_errors), "skipped_scopes": skipped},
+                {"connector_activity_id": str(connector_activity_id), "documents_count": result.documents_count, "errors_count": len(object_errors), "skipped_scopes": skipped},
             )
             await self._record_run(result)
-            logger.info("sync.completed", source=source, run_id=str(run_id), status=status.value, documents_count=result.documents_count)
+            logger.info("sync.completed", source=source, connector_activity_id=str(connector_activity_id), status=status.value, documents_count=result.documents_count)
+            if self._connector_registry is not None:
+                try:
+                    await self._connector_registry.finish_activity(
+                        registry_activity_id,
+                        status="FAILED" if status == SyncStatus.FAILED else "PASSED",
+                        message="; ".join(result.errors[:3]) or None,
+                        size=writer.bytes_written,
+                        hash_key=writer.last_object_key,
+                        tenant_id=self._tenant_id,
+                        configuration_row_id=self._configuration_ids.get(source),
+                        is_first=registry_is_first,
+                    )
+                except Exception as exc:  # bookkeeping only
+                    logger.warning("connector_registry.finish_failed", source=source, error=str(exc))
             return result
         finally:
             self._active_runs.pop(source, None)

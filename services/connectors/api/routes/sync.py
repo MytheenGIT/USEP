@@ -52,7 +52,7 @@ async def sync_one(
     sync_service: SyncService = Depends(get_sync_service),
 ) -> SyncResponse:
     if (active := sync_service.active_run(source)) is not None:
-        raise HTTPException(status_code=409, detail=f"A sync for '{source}' is already running (run_id={active}).")
+        raise HTTPException(status_code=409, detail=f"A sync for '{source}' is already running (connector_activity_id={active}).")
     try:
         result = await sync_service.sync_source(source, scopes=scope or None)
     except UnknownSourceError as exc:

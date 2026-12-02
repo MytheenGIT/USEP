@@ -18,7 +18,7 @@ class SyncStatus(StrEnum):
 class SyncResult(BaseModel):
     """Internal result of syncing one source (one or more of its scopes)."""
 
-    run_id: str = ""
+    connector_activity_id: str = ""
     source: SourceType
     status: SyncStatus
     started_at: datetime
@@ -43,7 +43,7 @@ class SyncResponse(BaseModel):
     shape on the response path.
     """
 
-    run_id: str = ""
+    connector_activity_id: str = ""
     source: SourceType
     status: SyncStatus
     started_at: datetime
@@ -58,7 +58,7 @@ class SyncResponse(BaseModel):
     @classmethod
     def from_result(cls, result: SyncResult, include_documents: bool = True) -> "SyncResponse":
         return cls(
-            run_id=result.run_id,
+            connector_activity_id=result.connector_activity_id,
             source=result.source,
             status=result.status,
             started_at=result.started_at,

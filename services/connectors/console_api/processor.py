@@ -11,7 +11,7 @@ selected one was read. Typed credentials are held in memory only and dropped whe
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -43,6 +43,8 @@ class _Plan:
     connector: object | None = None
     client: object | None = None
     skip_reason: str | None = None
+    connector_row_id: int | None = None  # db/connector_registry.py's connector.id, when the registry is active
+    configuration_row_id: int | None = None  # db/connector_registry.py's configuration.id, same condition
 
 
 def _short(message: str) -> str:
@@ -58,6 +60,8 @@ class ConfigProcessor:
         secrets: SecretStore,
         pipeline: Callable[..., SyncService],
         runtime_for: Callable[[str, str], ClientRuntime | None] | None = None,
+        registry: Any = None,  # db/connector_registry.py's ConnectorRegistry; None keeps today's behavior
+        encrypt_token: Callable[[str], Awaitable[str]] | None = None,
     ) -> None:
         self._s = settings
         self._store = store
@@ -65,6 +69,8 @@ class ConfigProcessor:
         self._secrets = secrets
         self._pipeline = pipeline  # container.new_sync_service
         self._runtime_for = runtime_for
+        self._registry = registry
+        self._encrypt_token = encrypt_token
 
     async def _credentials(self, config: Configuration, key: str) -> Credentials | None:
         mode = config.connectors[key].credentials
@@ -90,8 +96,40 @@ class ConfigProcessor:
                 auth_method=summary.auth_method, encoded_query=summary.encoded_query,
                 runtime=self._runtime_for(key, base) if self._runtime_for else None,
             )
-            plans.append(_Plan(key, connector, client))
+            connector_row_id, configuration_row_id = await self._register_connector(config, key, base, creds, summary)
+            plans.append(_Plan(key, connector, client, connector_row_id=connector_row_id, configuration_row_id=configuration_row_id))
         return plans
+
+    async def _register_connector(
+        self, config: Configuration, key: str, base_url: str, creds: Credentials, summary: ConnectorSummary
+    ) -> tuple[int | None, int | None]:
+        """Records this source in the new data model (db/connector_registry.py). Never fails the run: a problem
+        here is logged and the sync goes ahead with no connector_activity row for it."""
+        if self._registry is None:
+            return None, None
+        try:
+            token = getattr(creds, "secret", None) or getattr(creds, "ssh_key", None)
+            encrypted = await self._encrypt_token(token) if token and self._encrypt_token else None
+            query = summary.encoded_query or ("; ".join(summary.jql_queries) if summary.jql_queries else None)
+            connector_row_id = await self._registry.get_or_create_connector(
+                tenant_id=self._s.tenant_id, connector_type=key, url=base_url,
+                project_id=summary.targets[0] if len(summary.targets) == 1 else None,
+                query=query, user_email=getattr(creds, "email", None),
+                repo_list=list(summary.targets), encrypted_password=encrypted,
+            )
+            user_row_id = await self._registry.get_or_create_user(self._s.tenant_id, config.created_by)
+            configuration_row_id = await self._registry.record_configuration(
+                connector_row_id, user_row_id,
+                {
+                    "targets": summary.targets, "jql_queries": summary.jql_queries,
+                    "all_member_projects": summary.all_member_projects, "auth_method": summary.auth_method,
+                    "encoded_query": summary.encoded_query,
+                },
+            )
+            return connector_row_id, configuration_row_id
+        except Exception as exc:  # noqa: BLE001 -- bookkeeping only
+            logger.warning("connector_registry.record_failed", source=key, error=type(exc).__name__)
+            return None, None
 
     async def _read(self, config: Configuration, plans: list[_Plan]) -> tuple[list[SourceStatus], dict[str, list[SourceDocument]]]:
         """Read the planned sources. Returns a status for each, and the documents of the ones that succeeded."""
@@ -104,6 +142,8 @@ class ConfigProcessor:
             config_id=config.id,
             json_sink=JsonFileSink(str(self._store.directory(config.id) / "runs")) if self._s.json_sink_enabled else None,
             snapshot_extra=extra,
+            connector_ids={p.key: p.connector_row_id for p in runnable if p.connector_row_id is not None},
+            configuration_ids={p.key: p.configuration_row_id for p in runnable if p.configuration_row_id is not None},
         )
         try:
             # GitLab: every repository the token's user is a member of. "Could not look" is a failure, and so is

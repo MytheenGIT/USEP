@@ -35,6 +35,7 @@ from urllib.parse import urlparse
 from common.client_base import ClientRuntime
 from common.event_publisher import LogEventPublisher
 from common.observer import StructlogObserver
+from db.connector_registry import ConnectorRegistry
 from db.ports_sql import ConfigScopedCursorStore, SqlCursorStore, SqlQuarantine, SqlRawIndex, SqlRunSnapshots
 from raw_store import make_audit_factory, make_object_store
 from scheduler import IngestionScheduler
@@ -224,7 +225,11 @@ class Container:
         object_store = make_object_store(settings, session_factory)
         self._object_store = object_store
         key_store = LocalKeyEncryption(_kek(settings))
+        self._key_store = key_store
         event_publisher = LogEventPublisher()
+        # The new data model (db/init/001_schema.sql) exists only on Postgres; a SQLite test database never has
+        # these tables, so the registry is a no-op there (see ConnectorRegistry's own docstring).
+        self.connector_registry = ConnectorRegistry(session_factory, engine.dialect.name == "postgresql")
 
         snapshots = SqlRunSnapshots(session_factory, tenant_id)
         self._snapshots = snapshots
@@ -232,8 +237,8 @@ class Container:
         self._tenant_id = tenant_id
         self._sync_run_repository = self.sync_run_repository
 
-        def writer_factory(run_id, audit):
-            return RawPayloadWriter(raw_index, object_store, key_store, event_publisher, quarantine, audit, clock, tenant_id, run_id)
+        def writer_factory(connector_activity_id, audit):
+            return RawPayloadWriter(raw_index, object_store, key_store, event_publisher, quarantine, audit, clock, tenant_id, connector_activity_id)
 
         audit_factory = make_audit_factory(settings, session_factory, tenant_id, APP_VERSION)
 
@@ -243,9 +248,9 @@ class Container:
         # The console's own actions (sign-in, configurations) share one chain, written by one writer.
         self.console_audit = audit_factory(None)
 
-        async def record_snapshot(run_id, source: str, scopes: list[str]) -> None:
+        async def record_snapshot(connector_activity_id, source: str, scopes: list[str]) -> None:
             await snapshots.record(
-                run_id,
+                connector_activity_id,
                 source,
                 {
                     "scopes": scopes,
@@ -265,6 +270,8 @@ class Container:
             record_snapshot=record_snapshot,
             sync_run_repository=self.sync_run_repository,
             json_sink=JsonFileSink(settings.output_dir) if settings.json_sink_enabled else None,
+            connector_registry=self.connector_registry,
+            tenant_id=tenant_id,
         )
         self.scheduler = IngestionScheduler(self.sync_service, settings.scheduler)
 
@@ -279,6 +286,8 @@ class Container:
         config_id: str,
         json_sink: JsonFileSink | None = None,
         snapshot_extra: dict[str, dict[str, Any]] | None = None,
+        connector_ids: dict[str, int] | None = None,
+        configuration_ids: dict[str, int] | None = None,
     ) -> SyncService:
         """A service for one console configuration: the same writer, raw store and audit as everything else, and the
         same persistent, per-scope cursor as a scheduled run (keyed by configuration, source and scope, e.g. one
@@ -288,8 +297,8 @@ class Container:
         resubmitted configuration, which gets a new id -- never share a cursor and each starts with a full read."""
         extra = snapshot_extra or {}
 
-        async def record_snapshot(run_id, source: str, scopes: list[str]) -> None:
-            await self._snapshots.record(run_id, source, {"scopes": scopes, "app_version": APP_VERSION, **extra.get(source, {})})
+        async def record_snapshot(connector_activity_id, source: str, scopes: list[str]) -> None:
+            await self._snapshots.record(connector_activity_id, source, {"scopes": scopes, "app_version": APP_VERSION, **extra.get(source, {})})
 
         return SyncService(
             connectors=connectors,
@@ -302,7 +311,19 @@ class Container:
             record_snapshot=record_snapshot,
             sync_run_repository=self._sync_run_repository,
             json_sink=json_sink,
+            connector_registry=self.connector_registry,
+            connector_ids=connector_ids,
+            configuration_ids=configuration_ids,
+            tenant_id=self._tenant_id,
         )
+
+    async def encrypt_connector_token(self, token: str) -> str:
+        """``connector.connector_password``: the same AES-GCM wrap the raw data keys use, under the tenant's own
+        KEK, never the token in plain text. ``"<kek_id>:<base64 of nonce+ciphertext>"``."""
+        import base64
+
+        wrapped, kek_id = await self._key_store.wrap(self._tenant_id, token.encode("utf-8"))
+        return f"{kek_id}:{base64.b64encode(wrapped).decode('ascii')}"
 
     def source_overview(self) -> list[dict[str, Any]]:
         """For every source: whether the admin selected it, whether it is running, its scopes, and why it is not."""

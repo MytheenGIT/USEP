@@ -296,7 +296,7 @@ CORS is enabled for the origins in `USEP_INGESTION_CORS_ORIGINS` (default: `http
 | GET | `/results/{source}/{run_id}` | Full saved run, including `documents` |
 
 `source` is one of the connectors registered in `container.py` (currently `ado`, `jira`, `gitlab`,
-`confluence`, `figma`, `github`, `servicenow`). A sync result has `run_id`, `status`
+`confluence`, `figma`, `github`, `servicenow`). A sync result has `connector_activity_id`, `status`
 (`success`, `partial`, `failed`), `cursors` (scope to cursor), `skipped_scopes`, `object_errors`
 and `errors`. Every document keeps its provenance fields (`source`, `source_type`, `source_object_id`,
 `source_url`, `retrieved_at`, `scope`, `source_version`, `content_hash`, `acl`, `raw_payload`) plus

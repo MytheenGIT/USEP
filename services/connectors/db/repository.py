@@ -25,7 +25,7 @@ class SyncRunRepository:
                     started_at=result.started_at,
                     finished_at=result.finished_at,
                     documents_count=result.documents_count,
-                    run_id=result.run_id or None,
+                    connector_activity_id=result.connector_activity_id or None,
                     cursor=json.dumps(result.cursors, sort_keys=True),
                     errors=result.errors,
                 )

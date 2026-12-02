@@ -46,7 +46,7 @@ def _ref(row: RawObjectRow) -> RawObjectRef:
         scope_id=row.scope_id,
         object_key=row.object_key,
         byte_size=row.byte_size,
-        run_id=row.run_id,
+        connector_activity_id=row.connector_activity_id,
         imported_at=_utc(row.imported_at),  # type: ignore[arg-type]
         published_at=_utc(row.published_at),
         wrapped_dek=row.wrapped_dek,
@@ -86,7 +86,7 @@ class SqlRawIndex:
                 .values(
                     tenant_id=ref.tenant_id, source=ref.source, object_type=ref.object_type,
                     object_id=ref.object_id, content_hash=ref.content_hash, scope_id=ref.scope_id,
-                    object_key=ref.object_key, byte_size=ref.byte_size, run_id=ref.run_id,
+                    object_key=ref.object_key, byte_size=ref.byte_size, connector_activity_id=ref.connector_activity_id,
                     imported_at=ref.imported_at, published_at=ref.published_at,
                     wrapped_dek=ref.wrapped_dek, kek_id=ref.kek_id,
                 )
@@ -231,7 +231,7 @@ def _canonical(value: Any) -> str:
 class SqlAuditWriter:
     """``AuditPort`` into the append-only ``audit_event`` table, hash-chained within one trace.
 
-    Bind one instance to a run (``trace_id=run_id``) so every event of that run is chained in order.
+    Bind one instance to a run (``trace_id=connector_activity_id``) so every event of that run is chained in order.
     """
 
     def __init__(
@@ -313,12 +313,12 @@ class SqlRunSnapshots:
         self._sf = session_factory
         self._tenant_id = tenant_id
 
-    async def record(self, run_id: UUID, source: str, config: dict[str, Any]) -> None:
+    async def record(self, connector_activity_id: UUID, source: str, config: dict[str, Any]) -> None:
         safe = json.loads(_canonical(_without_secrets(config)))
         async with self._sf() as session:
             session.add(
                 RunSnapshotRow(
-                    run_id=run_id, tenant_id=self._tenant_id, source=source, taken_at=datetime.now(UTC),
+                    connector_activity_id=connector_activity_id, tenant_id=self._tenant_id, source=source, taken_at=datetime.now(UTC),
                     config=safe, config_hash=hashlib.sha256(_canonical(safe).encode()).hexdigest(),
                 )
             )

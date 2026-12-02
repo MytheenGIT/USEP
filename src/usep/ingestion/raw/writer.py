@@ -7,7 +7,7 @@ event). The caller passes them in `raw_payload["_usep"]`:
 `extracted_at` and `acl` (the source's permission attributes), which go on the published event
 and not into the stored object. This key is stripped
 before canonicalizing/hashing, so a metadata-only change never bumps the content
-hash. `tenant_id` and `run_id` are bound at construction, not passed per call.
+hash. `tenant_id` and `connector_activity_id` are bound at construction, not passed per call.
 """
 
 from __future__ import annotations
@@ -87,7 +87,7 @@ class RawPayloadWriter:
         audit: AuditPort,
         clock: Clock,
         tenant_id: uuid.UUID,
-        run_id: uuid.UUID,
+        connector_activity_id: uuid.UUID,
         detector: Callable[[str], DetectionResult] = _default_detect,
     ) -> None:
         self._raw_index = raw_index
@@ -98,8 +98,12 @@ class RawPayloadWriter:
         self._audit = audit
         self._clock = clock
         self._tenant_id = tenant_id
-        self._run_id = run_id
+        self._connector_activity_id = connector_activity_id
         self._detect = detector
+        # shortcut: a per-run total for connector_activity_size/hash_key (db/connector_registry.py), not a
+        # per-object breakdown; upgrade when that table needs the real figures.
+        self.bytes_written = 0
+        self.last_object_key: str | None = None
 
     async def write(self, source: str, source_object_id: str, raw_payload: dict[str, Any]) -> WriteResult:
         """Returns a `WriteResult` (written, skipped_unchanged, quarantined or failed);
@@ -163,7 +167,7 @@ class RawPayloadWriter:
         envelope: dict[str, Any],
     ) -> WriteResult:
         tenant_id = self._tenant_id
-        run_id = self._run_id
+        connector_activity_id = self._connector_activity_id
 
         # Steps 1-2: canonicalize, hash.
         try:
@@ -188,6 +192,7 @@ class RawPayloadWriter:
             )
             return WriteResult(Outcome.QUARANTINED, reason="Q-SCHEMA")
         digest = content_hash(canonical)
+        self.bytes_written += len(canonical)
 
         # Step 3: sensitive scan before any write or publish.
         detection = self._detect(payload_text(raw_payload))
@@ -224,9 +229,11 @@ class RawPayloadWriter:
                     details={"object_id": object_id},
                 )
             )
+            self.last_object_key = ref.object_key
             return WriteResult(Outcome.SKIPPED_UNCHANGED, object_key=ref.object_key)
 
         key = object_key(tenant_id, source, scope_id, object_type, object_id, digest)
+        self.last_object_key = key
 
         aad = key.encode("utf-8") + str(tenant_id).encode("utf-8")
         just_inserted = False
@@ -245,7 +252,7 @@ class RawPayloadWriter:
                 scope_id=scope_id,
                 object_key=key,
                 byte_size=len(canonical),
-                run_id=run_id,
+                connector_activity_id=connector_activity_id,
                 imported_at=now,
                 published_at=None,
                 wrapped_dek=wrapped_dek,
@@ -278,7 +285,7 @@ class RawPayloadWriter:
             object_id=object_id,
             object_key=key,
             content_hash=digest,
-            run_id=run_id,
+            connector_activity_id=connector_activity_id,
             checkpoint=checkpoint,
             source_version=envelope.get("source_version"),
             extracted_at=envelope.get("extracted_at"),
