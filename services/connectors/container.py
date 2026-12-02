@@ -13,6 +13,8 @@ from typing import Any
 
 import structlog
 
+from ado.client import AdoClient
+from ado.connector import AdoConnector
 from confluence.client import ConfluenceClient
 from figma.client import FigmaClient
 from github.client import GitHubClient
@@ -27,6 +29,7 @@ from figma.connector import FigmaConnector
 from gitlab.connector import GitLabConnector
 from jira.connector import JiraConnector, build_scopes
 from db.base import create_engine, create_session_factory, create_tables
+from db.erd_store import seed_lookups
 from db.repository import SyncRunRepository
 from common.binary_store import LocalBinaryStore
 from common.json_file_sink import JsonFileSink
@@ -89,7 +92,8 @@ class Container:
         engine = create_engine(settings.database_url)
         self._engine = engine
         session_factory = create_session_factory(engine)
-        self.sync_run_repository = SyncRunRepository(session_factory)
+        self._session_factory = session_factory
+        self.sync_run_repository = SyncRunRepository(session_factory, tenant_id)
 
         clock = SystemClock()
         limiter = RateLimiter(clock, backfill_fraction=0.5)  # LLD 4.3: backfill lane gets half the live rate
@@ -314,6 +318,7 @@ class Container:
 
     async def init_db(self) -> None:
         await create_tables(self._engine)
+        await seed_lookups(self._session_factory)
 
     async def aclose(self) -> None:
         for client in self._clients:

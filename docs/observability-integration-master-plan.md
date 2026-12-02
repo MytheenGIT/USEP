@@ -59,8 +59,8 @@ services/connectors -> Postgres (ingestion database)
 | 2 | Compose passes the endpoint and `DEPLOY_ENV` to the connectors container (off by default) | Done |
 | 3 | Connectors unit tests (234, including 2 telemetry tests) | Pass |
 | 4 | Collector to S3: three `awss3` exporters, OTLP JSON, gzip, hourly partitions | Config done. Fixed: `marshaler` was inside `s3uploader`; now at exporter level |
-| 5 | Local S3 for development | Script done: `observability/tools/local_s3.py`, run with `~/.usep-local-s3/bin/python` |
-| 6 | Collector to local S3 (end-to-end) | Config done (`observability/config/otel-collector.local.yaml`). **Blocked**; see section 8 |
+| 5 | Local S3 for development | Done. `local_s3.py` runs in container `usep-local-s3`, bucket and 90-day lifecycle applied |
+| 6 | Collector to local S3 (end-to-end): traces, logs and metrics stored and checked | Done. S3 and the collector run on a private Docker network with no host exposure; see section 8 |
 | 7 | Postgres `usep_observability` with `metric_daily` | Done. Audit table removed |
 | 8 | Real AWS: create the bucket, set the keys, apply the lifecycle | Not started. Needs your AWS access |
 | 9 | Audit removal from observability | Done (code, tests, jobs, alerts, runbook, local database table). Ingestion audit kept |
@@ -177,25 +177,54 @@ Also open: `Schedule_Type` lists FULL DATA INGESTION. The code has delta (the cu
 
 ---
 
-## 8. Blocked: end-to-end test to local S3
+## 8. Local end-to-end setup (done)
 
-The collector runs in a Docker container. To reach the local S3 server on this Mac, the server must listen on every interface (`--host 0.0.0.0`). I tried that, and the action was blocked, because it exposes an S3 endpoint with no real auth to the whole network. I did not look for another route.
+The collector and local S3 run in containers on the private network `usep-telemetry`, created with `--internal` (no route to the internet). S3 is not published to the host. The collector publishes its OTLP ports on `127.0.0.1` only.
 
-Options, for you to choose:
-- Allow `--host 0.0.0.0` for a short test, then restart the server on `127.0.0.1`.
-- Run the local S3 server inside a Docker network that is not published to the host.
-- Test against your AWS dev bucket (step 8).
+Commands, in order (run from the repo root):
 
-**Port note:** port 4317 is used by `usep-observability-poc-otel-collector-1`, which has run for two days on the old config. An `ssh` process also forwards that port. The test collector runs on 14317 and 14318. Stop it with `docker rm -f usep-otel-local`.
+```bash
+# 1. Wheels for the container architecture, downloaded with the Mac's trusted pip
+ARCH=$(docker info --format '{{.Architecture}}')   # aarch64 here
+~/.usep-local-s3/bin/pip download -d /tmp/s3wheels --only-binary=:all: --python-version 3.12 \
+  --platform manylinux2014_aarch64 --platform manylinux_2_17_aarch64 --platform manylinux_2_28_aarch64 \
+  --platform any "moto[server]>=5.0" boto3 pyyaml
+
+# 2. Image with those wheels (no network needed at build time)
+docker build -t usep-local-s3:dev <folder containing Dockerfile and wheels/>
+
+# 3. Private network, S3, and the collector on it
+docker network create --internal usep-telemetry
+docker run -d --name usep-local-s3 --network usep-telemetry \
+  -v "$PWD/observability:/app/observability:ro" usep-local-s3:dev \
+  python /app/observability/tools/local_s3.py --host 0.0.0.0
+docker network connect usep-telemetry usep-otel-local   # collector with observability/config/otel-collector.local.yaml
+docker restart usep-otel-local
+
+# 4. Send test telemetry from the Mac (connectors' setup), then list the bucket
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:14317 DEPLOY_ENV=poc .venv/bin/python <test script>
+
+# 5. Apply the 90-day lifecycle rules to the local bucket
+docker exec -e AWS_ENDPOINT_URL=http://127.0.0.1:4566 -e AWS_ACCESS_KEY_ID=test -e AWS_SECRET_ACCESS_KEY=test \
+  -e AWS_DEFAULT_REGION=ap-south-1 usep-local-s3 python /app/observability/tools/apply_s3_lifecycle.py
+```
+
+Result: 3 objects in `observability/otel/{traces,logs,metrics}/year=2026/month=12/day=02/hour=10/`. Both traces were kept (one commit-tier, one with an error). The log line has the allow-listed fields. The lifecycle rules are 90 days per prefix.
+
+Known gaps from this run:
+- The collector also writes metrics to Prometheus, which is not running on this network. Those writes fail. S3 is unaffected.
+- The log records also carry `code.file.path`, `code.function.name` and `code.line.number`, added by the OpenTelemetry logging handler. They are not in the allow-list. They contain no secrets, but they go beyond the spec.
+- The `usep.tier` commit rule only applies to spans that set it; the connectors code does not set it yet.
+
+Real AWS (step 8 below) still needs your AWS access.
 
 ---
 
 ## 9. Next steps
 
 1. Decide D3 to D6.
-2. Choose an option for the end-to-end test in section 8.
-3. Create the real AWS dev bucket and keys, then run `apply_s3_lifecycle.py`.
-4. Ingestion model changes in section 6.5, after the decisions.
+2. Create the real AWS dev bucket and keys, then run `apply_s3_lifecycle.py` against AWS.
+3. Ingestion model changes in section 6.5, after the decisions.
 
 ---
 
@@ -208,10 +237,10 @@ psql -d usep_observability -c "\dt"
 psql -d usep_observability -c "select day, metric, value from metric_daily order by day desc limit 20"
 ```
 
-### S3, local (while `local_s3.py` is running)
+### S3, local (inside the container; S3 is not published to the host)
 
 ```bash
-~/.usep-local-s3/bin/python -c "import boto3; s3=boto3.client('s3', endpoint_url='http://127.0.0.1:4566', region_name='ap-south-1', aws_access_key_id='test', aws_secret_access_key='test'); [print(o['Key'], o['Size']) for o in s3.list_objects_v2(Bucket='usep-observability-telemetry').get('Contents', [])]"
+docker exec usep-local-s3 python -c "import boto3; s3=boto3.client('s3', endpoint_url='http://127.0.0.1:4566', region_name='ap-south-1', aws_access_key_id='test', aws_secret_access_key='test'); [print(o['Key'], o['Size']) for o in s3.list_objects_v2(Bucket='usep-observability-telemetry').get('Contents', [])]"
 ```
 
 ### S3, AWS (after step 3)

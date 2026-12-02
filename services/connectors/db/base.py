@@ -19,6 +19,7 @@ def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSessi
 
 async def create_tables(engine: AsyncEngine) -> None:
     """Create this service's own bookkeeping tables if missing (no migrations tool yet)."""
+    import db.erd_models  # noqa: F401  -- the ERD tables
     import db.models  # noqa: F401  -- registers the models on Base.metadata
 
     async with engine.begin() as conn:

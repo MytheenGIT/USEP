@@ -1,5 +1,5 @@
 # LOCAL TEST ONLY: same pipelines as otel-collector.yaml, with the S3 exporters pointed at the local
-# S3 endpoint from observability/tools/local_s3.py (host.docker.internal:4566). Do not deploy this file.
+# S3 endpoint from observability/tools/local_s3.py (usep-local-s3:4566). Do not deploy this file.
 # OpenTelemetry Collector (C-17, HLD 16). Same file for PoC (one gateway) and pilot (gateway behind agents).
 # Restricted attributes are dropped here; see USEP_Observability section 10.
 # Storage: logs, traces and metrics are written to S3 as OTLP JSON (gzip, hourly partitions). Metrics are also
@@ -55,7 +55,7 @@ exporters:
       s3_bucket: usep-observability-telemetry
       s3_prefix: observability/otel/logs
       s3_partition: hour
-      endpoint: http://host.docker.internal:4566
+      endpoint: http://usep-local-s3:4566
       s3_force_path_style: true
       disable_ssl: true
       compression: gzip
@@ -66,7 +66,7 @@ exporters:
       s3_bucket: usep-observability-telemetry
       s3_prefix: observability/otel/traces
       s3_partition: hour
-      endpoint: http://host.docker.internal:4566
+      endpoint: http://usep-local-s3:4566
       s3_force_path_style: true
       disable_ssl: true
       compression: gzip
@@ -77,7 +77,7 @@ exporters:
       s3_bucket: usep-observability-telemetry
       s3_prefix: observability/otel/metrics
       s3_partition: hour
-      endpoint: http://host.docker.internal:4566
+      endpoint: http://usep-local-s3:4566
       s3_force_path_style: true
       disable_ssl: true
       compression: gzip

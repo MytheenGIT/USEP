@@ -24,10 +24,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--bucket", default="usep-observability-telemetry")
     parser.add_argument("--port", type=int, default=4566)
+    # Default is this machine only. Inside a container on a private network, pass 0.0.0.0 so other containers can reach it.
+    parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--region", default="ap-south-1")
     args = parser.parse_args(argv)
 
-    server = ThreadedMotoServer(ip_address="127.0.0.1", port=args.port, verbose=False)
+    server = ThreadedMotoServer(ip_address=args.host, port=args.port, verbose=False)
     server.start()
     endpoint = f"http://127.0.0.1:{args.port}"
     s3 = boto3.client(
