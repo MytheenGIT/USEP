@@ -109,3 +109,15 @@ def test_only_the_telemetry_module_imports_an_otlp_exporter() -> None:
         if path.name != "telemetry.py" and "opentelemetry.exporter" in path.read_text()
     ]
     assert offenders == []
+
+
+def test_a_bad_log_call_never_raises_into_the_caller() -> None:
+    import logging
+
+    from opentelemetry.sdk._logs import LoggerProvider
+
+    from usep.observability.telemetry import RedactingLoggingHandler
+
+    handler = RedactingLoggingHandler(logger_provider=LoggerProvider())
+    record = logging.LogRecord("usep", logging.INFO, __file__, 1, "batch %s of %s", ("3",), None)
+    handler.emit(record)  # mismatched format arguments: must report, not raise

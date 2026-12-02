@@ -77,9 +77,12 @@ class RedactingLoggingHandler(LoggingHandler):
     """OTLP log handler that sends a redacted copy, so other handlers still see the original record."""
 
     def emit(self, record: logging.LogRecord) -> None:
-        copy = _otlp_copy(record)
-        if OtlpRedaction().filter(copy):
-            super().emit(copy)
+        try:
+            copy = _otlp_copy(record)
+            if OtlpRedaction().filter(copy):
+                super().emit(copy)
+        except Exception:  # a bad log call or an export problem must never break the caller (HLD 10)
+            self.handleError(record)
 
 
 def _otlp_copy(record: logging.LogRecord) -> logging.LogRecord:

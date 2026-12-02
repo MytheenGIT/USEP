@@ -42,3 +42,16 @@ def test_the_collector_writes_to_s3_and_not_to_loki_or_tempo() -> None:
             f"observability/otel/{signal}"
         )
     assert "tempo" not in text.lower() and "loki" not in text.lower()
+
+
+def test_applying_retention_keeps_the_buckets_other_rules() -> None:
+    tool = _tool()
+    existing = {"Rules": [
+        {"ID": "abort-multipart", "Filter": {"Prefix": ""}, "Status": "Enabled", "AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 7}},
+        {"ID": "expire-logs", "Filter": {"Prefix": "old/"}, "Status": "Enabled", "Expiration": {"Days": 30}},
+    ]}
+    new = {"Rules": [{"ID": "expire-traces", "Filter": {"Prefix": "observability/otel/traces/"}, "Status": "Enabled", "Expiration": {"Days": 90}}]}
+
+    merged = tool.merged_rules(existing, new)["Rules"]
+
+    assert [r["ID"] for r in merged] == ["abort-multipart", "expire-traces"]

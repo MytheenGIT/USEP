@@ -33,6 +33,12 @@ def lifecycle_rules(config: dict[str, Any]) -> dict[str, Any]:
     return {"Rules": rules}
 
 
+def merged_rules(existing: dict | None, new: dict) -> dict:
+    """The bucket's other lifecycle rules, kept, plus the telemetry rules. Only rules named expire-* are replaced."""
+    kept = [r for r in (existing or {}).get("Rules", []) if not str(r.get("ID", "")).startswith("expire-")]
+    return {"Rules": kept + new["Rules"]}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dry-run", action="store_true", help="print the lifecycle rules and exit")
@@ -43,9 +49,17 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(lifecycle, indent=2))  # noqa: T201
         return 0
     import boto3
+    from botocore.exceptions import ClientError
 
-    boto3.client("s3", region_name=config["region"]).put_bucket_lifecycle_configuration(
-        Bucket=config["bucket"], LifecycleConfiguration=lifecycle
+    s3 = boto3.client("s3", region_name=config["region"])
+    try:
+        existing = s3.get_bucket_lifecycle_configuration(Bucket=config["bucket"])
+    except ClientError as exc:
+        if exc.response["Error"]["Code"] != "NoSuchLifecycleConfiguration":
+            raise
+        existing = None
+    s3.put_bucket_lifecycle_configuration(
+        Bucket=config["bucket"], LifecycleConfiguration=merged_rules(existing, lifecycle)
     )
     print(f"lifecycle applied to {config['bucket']}: {config['retention_days']} days")  # noqa: T201
     return 0
