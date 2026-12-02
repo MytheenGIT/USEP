@@ -1,6 +1,6 @@
 # Run the observability stack locally (Rancher Desktop)
 
-Everything runs on your Mac: the PoC stack in containers, the audit jobs on the local Kubernetes cluster, and
+Everything runs on your Mac: the PoC stack in containers, the metric rollup job on the local Kubernetes cluster, and
 the ServiceNow stand-in as a host process. Nothing leaves the machine.
 
 ## 0. Rancher Desktop settings (once)
@@ -94,7 +94,7 @@ All URLs are on `localhost`. Every port is bound to 127.0.0.1 only.
 | **ServiceNow bridge** | http://localhost:8088 | bearer token (`secrets/bridge_token`) | `POST /page` and `POST /ticket`, called by Alertmanager; 401 without the token |
 | **ServiceNow stand-in** | http://localhost:8099/incidents | none | JSON list of the incidents the bridge created |
 | OTLP intake (your apps) | `localhost:4317` (gRPC), `localhost:4318` (HTTP) | none | Send traces, metrics and logs here |
-| Postgres audit store (test) | `127.0.0.1:55432`, database `usep_audit`, user `postgres` | password `usep-test-only` | Test data only |
+| Postgres (test) | `127.0.0.1:55432`, database `usep_observability`, user `postgres` | password `usep-test-only` | Test data only |
 
 Grafana's admin password is in `platform-iac/profiles/poc/secrets/grafana_admin_password`. Do not paste it
 into a ticket or a chat.
@@ -118,7 +118,7 @@ docker run --rm -v "$PWD/observability/prometheus:/rules:ro" --entrypoint promto
 .venv/bin/python -m pytest tests/unit/observability -q
 
 # Integration tests (need the test database from the next block):
-USEP_TEST_POSTGRES_DSN=postgresql://postgres:usep-test-only@127.0.0.1:55432/usep_audit .venv/bin/python -m pytest tests/integration -q
+USEP_TEST_POSTGRES_DSN=postgresql://postgres:usep-test-only@127.0.0.1:55432/usep_observability .venv/bin/python -m pytest tests/integration -q
 ```
 
 Do not put `#` comments at the end of a command line: zsh (the default macOS shell) passes them to the program as
@@ -127,30 +127,21 @@ arguments, which breaks promtool and others. Keep comments on their own lines, a
 The Postgres test database is a throwaway container. Start it if it exists, or create it once:
 
 ```bash
-docker start usep-audit-test || docker run -d --name usep-audit-test -e POSTGRES_PASSWORD=usep-test-only -e POSTGRES_DB=usep_audit -p 127.0.0.1:55432:5432 postgres:16
+docker start usep-observability-test || docker run -d --name usep-observability-test -e POSTGRES_PASSWORD=usep-test-only -e POSTGRES_DB=usep_observability -p 127.0.0.1:55432:5432 postgres:16
 ```
 
-## 7. Run the audit jobs on the local Kubernetes cluster
+## 7. Run the metric rollup on the local Kubernetes cluster
 
 ```bash
 kubectl apply -k platform-iac/jobs
-kubectl -n usep-observability create secret generic usep-audit-secrets \
-  --from-literal=USEP_AUDIT_DSN='postgresql://postgres:usep-test-only@host.rancher-desktop.internal:55432/usep_audit' \
-  --from-literal=USEP_CHECKPOINT_KEY="$(openssl rand -hex 32)"
-# Replace REPLACE-WITH-TENANT-UUID with a real tenant id that has audit records (the test tenant is
-# 94f537f1-34dd-4560-8bb6-af4d5103a195). The job fails at once on the placeholder, which is the correct behaviour.
-kubectl -n usep-observability patch configmap usep-observability-config -p '{"data":{"USEP_TENANT_ID":"REPLACE-WITH-TENANT-UUID"}}'
-kubectl -n usep-observability create job checkpoint-now --from=cronjob/usep-audit-checkpoint
-kubectl -n usep-observability wait --for=condition=complete job/checkpoint-now --timeout=120s
-kubectl -n usep-observability create job verify-now --from=cronjob/usep-audit-verify
-kubectl -n usep-observability wait --for=condition=complete job/verify-now --timeout=120s
-kubectl -n usep-observability logs job/verify-now
+kubectl -n usep-observability create secret generic usep-observability-secrets \
+  --from-literal=USEP_OBSERVABILITY_DSN='postgresql://postgres:usep-test-only@host.rancher-desktop.internal:55432/usep_observability'
+kubectl -n usep-observability create job rollup-now --from=cronjob/usep-metric-rollup
+kubectl -n usep-observability wait --for=condition=complete job/rollup-now --timeout=120s
+kubectl -n usep-observability logs job/rollup-now
 ```
 
-Running `kubectl apply -k platform-iac/jobs` again resets `USEP_TENANT_ID` to the placeholder, so set the tenant again after each apply.
-
-The schedules are 01:00 UTC for the checkpoint and 02:00 UTC for the verify. The `*-now` jobs run them on
-demand. The secret holds the database URL and the checkpoint key, so do not put either in a file in the repo.
+The schedule is `30 0 * * *` (UTC). `rollup-now` runs the job on demand. The secret holds the database URL, so do not put it in a file in the repo.
 
 To stop everything: `docker compose -f platform-iac/profiles/poc/docker-compose.yml down`, and
 `kubectl delete -k platform-iac/jobs` for the jobs.
@@ -166,5 +157,5 @@ To stop everything: `docker compose -f platform-iac/profiles/poc/docker-compose.
 | Loki or Tempo not ready | Wait 30 seconds after `up`. |
 | Kubernetes pod cannot reach Postgres | Use `host.rancher-desktop.internal`, not `localhost`. |
 | Job pod shows `Error`, log says `invalid UUID value` | The tenant placeholder was not replaced (section 7). Patch the ConfigMap, delete the failed job, and create it again. |
-| `docker run` says the name `usep-audit-test` is in use | The container exists. Use `docker start usep-audit-test`. |
-| `kubectl create secret` says it already exists | The secret is there already. Keep it, or `kubectl -n usep-observability delete secret usep-audit-secrets` and create it again. |
+| `docker run` says the name `usep-observability-test` is in use | The container exists. Use `docker start usep-observability-test`. |
+| `kubectl create secret` says it already exists | The secret is there already. Keep it, or `kubectl -n usep-observability delete secret usep-observability-secrets` and create it again. |

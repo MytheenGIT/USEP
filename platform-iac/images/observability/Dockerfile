@@ -1,4 +1,4 @@
-# Image for the observability services and jobs: the ServiceNow bridge and the audit checkpoint and verify commands.
+# Image for the observability services and jobs: the ServiceNow bridge and the metric rollup.
 # Build from the repository root:
 #   docker build -f platform-iac/images/observability/Dockerfile -t usep-observability:0.1.0 .
 # Behind a TLS-inspecting proxy, pass the CA bundle as a build secret (it is not stored in any layer):

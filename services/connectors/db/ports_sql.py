@@ -11,17 +11,17 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from db.models import AuditEventRow, CursorRow, QuarantineRow, RawObjectRow, RunSnapshotRow
 from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from db.models import AuditEventRow, CursorRow, QuarantineRow, RawObjectRow, RunSnapshotRow
 from usep.core.ids import new_id
+from usep.ingestion.audit_screen import stored_details
 from usep.ingestion.domain.events import QuarantineRecord
 from usep.ingestion.domain.raw_object import RawObjectRef
 from usep.ingestion.ports.audit import AuditEvent
-from usep.observability.audit import stored_details
 
 SessionFactory = async_sessionmaker[AsyncSession]
 
@@ -204,7 +204,7 @@ class SqlAuditWriter:
         return self._last_hash
 
     async def record(self, event: AuditEvent) -> None:
-        details = json.loads(_canonical(stored_details(event, str(self._tenant_id))))  # anything that is not plain JSON becomes its string form
+        details = json.loads(_canonical(stored_details(event)))  # anything that is not plain JSON becomes its string form
         row_id = new_id()
         async with self._lock, self._sf() as session:
             prev = await self._previous_hash(session)

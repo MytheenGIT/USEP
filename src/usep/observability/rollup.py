@@ -109,7 +109,7 @@ async def run(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Roll up yesterday (UTC) unless --day is given. Reads USEP_AUDIT_DSN and PROMETHEUS_URL."""
+    """Roll up yesterday (UTC) unless --day is given. Reads USEP_OBSERVABILITY_DSN and PROMETHEUS_URL."""
     import argparse
     import asyncio
     import os
@@ -120,9 +120,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     today = dt.datetime.now(dt.UTC).date()
     day = args.day or today - dt.timedelta(days=1)
-    dsn = os.environ.get("USEP_AUDIT_DSN", "")
+    dsn = os.environ.get("USEP_OBSERVABILITY_DSN", "")
     if not dsn:
-        print("configuration error: USEP_AUDIT_DSN is not set")  # noqa: T201
+        print("configuration error: USEP_OBSERVABILITY_DSN is not set")  # noqa: T201
         return 2
     counts = asyncio.run(run(os.environ.get("PROMETHEUS_URL", "http://localhost:9090"), dsn, day, today))
     print(f"rolled up {day}: stored {counts['stored']}, purged {counts['purged']}")  # noqa: T201

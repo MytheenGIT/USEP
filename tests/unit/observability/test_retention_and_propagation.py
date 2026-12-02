@@ -10,10 +10,6 @@ from usep.observability.retention import RetentionClass, is_expired
 NOW = dt.datetime(2026, 11, 29, tzinfo=dt.UTC)
 
 
-def test_audit_is_never_expired_by_the_retention_job() -> None:
-    assert not is_expired(RetentionClass.AUDIT, NOW - dt.timedelta(days=10_000), NOW)
-
-
 def test_quarantined_records_expire_at_thirty_days() -> None:
     assert not is_expired(RetentionClass.QUARANTINE, NOW - dt.timedelta(days=29), NOW)
     assert is_expired(RetentionClass.QUARANTINE, NOW - dt.timedelta(days=30), NOW)

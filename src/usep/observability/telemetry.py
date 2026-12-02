@@ -83,7 +83,7 @@ class RedactingLoggingHandler(LoggingHandler):
 
 
 def _otlp_copy(record: logging.LogRecord) -> logging.LogRecord:
-    """A copy of `record` carrying the bound context ids, so Loki can join on tenant_id and run_id."""
+    """A copy of `record` carrying the bound context ids, so S3 log lines join on tenant_id and run_id."""
     copy = logging.makeLogRecord(dict(vars(record)))
     for key, value in context.current().items():
         copy.__dict__.setdefault(key, value)
@@ -115,7 +115,7 @@ def setup(*, service: str, version: str, component: str, environment: str) -> Ca
     trace.set_tracer_provider(tracer_provider)
     metrics.set_meter_provider(meter_provider)
     set_logger_provider(logger_provider)
-    # Logs reach the collector with the trace context, so Loki and Tempo can be joined (section 5.2).
+    # Logs reach the collector with the trace context, so S3 logs and traces can be joined (section 5.2).
     logging.getLogger().addHandler(RedactingLoggingHandler(logger_provider=logger_provider))
 
     def shutdown() -> None:

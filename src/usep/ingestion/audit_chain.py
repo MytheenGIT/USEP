@@ -13,8 +13,8 @@ from typing import Any
 from uuid import UUID
 
 from usep.core.ids import new_id
+from usep.ingestion.audit_screen import stored_details
 from usep.ingestion.ports.audit import AuditEvent
-from usep.observability.audit import stored_details
 
 
 def canonical(value: Any) -> str:
@@ -34,7 +34,7 @@ def seal(
         "action": event.action,
         "status": event.status,
         "details": json.loads(
-            canonical(stored_details(event, str(tenant_id)))
+            canonical(stored_details(event))
         ),  # anything that is not plain JSON becomes its string form
         "app_version": app_version,
     }

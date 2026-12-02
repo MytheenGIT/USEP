@@ -30,4 +30,3 @@ Services send OTLP to `localhost:4317` (gRPC) or `localhost:4318` (HTTP).
 - The image tags are pinned but have not been pulled here. Check each one in its registry on first run.
 - Nothing has been loaded into Prometheus or the Collector from this machine. Run
   `observability/tools/check_observability.py` for the config checks.
-- Grafana's `$${__value.raw}` escape in the Loki derived field must be checked in Grafana.

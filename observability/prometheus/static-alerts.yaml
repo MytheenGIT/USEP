@@ -3,14 +3,6 @@
 groups:
   - name: usep-static
     rules:
-      - alert: AuditWriteFailure  # OB-10, LLD 8.3
-        expr: sum(increase(usep_audit_write_failures_total[5m])) > 0  # PROPOSED metric
-        labels: { severity: sev1 }
-        annotations: { summary: "Audit write failed, or an audit location is unavailable", runbook_url: "runbooks/observability.md#audit-write-failure" }
-      - alert: AuditChainMismatch  # LLD 2.8, proposed
-        expr: sum(increase(usep_audit_chain_verify_failures_total[1h])) > 0  # PROPOSED metric
-        labels: { severity: sev1 }
-        annotations: { summary: "Audit verify job found a chain or checkpoint break", runbook_url: "runbooks/observability.md#audit-chain-mismatch" }
       - alert: EvidenceStoreUnavailable  # HLD 10 Table 22
         expr: max(usep_evidence_store_up) == 0  # PROPOSED metric
         labels: { severity: sev2 }

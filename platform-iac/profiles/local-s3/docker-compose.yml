@@ -1,0 +1,20 @@
+# Local S3 for development (SeaweedFS, Apache-2.0, no account needed). S3 API on localhost:8333.
+# Developer machine only. Production writes to the real bucket in observability/config/telemetry-storage.yaml.
+# The S3 identity lives in ./secrets/s3.json, generated locally and git-ignored.
+name: usep-local-s3
+
+services:
+  seaweedfs:
+    image: chrislusf/seaweedfs:latest
+    command: ["server", "-s3", "-dir=/data", "-s3.port=8333", "-s3.config=/etc/seaweedfs/s3.json", "-filer"]
+    volumes:
+      - ./secrets/s3.json:/etc/seaweedfs/s3.json:ro
+      - seaweed-data:/data
+    ports:
+      - "127.0.0.1:8333:8333"   # S3 API (collector and DBeaver)
+      - "127.0.0.1:9333:9333"   # SeaweedFS master UI
+      - "127.0.0.1:8888:8888"   # filer web UI: browse buckets and files
+    restart: unless-stopped
+
+volumes:
+  seaweed-data:

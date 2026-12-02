@@ -29,6 +29,9 @@ services:
     environment:
       USEP_INGESTION_DATABASE_URL: postgresql+asyncpg://usep:usep@postgres:5432/usep_ingestion
       USEP_INGESTION_OUTPUT_DIR: /app/output
+      # Telemetry is off unless this is set. Docker Desktop reaches the host's collector (127.0.0.1:4317) as host.docker.internal.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      DEPLOY_ENV: ${DEPLOY_ENV:-poc}
     ports:
       - "8000:8000"
     volumes:

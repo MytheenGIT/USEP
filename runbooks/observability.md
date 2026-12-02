@@ -6,7 +6,7 @@ Sev 1 and 2 page the on-call; sev 3 and 4 open a ticket (see `observability/aler
 
 ## Context API availability fast burn
 - **Fired:** error ratio over 1h and 5m is above 14.4x the 0.1% budget (sev1).
-- **Check:** `usep:context_api_error_ratio:5m` in Prometheus; the trace of a failed request in Tempo (filter on `usep.tier`); the log lines for the same `trace_id` in Loki.
+- **Check:** `usep:context_api_error_ratio:5m` in Prometheus; the trace of a failed request in S3 under `observability/otel/traces/` (filter on `usep.tier`); the log lines for the same `trace_id` under `observability/otel/logs/`.
 - **Stop the damage:** roll back the last context-engine deploy from Argo CD; if it is a dependency, fail fast on it.
 - **Escalate:** platform on-call; open a Sev 1 review within five business days.
 
@@ -38,16 +38,6 @@ Sev 1 and 2 page the on-call; sev 3 and 4 open a ticket (see `observability/aler
 
 ## Harness runtime slow leak
 - **Fired:** 1x over 3d (sev4, ticket).
-
-## Audit write failure
-- **Fired:** an audit write failed, or one of the two audit locations is unavailable (sev1).
-- **Meaning:** commit-class actions do not run while audit is down (OB-10). Advisory answers continue.
-- **Check:** the audit store (Postgres) and the WORM bucket; the audit writer's logs for the error type.
-- **Escalate:** governance lead at once.
-
-## Audit chain mismatch
-- **Fired:** the verify job found a chain break or a checkpoint mismatch (sev1).
-- **Action:** freeze writes for the tenant, keep the evidence, and escalate to governance. Do not repair records in place (they are append-only).
 
 ## Evidence store unavailable
 - **Fired:** the evidence store is down; commit-class actions stop (sev2). Advisory answers continue.

@@ -1,4 +1,4 @@
-"""Identifiers bound once per unit of work and read by every log line, span and audit record."""
+"""Identifiers bound once per unit of work and read by every log line and span."""
 
 from __future__ import annotations
 

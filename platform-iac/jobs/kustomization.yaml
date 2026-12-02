@@ -3,8 +3,6 @@ kind: Kustomization
 namespace: usep-observability
 resources:
   - 00-namespace-and-config.yaml
-  - 10-audit-checkpoint.yaml
-  - 20-audit-verify.yaml
   - 30-metric-rollup.yaml
 images:
   # Registry: GitHub Container Registry, next to the repository (decision 16). Release tags are immutable; the

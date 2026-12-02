@@ -1,5 +1,9 @@
 # OpenTelemetry Collector (C-17, HLD 16). Same file for PoC (one gateway) and pilot (gateway behind agents).
-# Restricted attributes are dropped here; see USEP_Observability section 10. Vendor swap: change exporters only.
+# Restricted attributes are dropped here; see USEP_Observability section 10.
+# Storage: logs, traces and metrics are written to S3 as OTLP JSON (gzip, hourly partitions). Metrics are also
+# remote-written to Prometheus for the Grafana panels. Vendor swap (Datadog/Dynatrace): add an exporter, keep S3.
+# AWS credentials come from the standard SDK chain (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY), never from this file.
+# Bucket, region, prefixes and retention: observability/config/telemetry-storage.yaml.
 receivers:
   otlp:
     protocols:
@@ -42,26 +46,44 @@ processors:
   batch: {}
 
 exporters:
-  otlp/tempo:
-    endpoint: tempo:4317
-    tls:
-      insecure: true
+  awss3/logs:
+    marshaler: otlp_json
+    s3uploader:
+      region: ap-south-1
+      s3_bucket: usep-observability-telemetry
+      s3_prefix: observability/otel/logs
+      s3_partition: hour
+      compression: gzip
+  awss3/traces:
+    marshaler: otlp_json
+    s3uploader:
+      region: ap-south-1
+      s3_bucket: usep-observability-telemetry
+      s3_prefix: observability/otel/traces
+      s3_partition: hour
+      compression: gzip
+  awss3/metrics:
+    marshaler: otlp_json
+    s3uploader:
+      region: ap-south-1
+      s3_bucket: usep-observability-telemetry
+      s3_prefix: observability/otel/metrics
+      s3_partition: hour
+      compression: gzip
   prometheusremotewrite:
     endpoint: http://prometheus:9090/api/v1/write
-  otlphttp/loki:
-    endpoint: http://loki:3100/otlp
 
 service:
   pipelines:
     traces:
       receivers: [otlp]
       processors: [memory_limiter, attributes/drop-restricted, resource/identity, tail_sampling, batch]
-      exporters: [otlp/tempo]
+      exporters: [awss3/traces]
     metrics:
       receivers: [otlp]
       processors: [memory_limiter, attributes/drop-restricted, resource/identity, batch]
-      exporters: [prometheusremotewrite]
+      exporters: [awss3/metrics, prometheusremotewrite]
     logs:
       receivers: [otlp]
       processors: [memory_limiter, attributes/drop-restricted, batch]
-      exporters: [otlphttp/loki]
+      exporters: [awss3/logs]

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from uuid import uuid4
-
 import pytest
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import InMemoryMetricReader
@@ -100,28 +98,8 @@ def test_a_label_value_with_spaces_is_not_a_plain_token(reader_and_metrics) -> N
 
 def test_the_alerts_metrics_are_all_declared() -> None:
     for name in (
-        "usep_audit_chain_verify_failures_total",
         "usep_evidence_store_up",
         "usep_queue_oldest_message_age_seconds",
         "usep_dlq_messages",
     ):
         assert name in SPEC
-
-
-def test_the_audit_failure_counter_is_emitted_when_a_write_fails(reader_and_metrics) -> None:
-    import asyncio
-
-    from tests.fakes.audit_store import InMemoryAuditStore
-    from tests.fakes.clock import FakeClock
-
-    from usep.observability.audit import AuditPhase, AuditWriteError, AuditWriter
-
-    reader, metrics = reader_and_metrics
-    store = InMemoryAuditStore(fail=True)
-    writer = AuditWriter(
-        store, tenant_id=uuid4(), clock=FakeClock(), actor="svc", component="C-01", metrics=metrics
-    )
-    with pytest.raises(AuditWriteError):
-        asyncio.run(writer.write(action="a", phase=AuditPhase.EVENT, status="ok"))
-    (point,) = _values(reader, "usep_audit_write_failures_total")
-    assert point.value == 1

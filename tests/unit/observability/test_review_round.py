@@ -11,11 +11,10 @@ from uuid import uuid4
 import pytest
 from opentelemetry.sdk._logs import LoggerProvider
 
+from usep.ingestion.audit_screen import check_details
 from usep.observability import ingest_observer
-from usep.observability.audit import check_details
 from usep.observability.ingest_observer import OtelIngestionObserver, status_class
 from usep.observability.telemetry import RedactingLoggingHandler
-from usep.observability.verify import checkpoint_problem, verify_tenant
 
 
 @pytest.mark.parametrize(
@@ -42,11 +41,6 @@ def test_a_non_finite_number_in_audit_details_is_refused() -> None:
         check_details({"latency": float("inf")})
 
 
-def test_a_malformed_checkpoint_is_a_reasoned_failure_not_a_traceback() -> None:
-    assert checkpoint_problem({"tenant_id": "t"}) == "checkpoint is malformed: missing chain_seq"
-    assert checkpoint_problem(["not", "an", "object"]) == "checkpoint is malformed: not a JSON object"
-    result = verify_tenant([], uuid4(), {"tenant_id": "t"}, b"k" * 40)
-    assert not result.ok and "malformed" in result.reason
 
 
 def test_the_otlp_copy_leaves_the_original_record_untouched() -> None:
@@ -99,28 +93,13 @@ def test_a_rollup_day_with_no_data_fails_when_data_is_expected(monkeypatch: pyte
         return {"stored": 0, "purged": 0}
 
     monkeypatch.setattr(rollup, "run", empty_run)
-    monkeypatch.setenv("USEP_AUDIT_DSN", "postgresql://unused")
+    monkeypatch.setenv("USEP_OBSERVABILITY_DSN", "postgresql://unused")
     assert rollup.main(["--day", "2026-11-20", "--expect-data"]) == 3
     assert rollup.main(["--day", "2026-11-20"]) == 0
 
 
-def test_a_null_checkpoint_file_is_refused_by_the_cli_loader(tmp_path) -> None:
-    from usep.observability.verify_cli import load_checkpoint
-
-    path = tmp_path / "cp.json"
-    path.write_text("null")
-    with pytest.raises(ValueError, match="JSON object"):
-        load_checkpoint(path)
 
 
-def test_a_checkpoint_for_another_tenant_fails_with_a_reason() -> None:
-    from usep.observability.verify import sign_checkpoint
-
-    key = b"k" * 40
-    other = uuid4()
-    checkpoint = sign_checkpoint(other, [], key)
-    result = verify_tenant([], uuid4(), checkpoint, key)
-    assert not result.ok and "another tenant" in result.reason
 
 
 def test_a_source_status_reaches_the_observer_as_its_class(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -187,52 +166,8 @@ def test_a_payload_that_is_not_an_alertmanager_object_gets_a_400() -> None:
     assert not _is_alertmanager_payload({"alerts": ["not an object"]})
 
 
-def test_a_whole_number_float_hashes_the_same_after_postgres_returns_it_as_an_int() -> None:
-    from dataclasses import replace
-    from datetime import UTC, datetime
-
-    from usep.observability.audit import GENESIS_HASH, AuditPhase, ChainRecord, RecordStatus, hash_record
-
-    def sealed(cost: object) -> ChainRecord:
-        base = ChainRecord(
-            audit_id=uuid4(),
-            tenant_id=uuid4(),
-            at=datetime(2026, 11, 30, tzinfo=UTC),
-            actor="svc",
-            component="C-01",
-            action="a",
-            phase=AuditPhase.EVENT,
-            status=RecordStatus.OK,
-            version="1.0",
-            chain_seq=1,
-            prev_hash=GENESIS_HASH,
-            record_hash="",
-            run_id=None,
-            trace_id=None,
-            evidence_ref=None,
-            details={"cost_usd": cost, "nested": {"n": cost}},
-        )
-        return replace(base, record_hash=hash_record(base))
-
-    stored = sealed(1e16)  # written with a float, hashed as a float
-    read_back = replace(
-        stored, details={"cost_usd": 10**16, "nested": {"n": 10**16}}
-    )  # Postgres returns an int
-    assert hash_record(read_back) == stored.record_hash
 
 
-def test_a_plain_whole_float_keeps_its_hash_so_records_sealed_before_stay_valid() -> None:
-    from datetime import UTC, datetime
-
-    from usep.observability.audit import GENESIS_HASH, AuditPhase, ChainRecord, RecordStatus, canonical_bytes
-
-    record = ChainRecord(
-        audit_id=uuid4(), tenant_id=uuid4(), at=datetime(2026, 11, 30, tzinfo=UTC), actor="svc",
-        component="C-01", action="a", phase=AuditPhase.EVENT, status=RecordStatus.OK, version="1.0",
-        chain_seq=1, prev_hash=GENESIS_HASH, record_hash="", run_id=None, trace_id=None,
-        evidence_ref=None, details={"cost_usd": 2.0},
-    )  # fmt: skip
-    assert b'"cost_usd":2.0' in canonical_bytes(record)
 
 
 def test_the_otlp_copy_carries_the_bound_context_ids_and_leaves_the_original_alone() -> None:
@@ -364,37 +299,5 @@ async def test_a_partial_rollup_deletes_nothing_and_upserts_on_the_full_key() ->
     assert "ON CONFLICT (day, metric, labels)" in sql
 
 
-async def test_a_checkpoint_is_refused_for_a_chain_with_a_broken_link() -> None:
-    import dataclasses
-
-    from tests.fakes.audit_store import InMemoryAuditStore
-    from tests.fakes.clock import FakeClock
-
-    from usep.observability.audit import AuditChainBrokenError, AuditPhase, AuditWriter, RecordStatus
-    from usep.observability.verify_cli import make_checkpoint
-
-    store = InMemoryAuditStore()
-    tenant = uuid4()
-    writer = AuditWriter(store, tenant_id=tenant, clock=FakeClock(), actor="svc", component="C-01")
-    await writer.write(action="a", phase=AuditPhase.EVENT, status=RecordStatus.OK)
-    store.rows[0] = dataclasses.replace(store.rows[0], record_hash="0" * 64)  # tampered after sealing
-
-    with pytest.raises(AuditChainBrokenError):
-        await make_checkpoint(store, tenant, b"k" * 40)
 
 
-def test_a_secret_shaped_detail_key_is_withheld_and_not_stored_or_logged() -> None:
-    from datetime import UTC, datetime
-
-    from usep.ingestion.ports.audit import AuditEvent
-    from usep.observability.audit import screen_details
-
-    secret_key = "AKIA" + "IOSFODNN7EXAMPLE" + "-key"  # SYNTHETIC: the key itself is the secret
-    event = AuditEvent(
-        source="jira", action="a", status="ok", at=datetime(2026, 12, 1, tzinfo=UTC),
-        details={secret_key: "x", "object_id": "PROJ-1"},
-    )  # fmt: skip
-    storable = screen_details(event, str(uuid4()))
-    assert secret_key not in storable
-    assert secret_key not in str(storable)
-    assert storable["object_id"] == "PROJ-1"

@@ -9,12 +9,14 @@ services:
     command: ["--config=/etc/otelcol/otel-collector.yaml"]
     environment:
       DEPLOY_ENV: poc
+    env_file:
+      - ./secrets/aws.env   # git-ignored; AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY for the S3 exporters
     volumes:
       - ../../../observability/otel-collector.yaml:/etc/otelcol/otel-collector.yaml:ro
     ports:
       - "127.0.0.1:4317:4317"   # OTLP gRPC from services on the host
       - "127.0.0.1:4318:4318"   # OTLP HTTP
-    depends_on: [tempo, loki, prometheus]
+    depends_on: [prometheus]
     restart: unless-stopped
 
   prometheus:
@@ -29,26 +31,6 @@ services:
       - prometheus-data:/prometheus
     ports:
       - "127.0.0.1:9090:9090"
-    restart: unless-stopped
-
-  tempo:
-    image: grafana/tempo:2.6.1
-    command: ["-config.file=/etc/tempo/tempo.yaml"]
-    volumes:
-      - ../../../observability/config/tempo.yaml:/etc/tempo/tempo.yaml:ro
-      - tempo-data:/var/tempo
-    ports:
-      - "127.0.0.1:3200:3200"
-    restart: unless-stopped
-
-  loki:
-    image: grafana/loki:3.2.1
-    command: ["-config.file=/etc/loki/loki.yaml"]
-    volumes:
-      - ../../../observability/config/loki.yaml:/etc/loki/loki.yaml:ro
-      - loki-data:/loki
-    ports:
-      - "127.0.0.1:3100:3100"
     restart: unless-stopped
 
   alertmanager:
@@ -74,7 +56,7 @@ services:
       - ./secrets/grafana_admin_password:/run/secrets/grafana_admin_password:ro
     ports:
       - "127.0.0.1:3000:3000"
-    depends_on: [prometheus, tempo, loki]
+    depends_on: [prometheus]
     restart: unless-stopped
 
   servicenow-bridge:
@@ -95,6 +77,4 @@ services:
 
 volumes:
   prometheus-data:
-  tempo-data:
-  loki-data:
   grafana-data:

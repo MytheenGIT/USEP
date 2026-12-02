@@ -247,12 +247,10 @@ async def test_a_refused_import_audit_is_reported_as_failed_not_written() -> Non
 
 @pytest.mark.asyncio
 async def test_an_audit_store_outage_after_publish_is_reported_as_failed() -> None:
-    from usep.observability.audit import AuditWriteError
-
     writer, _, _, _, _, audit = _writer()
 
     async def down_record(event) -> None:
-        raise AuditWriteError("audit write failed: OperationalError")
+        raise RuntimeError("audit write failed: OperationalError")
 
     audit.record = down_record  # type: ignore[method-assign]
 

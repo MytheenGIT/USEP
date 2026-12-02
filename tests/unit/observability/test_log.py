@@ -80,7 +80,7 @@ def test_the_fields_the_ingestion_writer_passes_are_kept() -> None:
     assert (line["action"], line["exception_type"]) == ("object.imported", "ConnectionError")
 
 
-def test_the_loki_trace_link_matches_a_formatted_line() -> None:
+def test_a_formatted_line_carries_the_trace_id() -> None:
     import re
 
     tracer = TracerProvider().get_tracer("test")
@@ -88,7 +88,7 @@ def test_the_loki_trace_link_matches_a_formatted_line() -> None:
         raw = JsonFormatter(service="s", version="v", component="C-01").format(
             logging.LogRecord("usep", logging.INFO, __file__, 1, "hi", None, None)
         )
-    # The regex in observability/grafana/provisioning/datasources/datasources.yaml (derivedFields).
+    # Log lines in S3 join to traces on trace_id.
     assert re.search(r'"trace_id":"(\w+)"', raw)
 
 
