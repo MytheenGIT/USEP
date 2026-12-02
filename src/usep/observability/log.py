@@ -14,7 +14,7 @@ from typing import Any, Final, TextIO
 from opentelemetry import trace
 
 from usep.core.errors import frames_only
-from usep.ingestion.sensitive.detector import detect
+from usep.sensitive.detector import detect
 from usep.observability import context
 
 WITHHELD: Final = "message withheld: matched a sensitive-data pattern"

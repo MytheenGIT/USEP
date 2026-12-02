@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from tests.fixtures.sensitive_corpus import SEEDED_SECRET_CORPUS
 
-from usep.ingestion.sensitive.detector import detect
+from usep.sensitive.detector import detect
 
 
 def test_seeded_secret_corpus_blocked_before_write() -> None:

@@ -24,7 +24,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
 from usep.core.errors import frames_only
-from usep.ingestion.sensitive.detector import detect
+from usep.sensitive.detector import detect
 from usep.observability import context
 from usep.observability.log import ALLOWED_FIELDS, WITHHELD, safe_value
 

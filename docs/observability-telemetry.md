@@ -19,7 +19,7 @@ The bucket, region, prefixes and 90-day retention are in `observability/config/t
 - `metrics.py`: the metric catalogue. Each metric has a fixed label set and rejects identifier labels.
 - `context.py`, `propagation.py`, `serverless.py`: request context, trace propagation and flushing on return.
 - `observability/otel-collector.yaml`: the collector pipelines. Traces use tail sampling. The S3 exporters write each signal to its prefix.
-- `src/usep/ingestion/sensitive/detector.py` and `src/usep/core/errors.py`: the sensitive-data detector and error helpers the telemetry code uses.
+- `src/usep/sensitive/detector.py` and `src/usep/core/errors.py`: the sensitive-data detector and error helpers the telemetry code uses.
 
 ## Run it locally
 

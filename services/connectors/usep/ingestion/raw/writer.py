@@ -23,7 +23,7 @@ import structlog
 from usep.core.clock import Clock
 from usep.ingestion.domain.events import QuarantineRecord, RawObjectPublished
 from usep.ingestion.domain.raw_object import RawObjectRef, canonicalize, content_hash, object_key, raw_data_key
-from usep.ingestion.domain.sensitive import DetectionResult
+from usep.sensitive.result import DetectionResult
 from usep.ingestion.ports.audit import AuditEvent, AuditPort
 from usep.ingestion.ports.event_bus import EventPublisherPort
 from usep.ingestion.ports.key_store import KeyEncryptionPort
@@ -31,8 +31,8 @@ from usep.ingestion.ports.object_store import ObjectStorePort
 from usep.ingestion.ports.quarantine import QuarantinePort
 from usep.ingestion.ports.raw_index import RawIndexPort
 from usep.ingestion.raw.crypto import encrypt, generate_data_key, pack
-from usep.ingestion.sensitive.detector import detect as _default_detect
-from usep.ingestion.sensitive.detector import payload_text
+from usep.sensitive.detector import detect as _default_detect
+from usep.sensitive.detector import payload_text
 
 SCHEMA_VERSION = "1.0"
 STORED_SECRET = "Q-SECRET"  # stored encrypted with a secret inside; the sync keeps it out of reported results

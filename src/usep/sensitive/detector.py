@@ -7,8 +7,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from usep.ingestion.domain.sensitive import DetectionResult
-from usep.ingestion.sensitive import patterns as p
+from usep.sensitive.result import DetectionResult
+from usep.sensitive import patterns as p
 
 
 def _count_secrets(text: str) -> int:

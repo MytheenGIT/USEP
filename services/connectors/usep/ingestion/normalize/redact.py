@@ -11,7 +11,7 @@ from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
-from usep.ingestion.sensitive import patterns as p
+from usep.sensitive import patterns as p
 
 def _is_card(text: str) -> bool:
     digits = "".join(ch for ch in text if ch.isdigit())
