@@ -23,7 +23,19 @@ The bucket, region, prefixes and 90-day retention are in `observability/config/t
 
 ## Run it locally
 
-Start an S3-compatible endpoint and a collector that writes to it. `observability/config/otel-collector.local.yaml` points the S3 exporters at a container named `usep-local-s3`. `observability/tools/local_s3.py` runs an in-memory S3 endpoint with the bucket created.
+1. Start the stack (collector, local S3 stand-in, Prometheus):
+
+```bash
+docker compose -f platform-iac/profiles/observability-local/docker-compose.yml up -d
+```
+
+The S3 stand-in is `observability/tools/local_s3.py`, an in-memory S3 with the bucket created. It is not published to the host. The collector writes to it with `observability/config/otel-collector.local.yaml`, and metrics go to Prometheus at `http://127.0.0.1:9090`.
+
+2. Start a service with telemetry on (the connectors backend, `services/connectors/main.py`). Telemetry is on only when `OTEL_EXPORTER_OTLP_ENDPOINT` is set:
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:14317 DEPLOY_ENV=poc ../../.venv/bin/uvicorn main:app --port 8000   # from services/connectors
+```
 
 Send test telemetry, then check what reached S3:
 
@@ -33,7 +45,9 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:14317 DEPLOY_ENV=poc python observa
 python observability/tools/check_s3_telemetry.py --endpoint http://127.0.0.1:4566
 ```
 
-Against AWS, omit `--endpoint` and use AWS credentials from the environment.
+The check reads the local stand-in from inside its container. To check the S3 data from the host, run `observability/tools/check_s3_telemetry.py` in the same container, or use the export tool.
+
+Against AWS, omit `--endpoint` and use AWS credentials from the environment. The collector's production config is `observability/otel-collector.yaml`; it is not yet tested against a real bucket.
 
 ## Tests
 
