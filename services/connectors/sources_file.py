@@ -18,7 +18,7 @@ import yaml
 from config import Settings
 
 SCOPE_FIELD = {"jira": "jql_queries", "gitlab": "project_ids", "confluence": "space_keys", "figma": "file_keys",
-               "github": "repos", "servicenow": "tables", "ado": "projects"}
+               "github": "repositories", "servicenow": "tables", "ado": "project_names"}
 _SECRET_KEY = re.compile(r"(?i)(token|password|passwd|secret|pat|api_?key|credential)")
 _ALLOWED = {"enabled", "interval_minutes", "scopes", "acl_mappings"}
 

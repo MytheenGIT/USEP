@@ -18,9 +18,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-from usep.registry import Ed25519Signer, KmsSigner, Registry, RegistryError, TrustStore  # noqa: E402
+from usep.adapters.kms.signer import KmsSigner  # noqa: E402
+from usep.registry import Ed25519Signer, Registry, RegistryError, TrustStore  # noqa: E402
 from usep.registry.release import all_pack_ids, build_core_release, build_pack_release  # noqa: E402
-from usep.registry.store import LocalRegistryStore, S3RegistryStore  # noqa: E402
+from usep.adapters.s3.registry_store import S3RegistryStore  # noqa: E402
+from usep.registry.store import LocalRegistryStore  # noqa: E402
 
 
 def store(a):

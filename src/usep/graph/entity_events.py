@@ -6,6 +6,11 @@ graph only. It does exactly one thing: it matches an edge end to a node by (sour
 when the end names one. An end with no node, or with more than one matching node, is returned as unresolved, never
 guessed. Entity ids are derived from the natural key (`derive_entity_id`), so projecting the same events twice adds nothing.
 It is not the resolver: it never merges two source records into one entity.
+
+PREVIEW ONLY. This reads pipeline events before the fabric writer commits them, so it can show a fact the winner rule
+later rejects, or a record still in quarantine. ADR-03 and ADR-16 make the graph a projection of the committed fabric.
+The serving graph is projected from committed changes (the outbox's `commit.entity` and `commit.edge` events) by
+`usep.graph.committed.CommittedGraphProjector`. `EventGraph.preview` is always true so a caller cannot present this as serving data.
 """
 from __future__ import annotations
 
@@ -31,6 +36,7 @@ class Unresolved:
 class EventGraph:
     result: ProjectionResult
     unresolved: list[Unresolved] = field(default_factory=list)
+    preview: bool = True            # built from uncommitted pipeline events: never the serving graph
 
 
 def _get(event: Any, name: str) -> Any:

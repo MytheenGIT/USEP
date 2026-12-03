@@ -242,6 +242,7 @@ class SchedulerSettings(BaseSettings):
     figma_interval_minutes: int = 60
     github_interval_minutes: int = 30
     servicenow_interval_minutes: int = 30
+    ado_interval_minutes: int = 30
     # Optional per-scope override: {"<source>:<scope>": minutes}, e.g. {"jira:project = ABC": 10}.
     scope_interval_minutes: dict[str, int] = Field(default_factory=dict)
     # Random delay added to each run so per-scope jobs don't all hit a source at once.
@@ -268,12 +269,12 @@ class Settings(BaseSettings):
     admin_password: str = ""
     session_ttl_hours: int = 8
     # The ontology the console shows (definitions only). A checkout folder plus the packs this tenant pins; blank dir means the
-    # repository's ontology/ folder. Reference packs are placeholder examples: allowed here for the pilot, turn the switch off
-    # when real packs are pinned, and the console then refuses to serve placeholder content.
+    # repository's ontology/ folder. Reference packs are placeholder examples. Off by default (fail closed, ADR-14): a
+    # development setup turns it on with USEP_INGESTION_ONTOLOGY_ALLOW_REFERENCE_PACKS=true (see .env.example).
     ontology_dir: str = ""
     ontology_packs: KeyList = Field(default_factory=lambda: [
         "industry.banking-reference", "org.org-reference", "app.app-reference", "project.project-reference"])
-    ontology_allow_reference_packs: bool = True
+    ontology_allow_reference_packs: bool = False
     # Hosts typed into the console. Private or internal hosts are refused unless this is true (an on-prem Jira or
     # GitLab); allowed_source_hosts, when set, is the only list of hosts the console will call.
     allow_private_source_hosts: bool = False

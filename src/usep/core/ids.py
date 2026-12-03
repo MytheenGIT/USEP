@@ -51,6 +51,28 @@ def uuid7() -> uuid.UUID:
     return uuid.UUID(int=value)
 
 
+# ---- Entity identity (architect decision, 30 Nov 2026; ADR-38 as proposed) -------------------------------------------
+# An entity or edge id is DETERMINISTIC (UUID v5): the same source record gets the same id on every run, on a replay and
+# after a rebuild from evidence, so the identity table is a cache and not the only place the id lives. Every other
+# generated id (events, assertions, runs, packages, audit records, tenants) stays UUID v7. The concept is not in the name:
+# an identity is never re-typed (the fabric writer refuses it), so a reclassified record keeps its id.
+DEFAULT_ENTITY_NAMESPACE = uuid.UUID("6f1b6a42-2d0e-4a39-9a4e-0e2c4b8f5d11")      # development; set `fabric.entity_id_namespace`
+
+
+def entity_namespace_from_env() -> uuid.UUID:
+    """`USEP_ENTITY_ID_NAMESPACE` (a UUID) or the development namespace. One value per deployment; changing it changes every entity id."""
+    raw = os.environ.get("USEP_ENTITY_ID_NAMESPACE")
+    return uuid.UUID(raw) if raw else DEFAULT_ENTITY_NAMESPACE
+
+
+def entity_uuid(tenant_id: str, source_system: str, source_id: str, namespace: uuid.UUID | None = None) -> uuid.UUID:
+    return uuid.uuid5(namespace or DEFAULT_ENTITY_NAMESPACE, f"entity|{tenant_id}|{source_system}|{source_id}")
+
+
+def edge_uuid(tenant_id: str, edge_key: str, namespace: uuid.UUID | None = None) -> uuid.UUID:
+    return uuid.uuid5(namespace or DEFAULT_ENTITY_NAMESPACE, f"edge|{tenant_id}|{edge_key}")
+
+
 def utc_now_iso() -> str:
     return to_iso(datetime.now(timezone.utc))
 

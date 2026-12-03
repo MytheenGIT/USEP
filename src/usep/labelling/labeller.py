@@ -12,6 +12,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
+from usep.core.ids import entity_uuid
 from usep.labelling.definitions import LabelDefinition
 from usep.labelling.model import (CARRIER, EVIDENCE, LABELLED, Q_AMBIGUOUS, Q_SCHEMA, Q_TENANT, Q_UNMAPPED_TYPE,
                                   QUARANTINED, RELATIONSHIP, UNMODELLED, FieldProvenance, Label, LabelledRecord,
@@ -23,14 +24,13 @@ from usep.ontology.view import LEVELS, OntologyView
 
 _COMMON = ("name", "summary", "source_id", "source_version", "owner_ref", "acl_ref", "acl_state", "sensitivity",
            "valid_from", "valid_to", "source_uri")
-_ENTITY_NS = uuid.UUID("6f1b6a42-2d0e-4a39-9a4e-0e2c4b8f5d11")   # fixed namespace for derived entity ids
 _CARRIER_STATUS = {"carrier": CARRIER, "unmodelled": UNMODELLED, "evidence": EVIDENCE}
 
 
 def derive_entity_id(tenant_id: str, concept: str, source_system: str, source_id: str) -> str:
-    """Deterministic id from the natural key so re-labelling the same record is idempotent.
-    Open decision: ADR convention says UUID v7 (not reproducible); identity resolution belongs to the fabric writer."""
-    return str(uuid.uuid5(_ENTITY_NS, f"{tenant_id}|{concept}|{source_system}|{source_id}"))
+    """The entity id: UUID v5 of tenant, source system and source id, the same rule as the fabric writer (`usep.core.ids`).
+    `concept` is accepted for older callers and is not part of the id: an identity is never re-typed."""
+    return str(entity_uuid(tenant_id, source_system, source_id))
 
 
 def _lookup(payload: Mapping[str, Any], path: str, source_object: str) -> Any:

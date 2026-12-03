@@ -15,7 +15,7 @@ from usep.ontology.events import publish_release, register_schemas
 from usep.pipeline.topics import register_schemas as register_topics
 from usep.ports.event_bus import SchemaRegistry
 from usep.registry import Ed25519Signer, Registry
-from usep.registry.store import S3RegistryStore
+from usep.adapters.s3.registry_store import S3RegistryStore
 
 
 @pytest.fixture()

@@ -97,9 +97,21 @@ def map_record(bundle: OntologyBundle, source_system: str, source_object: str,
         Q_UNMAPPED, f"unmapped type: no mapping for {source_system}/{source_object}", (source_object,)))
 
 
+# Entity ids are UUID v5 from tenant, source system and source id (architect decision, 30 Nov 2026; ADR-38 as proposed), so a
+# rebuild and a replay keep every id. Other generated ids stay UUID v7 (LLD 1). The gate rejects any other version.
+ENTITY_ID_VERSIONS = (5,)
+
+
 def _is_uuid7(v: Any) -> bool:
     try:
         return uuid.UUID(str(v)).version == 7
+    except ValueError:
+        return False
+
+
+def _is_entity_id(v: Any) -> bool:
+    try:
+        return uuid.UUID(str(v)).version in ENTITY_ID_VERSIONS
     except ValueError:
         return False
 
@@ -141,8 +153,8 @@ def validate(bundle: OntologyBundle, cand: Candidate) -> GateResult:
             bad.append((attr.name, "required attribute missing"))
     if "tenant_id" in a and not _is_uuid7(a["tenant_id"]) and not _valid_uuid(a["tenant_id"]):
         bad.append(("tenant_id", "not a UUID"))
-    if a.get("entity_id") not in (None, "") and not _is_uuid7(a["entity_id"]):
-        bad.append(("entity_id", "must be a UUID v7"))
+    if a.get("entity_id") not in (None, "") and not _is_entity_id(a["entity_id"]):
+        bad.append(("entity_id", "must be a UUID v5 (derived from the source record)"))
     if a.get("domain") not in (None, "") and a["domain"] not in bundle.domains:
         bad.append(("domain", "not one of the semantic domains"))
     if a.get("sensitivity") is not None and a["sensitivity"] not in bundle.vocabularies["sensitivity"]:

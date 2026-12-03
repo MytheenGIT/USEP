@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 import yaml
 
@@ -217,6 +217,23 @@ def resolve_pins(root: str | Path, pack_ids: Sequence[str]) -> list[PackPin]:
     return [PackPin(i, index[i]) for i in pack_ids]
 
 
+def _approval_problem(pack_approvals: Mapping[str, Any], base: Mapping[str, Any]) -> str | None:
+    """Why `pack_approvals` is looser than `base`, or None. A pack may raise an approval tier and never lower it (HLD 6.1; CC-17).
+    Called with the core's own approvals (same `when`) as the base, or with an empty base for any pack policy."""
+    if pack_approvals.get("autonomous") is True:
+        return "approvals.autonomous must not be true"
+    for key in ("approvers", "min_tier"):
+        if key in pack_approvals:
+            v, floor = pack_approvals[key], base.get(key, 0)
+            if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+                return f"approvals.{key} must be a whole number of 0 or more"
+            if isinstance(floor, int) and v < floor:
+                return f"approvals.{key} {v} is lower than {floor} already required"
+    if base.get("change_board_record") is True and pack_approvals.get("change_board_record") is False:
+        return "approvals.change_board_record cannot be switched off"
+    return None
+
+
 def _as_tuple(v: Any) -> tuple:
     """A relationship end is a list of concepts; a bare string is one concept, not a list of characters."""
     return (v,) if isinstance(v, str) else tuple(v)
@@ -324,6 +341,11 @@ def load_ontology(root: str | Path, pins: Sequence[PackPin | str] = (), *, allow
         rels[r["id"]] = Relationship(r["id"], _as_tuple(r["from"]), _as_tuple(r["to"]), "core", bool(r.get("same_type")))
     policies = [Policy(p["id"], p["effect"], "core", p.get("when", {}), p.get("approvals", {}))
                 for p in policies_raw.get("policies", [])]
+    if policies_raw.get("default_decision", "deny") != "deny" or policies_raw.get("combine", "deny_overrides") != "deny_overrides":
+        L.bad("core/policies", "default_decision must be deny and combine must be deny_overrides (ADR-14; HLD 6.1)")
+    for p in policies:
+        if p.effect not in ALLOWED_POLICY_EFFECTS:
+            L.bad("core/policies", f"policy {p.id} has effect {p.effect!r}: no layer may allow (CC-17)")
 
     owner: dict[str, str] = {k: "core" for k in concepts}
     for e in packs_data:
@@ -350,7 +372,15 @@ def load_ontology(root: str | Path, pins: Sequence[PackPin | str] = (), *, allow
             if p.get("effect") not in ALLOWED_POLICY_EFFECTS:
                 L.bad(where, f"policy {p.get('id')} has effect {p.get('effect')!r}: policies only tighten (CC-17)")
                 continue
+            base = next((q.approvals for q in policies if q.level == "core" and q.when == p.get("when", {}) and q.approvals), {})
+            problem = _approval_problem(p.get("approvals") or {}, base)
+            if problem:
+                L.bad(where, f"policy {p['id']}: {problem}: policies only tighten (CC-17)")
+                continue
             policies.append(Policy(p["id"], p["effect"], level, p.get("when", {}), p.get("approvals", {})))
+        pol = e.get("policies") or {}
+        if pol.get("default_decision", "deny") != "deny" or pol.get("combine", "deny_overrides") != "deny_overrides":
+            L.bad(where, "a pack cannot change default_decision or combine: deny overrides at every level (HLD 6.1)")
 
     for r in rels.values():
         for t in (*r.from_types, *r.to_types):
@@ -366,6 +396,15 @@ def load_ontology(root: str | Path, pins: Sequence[PackPin | str] = (), *, allow
     workflow: dict[str, Any] = {}
     systems: dict[str, System] = {}
     common_names = {a.name for a in (*common_req, *common_opt)}
+    taken: dict[tuple, tuple[str, str]] = {}                 # (kind, key) -> (level, pack id) of the last definer
+
+    def claim(where: str, pid: str, level: str, kind: str, key: Any) -> None:
+        """A more specific level overrides a less specific one (HLD 6.1). Two packs at one level may not define one term (CC-16)."""
+        prev = taken.get((kind, key))
+        if prev and prev[0] == level and prev[1] != pid:
+            L.bad(where, f"{kind} {key!r} is also defined by {prev[1]} at the same level (CC-16)")
+        taken[(kind, key)] = (level, pid)
+
     for e in packs_data:
         pid, where = e["mf"]["id"], f"pack {e['mf']['id']}"
         for m in e["mappings"]:
@@ -374,6 +413,7 @@ def load_ontology(root: str | Path, pins: Sequence[PackPin | str] = (), *, allow
                 if m["on_unmapped"] not in ("quarantine", "evidence"):
                     L.bad(where, f"{sysname}: on_unmapped must be quarantine or evidence")
                 else:
+                    claim(where, pid, e["mf"]["level"], "on_unmapped", sysname)
                     on_unmapped[sysname] = m["on_unmapped"]              # a more specific pack wins
             for row in m.get("mappings", []):
                 ent, rel = row.get("entity"), row.get("relationship")
@@ -396,19 +436,27 @@ def load_ontology(root: str | Path, pins: Sequence[PackPin | str] = (), *, allow
                     for end in ("from_entity", "to_entity"):
                         if row.get(end) not in concepts:
                             L.bad(where, f"{sysname}/{row['source_object']}: {end} {row.get(end)} is not a concept")
+                claim(where, pid, e["mf"]["level"], "mapping",
+                      (sysname, row["source_object"], tuple(sorted((k, tuple(v)) for k, v in (row.get("when") or {}).items()))))
                 mappings.append(Mapping_(
                     pid, sysname, row["source_object"],
                     {k: tuple(v) for k, v in (row.get("when") or {}).items()},
                     ent, rel, row.get("from_entity"), row.get("to_entity"), dict(row.get("fields") or {}),
                     evidence_only, e["mf"]["level"], row.get("role")))
         if "workflow" in e:
+            for k in e["workflow"]:
+                claim(where, pid, e["mf"]["level"], "workflow", k)
             workflow.update(e["workflow"])                               # a more specific pack wins
         if "precedence" in e:
+            for k in e["precedence"].get("attributes", {}):
+                claim(where, pid, e["mf"]["level"], "precedence", k)
             precedence.update(e["precedence"].get("attributes", {}))     # a more specific pack wins (HLD 6.1)
             if e["precedence"].get("source_system_priority"):
+                claim(where, pid, e["mf"]["level"], "source_system_priority", "list")
                 source_priority = tuple(str(x) for x in e["precedence"]["source_system_priority"])
         for t in (e.get("glossary") or {}).get("terms", []):
             if t.get("maps_to") in concepts and t.get("status") != "placeholder" and not str(t.get("term", "")).startswith("<"):
+                claim(where, pid, e["mf"]["level"], "glossary term", str(t["term"]).lower())
                 glossary[t["term"]] = t["maps_to"]
         for row in (e.get("systems") or {}).get("systems", []):
             sid, core_type = str(row["system_id"]), str(row["core_type"])
@@ -435,5 +483,6 @@ def load_ontology(root: str | Path, pins: Sequence[PackPin | str] = (), *, allow
         packs=(core_info, *(L.info(pmf) for _, pmf in pinned)),
         digest=digest_files(L.root, L.files),
     )
+    ranked = sorted(mappings, key=lambda m: -LEVEL_ORDER.index(m.level) if m.level in LEVEL_ORDER else 1)   # most specific first: the gate takes the first match (HLD 6.1)
     return OntologyBundle(release, domain_ids, common_req, common_opt, vocab, concepts, rels, tuple(policies),
-                          templates, tuple(mappings), precedence, glossary, workflow, systems, on_unmapped, source_priority)
+                          templates, tuple(ranked), precedence, glossary, workflow, systems, on_unmapped, source_priority)

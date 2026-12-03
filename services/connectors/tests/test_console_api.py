@@ -89,6 +89,7 @@ def _make_client(tmp_path, monkeypatch, **extra_env):
         "USEP_INGESTION_DATABASE_URL": f"sqlite+aiosqlite:///{tmp_path}/ingest.db",
         "USEP_INGESTION_ALLOW_PRIVATE_SOURCE_HOSTS": "true",  # no DNS in tests; the guard has its own tests
         "USEP_INGESTION_FIGMA_DPIA_APPROVED": "true",
+        "USEP_INGESTION_ONTOLOGY_ALLOW_REFERENCE_PACKS": "true",   # the repository's packs are placeholders; the default is off
         **extra_env,
     }
     for k, v in env.items():

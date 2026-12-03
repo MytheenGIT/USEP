@@ -171,6 +171,7 @@ Pipeline Lambda:
 | `USEP_BUS_BUCKET` (required), `USEP_BUS_PREFIX`, `USEP_BUS_PARTITIONS`, `USEP_STORE_BUCKET` | bus and object store (store defaults to the bus bucket) |
 | `USEP_ONTOLOGY_DIR`, `USEP_ONTOLOGY_PINS` | packaged ontology folder and comma separated `pack@version` pins |
 | `USEP_ONTOLOGY_ALLOW_REFERENCE` | `true` to load `reference_only` packs. Needed today, because every pack is a placeholder |
+| `USEP_ENTITY_ID_NAMESPACE` | UUID namespace for entity and edge ids (UUID v5). One value per deployment: changing it changes every entity id. Unset uses a development namespace |
 | `USEP_TENANT_ID`, `USEP_ONTOLOGY_REFRESH_SECONDS` | enables switching on `ontology.release` events (checked at most every 60 s) |
 | `USEP_CONSUMER_GROUP` | offset group for poll mode (default `c02-acquisition`) |
 | `USEP_REPO_HOSTS` | hosts whose URLs count as repositories for `documents` edges (empty: rule off) |

@@ -8,7 +8,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from usep.core.ids import uuid7
+import uuid
+
+from usep.core.ids import edge_uuid, entity_uuid, uuid7
 from usep.fabric.model import (
     COMMIT_EDGE_TOPIC,
     COMMIT_ENTITY_TOPIC,
@@ -73,8 +75,9 @@ def _newer(cand: NodeCandidate, cur: EntityState) -> bool:
 
 
 class FabricWriter:
-    def __init__(self, store: FabricStore) -> None:
+    def __init__(self, store: FabricStore, namespace: uuid.UUID | None = None) -> None:
         self._store = store
+        self._ns = namespace                      # `fabric.entity_id_namespace`; None is the development namespace
 
     def handle(self, event: Event) -> Applied:
         """Commit one event. Bad input is parked in `fabric_rejected` and reported as `rejected`; a storage error raises,
@@ -99,7 +102,7 @@ class FabricWriter:
             return Applied("duplicate")
         eid = tx.find_entity(c.source_system, c.source_id)
         if eid is None:
-            eid = uuid7()
+            eid = entity_uuid(c.tenant_id, c.source_system, c.source_id, self._ns)     # deterministic: a rebuild gets the same id
             tx.create_entity(eid, c.type, c.domain, c.source_system, c.source_id)
         elif (t := tx.entity_type(eid)) != c.type:
             raise _Conflict("type_conflict", f"{c.source_system}:{c.source_id} is a {t}, the event says {c.type}")
@@ -132,7 +135,7 @@ class FabricWriter:
             ends.append(eid)
         key = edge_key(c.tenant_id, c.type, c.from_ref, c.to_ref)
         cur = tx.get_edge(key)
-        rec = EdgeRecord(cur.edge_id if cur else uuid7(), key, c.type, c.domain, c.from_ref, c.to_ref, ends[0], ends[1],
+        rec = EdgeRecord(cur.edge_id if cur else edge_uuid(c.tenant_id, key, self._ns), key, c.type, c.domain, c.from_ref, c.to_ref, ends[0], ends[1],
                          c.attributes, c.labels, c.evidence_ref, c.snapshot_ref, c.ontology, (cur.row_version + 1) if cur else 1)
         tx.put_edge(rec)
         tx.add_assertion(Assertion(uuid7(), "edge", rec.edge_id, c.type, c.attributes, c.labels, c.evidence_ref,

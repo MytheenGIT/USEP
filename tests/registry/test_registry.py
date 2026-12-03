@@ -15,10 +15,12 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from tests.fake_s3 import FakeS3
 from usep.core.errors import OntologyLoadError
 from usep.ontology import load_ontology, resolve_pins
-from usep.registry import Ed25519Signer, KmsSigner, Registry, RegistryClient, RegistryError, TrustStore
+from usep.adapters.kms.signer import KmsSigner
+from usep.registry import Ed25519Signer, Registry, RegistryClient, RegistryError, TrustStore
 from usep.registry.release import all_pack_ids, build_core_release, build_pack_release, canonical
 from usep.registry.signing import ECDSA, TrustedKey, sign_body
-from usep.registry.store import LocalRegistryStore, S3RegistryStore
+from usep.adapters.s3.registry_store import S3RegistryStore
+from usep.registry.store import LocalRegistryStore
 
 ROOT = Path(__file__).resolve().parents[2] / "ontology"
 PACKS = ["app.app-reference", "org.org-reference", "project.project-reference"]

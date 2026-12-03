@@ -184,3 +184,20 @@ def test_failure_inside_the_commit_rolls_everything_back_and_a_retry_succeeds(w,
     store.transaction = real
     assert rows(store) == [] and assertions(store) == [] and outbox_types(store) == []
     assert w.handle(node()).status == "committed"                # the idempotency claim was rolled back too
+
+
+def test_entity_and_edge_ids_are_derived_so_a_rebuild_keeps_them():
+    """Architect decision 30 Nov 2026: identity is UUID v5 from tenant, source system and source id; edges from the edge key."""
+    from tests.fabric.memory_store import MemoryFabricStore
+    from usep.core.ids import edge_uuid, entity_uuid
+    from usep.fabric.model import edge_key
+    ids = []
+    for _ in range(2):                                           # two empty stores: a rebuild
+        s = MemoryFabricStore()
+        w = FabricWriter(s)
+        a = w.handle(node(sid="A-1")); b = w.handle(node(sid="A-2")); e = w.handle(edge(ref("A-1"), ref("A-2")))
+        ids.append((a.entity_id, b.entity_id, e.edge_id))
+    assert ids[0] == ids[1]
+    assert ids[0][0] == entity_uuid(T, "jira", "A-1")
+    assert ids[0][2] == edge_uuid(T, edge_key(T, "references", ref("A-1"), ref("A-2")))
+    assert entity_uuid(T, "jira", "A-1", __import__("uuid").uuid4()) != ids[0][0]      # another namespace, another id

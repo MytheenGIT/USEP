@@ -50,6 +50,7 @@ def main() -> int:
     import boto3
 
     from usep.adapters.s3.event_bus import S3EventBus
+    from usep.core.ids import entity_namespace_from_env
     from usep.fabric import FabricConsumer, FabricWriter, OutboxRelay
     from usep.fabric.topics import register_commit_schemas
     from usep.pipeline.topics import register_schemas
@@ -60,7 +61,7 @@ def main() -> int:
     register_commit_schemas(reg)
     bus = S3EventBus(boto3.client("s3"), a.bucket, reg, a.prefix)
     if a.cmd == "write":
-        print(json.dumps({"handled": FabricConsumer(bus, FabricWriter(store), domains).run_once()}))
+        print(json.dumps({"handled": FabricConsumer(bus, FabricWriter(store, entity_namespace_from_env()), domains).run_once()}))
     else:
         r = OutboxRelay(store, bus, a.batch).drain()
         print(json.dumps({"published": r.published, "failed": r.failed}))

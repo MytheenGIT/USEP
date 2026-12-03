@@ -11,4 +11,4 @@ from github.connector import GitHubConnector
 def build(settings: Settings, binary_store: Any | None = None) -> tuple[GitHubClient, GitHubConnector]:
     c = settings.github
     client = GitHubClient(base_url=c.base_url, token=c.token)
-    return client, GitHubConnector(client, repos=c.repos, web_url=c.web_url, page_size=c.page_size)
+    return client, GitHubConnector(client, repos=c.repositories, web_url=c.web_url, page_size=c.page_size)

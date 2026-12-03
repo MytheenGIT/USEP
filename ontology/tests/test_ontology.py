@@ -62,7 +62,7 @@ def test_service_with_two_owners_fails(data, shapes):
     for p, v in data.predicate_objects(EX["team-payments"]):
         if p != USEP.owns and p != RDF.type:
             data.add((second, p, v))
-    data.set((second, USEP.entity_id, Literal("01930000-0000-7000-8000-0000000000a2")))
+    data.set((second, USEP.entity_id, Literal("01930000-0000-5000-8000-0000000000a2")))
     data.add((second, USEP.owns, EX["svc-checkout"]))
     ok, text = co.conforms(data, shapes)
     assert not ok and "exactly one owning Team" in text

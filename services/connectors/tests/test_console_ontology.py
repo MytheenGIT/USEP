@@ -83,6 +83,7 @@ def test_pins_come_from_settings(tmp_path, monkeypatch):
 
 def _bundle(monkeypatch):
     monkeypatch.setenv("USEP_INGESTION_TENANT_ID", "11111111-1111-4111-8111-111111111111")
+    monkeypatch.setenv("USEP_INGESTION_ONTOLOGY_ALLOW_REFERENCE_PACKS", "true")     # the repository's packs are placeholders; default is off
     from config import Settings
     from console_api.ontology import load_bundle
     return load_bundle(Settings())

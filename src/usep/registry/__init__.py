@@ -7,6 +7,6 @@ against a trust store, and fail closed on anything unsigned, altered, revoked or
 from usep.registry.client import RegistryClient
 from usep.registry.errors import RegistryError
 from usep.registry.registry import Registry
-from usep.registry.signing import Ed25519Signer, KmsSigner, TrustStore
+from usep.registry.signing import Ed25519Signer, TrustStore
 
-__all__ = ["Ed25519Signer", "KmsSigner", "Registry", "RegistryClient", "RegistryError", "TrustStore"]
+__all__ = ["Ed25519Signer", "Registry", "RegistryClient", "RegistryError", "TrustStore"]

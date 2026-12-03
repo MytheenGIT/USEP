@@ -30,7 +30,7 @@ def test_values_are_applied_and_an_env_variable_wins(tmp_path, monkeypatch):
     monkeypatch.setenv("USEP_INGESTION_GITHUB_REPOS", '["env/wins"]')
     s = sf.apply(Settings(), sf.load(f))
     assert s.backfill_since.startswith("2026-05-27") and s.gitlab.project_ids == ["grp/app"] and s.scheduler.gitlab_interval_minutes == 10
-    assert s.github.repos == ["env/wins"]
+    assert s.github.repositories == ["env/wins"]
 
 
 @pytest.mark.parametrize("body,msg", [

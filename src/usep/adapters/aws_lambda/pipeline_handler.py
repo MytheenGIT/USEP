@@ -84,7 +84,7 @@ def build(s3_client: Any | None = None, bundle_loader: Any | None = None) -> tup
         # Deployed path (ADR-20): the tenant's pins and the signed releases come from the registry, not from the package.
         # A release that is unsigned, altered or unpinned is refused, and a bad release event leaves the cached ontology as it is.
         from usep.registry import RegistryClient, TrustStore
-        from usep.registry.store import S3RegistryStore
+        from usep.adapters.s3.registry_store import S3RegistryStore
         reg_tenant = _env("USEP_TENANT_ID")
         registry_client = RegistryClient(
             S3RegistryStore(s3_client, os.environ["USEP_REGISTRY_BUCKET"], os.environ.get("USEP_REGISTRY_PREFIX", "registry")),

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-from usep.core.ids import uuid7
+from usep.core.ids import entity_uuid
 from usep.ontology.gate import Candidate, GateResult, Quarantine, map_record, validate
 from usep.ontology.model import OntologyBundle
 from usep.pipeline.state_tables import STATE_TABLES
@@ -45,9 +45,9 @@ def to_candidate(bundle: OntologyBundle, source_system: str, source_object: str,
 
 
 def validate_with_common(bundle: OntologyBundle, cand: Candidate, common: Mapping[str, Any]) -> GateResult:
-    """Gate G1 over the candidate plus common attributes. entity_id here is a throwaway UUID v7 used only to pass
-    the check: the resolver and fabric writer assign the real id (step 6), so replaying a record cannot mint a
-    second entity."""
+    """Gate G1 over the candidate plus common attributes. entity_id is the derived UUID v5 of tenant, source system and
+    source id: the fabric writer derives the same id, so replaying a record cannot mint a second entity."""
     if cand.kind == "node":
-        cand = Candidate("node", cand.type, {**cand.attributes, **common, "entity_id": str(uuid7())})
+        eid = entity_uuid(str(common.get("tenant_id", "")), str(common.get("source_system", "")), str(common.get("source_id", "")))
+        cand = Candidate("node", cand.type, {**cand.attributes, **common, "entity_id": str(eid)})
     return validate(bundle, cand)
