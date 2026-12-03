@@ -8,7 +8,7 @@ from contextvars import ContextVar
 from types import MappingProxyType
 from typing import Final
 
-CONTEXT_KEYS: Final = frozenset({"tenant_id", "run_id", "package_id"})
+CONTEXT_KEYS: Final = frozenset({"tenant_id", "connector_activity_id", "package_id"})
 
 _values: ContextVar[Mapping[str, str]] = ContextVar(
     "usep_observability_context", default=MappingProxyType({})

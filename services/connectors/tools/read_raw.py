@@ -1,54 +1,41 @@
-"""Look at what has landed: list recent raw objects, or decrypt one and print it.
+"""Decrypt one raw or normalized JSON file from the object store and print it.
 
-    python -m tools.read_raw                 # list the latest objects
-    python -m tools.read_raw <object_key>    # decrypt and print one
+    python -m tools.read_raw <object_key>      # e.g. raw_data/<connector_id>/<activity_id>/<datetime>/<file>.json
 
-Decrypting needs the key-encryption key, so it works only where the service itself runs.
+Decrypting needs the encryption key, so it works only where the service itself runs.
 """
 
 from __future__ import annotations
 
 import asyncio
-import base64
+import hashlib
 import json
 import sys
 
-from sqlalchemy import select
-
 from config import get_settings
-from db.base import create_engine, create_session_factory
-from db.models import RawObjectRow
-from db.ports_sql import SqlRawIndex
 from raw_store import make_object_store
-from normalize_job import read_raw_object
 from usep.adapters.local_kek.key_store import LocalKeyEncryption
+from usep.ingestion.raw.envelope import open_envelope, parse
 
 
 async def _main(argv: list[str]) -> int:
+    if not argv:
+        print(__doc__, file=sys.stderr)
+        return 2
     settings = get_settings()
     if not settings.tenant_id:
-        print("USEP_INGESTION_TENANT_ID is not set", file=sys.stderr)
+        print("TENANT_ID is not set", file=sys.stderr)
         return 2
-    engine = create_engine(settings.database_url)
-    session_factory = create_session_factory(engine)
-    try:
-        if not argv:
-            async with session_factory() as session:
-                rows = await session.scalars(
-                    select(RawObjectRow)
-                    .where(RawObjectRow.tenant_id == settings.tenant_id)
-                    .order_by(RawObjectRow.imported_at.desc())
-                    .limit(20)
-                )
-                for row in rows:
-                    print(f"{row.imported_at:%Y-%m-%d %H:%M:%S}  {row.source:<10} {row.object_id:<24} {row.object_key}")
-            return 0
-        store = make_object_store(settings, session_factory)
-        keys = LocalKeyEncryption(base64.b64decode(settings.dev_kek_b64))
-        print(json.dumps(await read_raw_object(SqlRawIndex(session_factory), store, keys, settings.tenant_id, argv[0]), indent=2))
-        return 0
-    finally:
-        await engine.dispose()
+    from container import _kek
+
+    store = make_object_store(settings)
+    keys = LocalKeyEncryption(_kek(settings))
+    envelope = parse(await store.get(argv[0]))
+    data_key = await keys.unwrap(settings.tenant_id, envelope.wrapped_key, envelope.kek_id)
+    plaintext = open_envelope(envelope, data_key, aad=argv[0].encode("utf-8"))
+    print(json.dumps(json.loads(plaintext), indent=2))
+    print(f"sha256: {hashlib.sha256(plaintext).hexdigest()}", file=sys.stderr)
+    return 0
 
 
 if __name__ == "__main__":

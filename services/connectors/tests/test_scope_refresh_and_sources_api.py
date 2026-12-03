@@ -32,8 +32,8 @@ class Finding(FakeConnector):
 
 def _service(connectors, cursor_manager, raw_payload_writer, audit_writer) -> SyncService:
     return SyncService(
-        connectors=connectors, cursor_manager=cursor_manager, writer_factory=lambda _r, _a, **_kw: raw_payload_writer,
-        audit_writer_factory=lambda _r: audit_writer,
+        connectors=connectors, cursor_manager_factory=lambda _store: cursor_manager, writer_factory=lambda *_args, **_kw: raw_payload_writer,
+        audit_writer_factory=lambda _trace_id: audit_writer,
     )
 
 

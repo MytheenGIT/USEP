@@ -17,13 +17,20 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlparse
 
-from common.client_base import error_detail
+from common.binary_store import BinaryStore
+from common.client_base import PayloadTooLarge, error_detail
 from common.connector_base import ObjectError, ScopeCheck, ScopeFetch, SourceCheck
 from common.scopes import confluence_scope_problem
 from common.source_document import SourceType
 from common.timeutil import parse_ts, to_utc_iso
 from confluence.client import ConfluenceClient
-from confluence.models import ConfluenceChildRef, ConfluenceDocument, ConfluenceVersion
+from confluence.models import (
+    ConfluenceAttachmentMeta,
+    ConfluenceChildRef,
+    ConfluenceComment,
+    ConfluenceDocument,
+    ConfluenceVersion,
+)
 
 _SPACE_URL = re.compile(r"/spaces/([^/]+)")
 _PAGE_URL = re.compile(r"/pages/(\d+)")
@@ -74,8 +81,14 @@ class ConfluenceConnector:
         page_size: int = 25,
         fetch_version_history: bool = True,
         version_history_limit: int = 50,
+        binary_store: BinaryStore | None = None,
+        download_attachments: bool = True,
+        attachment_max_bytes: int = 1_073_741_824,
     ) -> None:
         self._client = client
+        self._binary_store = binary_store
+        self._download_attachments = download_attachments
+        self._attachment_max_bytes = attachment_max_bytes
         self._base_url = base_url.rstrip("/")
         self._scopes = list(dict.fromkeys(s.strip() for s in space_keys if s.strip()))
         self._page_size = page_size
@@ -125,6 +138,9 @@ class ConfluenceConnector:
             if self._fetch_version_history
             else []
         )
+        raw_comments = await self._client.get_page_comments(page_id)
+        raw_attachments = await self._client.get_page_attachments(page_id)
+        attachments = [await self._attachment(page_id, a) for a in raw_attachments]
         children = [
             ConfluenceChildRef(page_id=str(c["id"]), title=c.get("title", ""), url=_page_url(self._base_url, c))
             for c in raw_children
@@ -151,7 +167,10 @@ class ConfluenceConnector:
             source_object_id=page_id,
             source_url=_page_url(self._base_url, page),
             retrieved_at=datetime.now(UTC),
-            raw_payload={"page": page, "children": raw_children, "versions": raw_versions},
+            raw_payload={
+                "page": page, "children": raw_children, "versions": raw_versions,
+                "comments": raw_comments, "attachments": raw_attachments,
+            },
             scope=scope,
             source_version=source_version,
             acl={"space_key": space_key, "read_restriction_groups": read_groups},
@@ -165,7 +184,45 @@ class ConfluenceConnector:
             version_history=[_version(v) for v in raw_versions],
             ancestors=ancestors,
             children=children,
+            comments=[
+                ConfluenceComment(
+                    comment_id=str(c["id"]),
+                    author=(((c.get("version") or {}).get("by")) or {}).get("displayName"),
+                    body=((c.get("body") or {}).get("storage") or {}).get("value", ""),
+                    created_at=(c.get("version") or {}).get("when"),
+                )
+                for c in raw_comments
+            ],
+            attachments=attachments,
         )
+
+    async def _attachment(self, page_id: str, raw: dict[str, Any]) -> ConfluenceAttachmentMeta:
+        meta = ConfluenceAttachmentMeta(
+            attachment_id=str(raw["id"]),
+            filename=raw.get("title", ""),
+            mime_type=(raw.get("metadata") or {}).get("mediaType") or (raw.get("extensions") or {}).get("mediaType"),
+            size_bytes=(raw.get("extensions") or {}).get("fileSize"),
+        )
+        link = (raw.get("_links") or {}).get("download", "")
+        if not self._download_attachments or not link or self._binary_store is None:
+            meta.skipped_reason = "disabled"
+            return meta
+        if meta.size_bytes is not None and meta.size_bytes > self._attachment_max_bytes:
+            meta.skipped_reason = "Q-SIZE"
+            return meta
+        key = f"confluence/{page_id}/{meta.attachment_id}/{meta.filename}"
+        existing = self._binary_store.exists(key)  # attachment ids are immutable
+        if existing:
+            meta.stored_ref = existing
+            return meta
+        try:
+            data = await self._client.download_attachment(link, self._attachment_max_bytes)
+            meta.stored_ref, meta.content_hash = self._binary_store.put(key, data)
+        except PayloadTooLarge:
+            meta.skipped_reason = "Q-SIZE"
+        except Exception:  # noqa: BLE001 -- one file must not fail the page; the reason is kept on the metadata
+            meta.skipped_reason = "download_failed"
+        return meta
 
     async def fetch_scope(self, scope: str, cursor: str | None) -> ScopeFetch:
         pages = await self._client.search_pages(self.build_cql(scope, cursor), limit=self._page_size)

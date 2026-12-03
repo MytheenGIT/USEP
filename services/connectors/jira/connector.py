@@ -32,7 +32,7 @@ from common.source_document import SourceType, hash_payload
 from common.timeutil import parse_ts, to_utc_iso
 from jira.adf import adf_to_markdown
 from jira.client import JiraClient
-from jira.models import JiraAttachmentMeta, JiraChangelogEntry, JiraComment, JiraDocument
+from jira.models import JiraAttachmentMeta, JiraChangelogEntry, JiraComment, JiraDocument, JiraLink
 
 logger = structlog.get_logger(__name__)
 
@@ -214,6 +214,16 @@ class JiraConnector:
             await self._attachment(key, version, a, scope, errors) for a in (fields.get("attachment") or [])
         ]
 
+        linked_issues = [
+            JiraLink(
+                link_type=(link.get("type") or {}).get("name", ""),
+                direction="outward" if "outwardIssue" in link else "inward",
+                issue_key=(link.get("outwardIssue") or link.get("inwardIssue") or {}).get("key", ""),
+                summary=((link.get("outwardIssue") or link.get("inwardIssue") or {}).get("fields") or {}).get("summary"),
+                status=(((link.get("outwardIssue") or link.get("inwardIssue") or {}).get("fields") or {}).get("status") or {}).get("name"),
+            )
+            for link in fields.get("issuelinks") or []
+        ]
         description = adf_to_markdown(fields.get("description"))
         project = fields.get("project") or {}
         security = fields.get("security") or {}
@@ -252,6 +262,9 @@ class JiraConnector:
             comments=comments,
             changelog=changelog,
             attachments=attachments,
+            assignee=(fields.get("assignee") or {}).get("displayName"),
+            reporter=(fields.get("reporter") or {}).get("displayName"),
+            linked_issues=linked_issues,
         )
 
     async def fetch_scope(self, scope: str, cursor: str | None) -> ScopeFetch:

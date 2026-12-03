@@ -53,6 +53,52 @@ class AdoClient(BaseAPIClient):
         )
         return result.get("value", [])
 
+    async def list_work_item_comments(self, project: str, item_id: int) -> list[dict]:
+        """Every discussion comment on a work item, following the continuation token to the end."""
+        comments: list[dict] = []
+        token: str | None = None
+        while True:
+            params: dict[str, str] = {"api-version": "7.0-preview.3"}
+            if token:
+                params["continuationToken"] = token
+            page = await self.get_json(f"/{quote(project, safe='')}/_apis/wit/workItems/{item_id}/comments", params=params)
+            comments.extend(page.get("comments", []))
+            token = page.get("continuationToken")
+            if not token:
+                return comments
+
+    async def list_repo_items(self, project: str, repo: str, branch: str) -> list[dict]:
+        """Every file and folder of the repository at ``branch``, with sizes."""
+        result = await self.get_json(
+            f"/{quote(project, safe='')}/_apis/git/repositories/{quote(str(repo), safe='')}/items",
+            params={
+                "recursionLevel": "Full", "includeContentMetadata": "true", "api-version": "7.0",
+                "versionDescriptor.version": branch, "versionDescriptor.versionType": "branch",
+            },
+        )
+        return result.get("value", [])
+
+    async def get_repo_file(self, project: str, repo: str, branch: str, path: str, max_bytes: int) -> bytes:
+        """The raw bytes of one file at ``branch``."""
+        url = (
+            f"/{quote(project, safe='')}/_apis/git/repositories/{quote(str(repo), safe='')}/items"
+            f"?path={quote(path, safe='/')}&versionDescriptor.version={quote(branch, safe='')}"
+            "&versionDescriptor.versionType=branch&api-version=7.0"
+        )
+        return await self.get_bytes(url, max_bytes)
+
+    async def list_pr_threads(self, project: str, repo: str, pr_id: int) -> list[dict]:
+        """Review threads (comments on the pull request and its code)."""
+        result = await self.get_json(
+            f"/{quote(project, safe='')}/_apis/git/repositories/{quote(str(repo), safe='')}/pullrequests/{pr_id}/threads",
+            params={"api-version": "7.0"},
+        )
+        return result.get("value", [])
+
+    async def download_attachment(self, url: str, max_bytes: int) -> bytes:
+        """A work item attachment, from its absolute link on this organisation's host."""
+        return await self.get_bytes(url, max_bytes)
+
     async def list_repositories(self, project: str) -> list[dict]:
         """List repositories in a project."""
         result = await self.get_json(f"/{quote(project, safe='')}/_apis/git/repositories", params={"api-version": "7.0"})

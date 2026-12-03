@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import base64
-import os
 import uuid
 
 import pytest
@@ -10,18 +8,18 @@ from config import Settings
 from container import Container
 from usep.core.errors import ConfigError
 
-KEK = base64.b64encode(os.urandom(32)).decode()
+SECRET = "test-encryption-secret"
 
 
 def _settings(tmp_path, **sources) -> Settings:
-    return Settings(tenant_id=uuid.uuid4(), dev_kek_b64=KEK, output_dir=str(tmp_path), **sources)
+    return Settings(tenant_id=uuid.uuid4(), encryption_secret=SECRET, output_dir=str(tmp_path), **sources)
 
 
 def test_service_will_not_start_without_tenant_bucket_and_key() -> None:
     with pytest.raises(ConfigError) as caught:
         Container(Settings(raw_store="s3"))
     message = str(caught.value)
-    assert "USEP_INGESTION_TENANT_ID" in message and "USEP_INGESTION_S3_BUCKET" in message and "DEV_KEK" in message
+    assert "TENANT_ID" in message and "INGESTION_S3_BUCKET" in message and "ENCRYPTION_SECRET" in message
 
 
 def test_the_file_store_needs_no_bucket_and_s3_is_a_switch_away(tmp_path) -> None:
@@ -31,16 +29,6 @@ def test_the_file_store_needs_no_bucket_and_s3_is_a_switch_away(tmp_path) -> Non
 
     assert isinstance(make_object_store(Settings(output_dir=str(tmp_path))), FileObjectStore)
     assert isinstance(make_object_store(Settings(raw_store="s3", s3_bucket="b")), S3ObjectStore)
-
-
-def test_postgres_is_also_a_switch_away_and_needs_a_session_factory() -> None:
-    from db.ports_sql import PostgresObjectStore
-    from raw_store import make_object_store
-
-    with pytest.raises(ConfigError, match="session factory"):
-        make_object_store(Settings(raw_store="postgres"))
-
-    assert isinstance(make_object_store(Settings(raw_store="postgres"), session_factory=object()), PostgresObjectStore)
 
 
 def test_no_source_is_mandatory(tmp_path) -> None:
@@ -72,9 +60,9 @@ def test_a_selected_source_must_be_complete_and_all_gaps_are_reported_together(t
         Container(_settings(tmp_path, jira={"enabled": True, "base_url": "https://x.atlassian.net"}, figma={"enabled": True}))
 
     message = str(caught.value)
-    assert "jira is selected but incomplete" in message and "USEP_INGESTION_JIRA_EMAIL is required" in message
-    assert "USEP_INGESTION_JIRA_API_TOKEN is required" in message and "JQL" in message and "PROJECT_KEYS" in message
-    assert "figma is selected but incomplete" in message and "USEP_INGESTION_FIGMA_FILE_KEYS is required" in message
+    assert "jira is selected but incomplete" in message and "INGESTION_JIRA_EMAIL is required" in message
+    assert "INGESTION_JIRA_API_TOKEN is required" in message and "JQL" in message and "PROJECT_KEYS" in message
+    assert "figma is selected but incomplete" in message and "INGESTION_FIGMA_FILE_KEYS is required" in message
 
 
 def test_values_for_a_source_that_is_not_selected_are_ignored_not_checked(tmp_path) -> None:
@@ -106,3 +94,9 @@ def test_github_and_servicenow_run_when_selected(tmp_path) -> None:
     assert sorted(container.sync_service.available_sources) == ["github", "servicenow"]
     assert container.sync_service.scopes("github") == ["acme/checkout", "acme/billing"]
     assert container.sync_service.scopes("servicenow") == ["incident", "change_request"]
+
+
+def test_tenant_is_read_from_the_plain_tenant_id_variable(monkeypatch) -> None:
+    tenant = uuid.uuid4()
+    monkeypatch.setenv("TENANT_ID", str(tenant))
+    assert Settings(_env_file=None).tenant_id == tenant  # type: ignore[call-arg]

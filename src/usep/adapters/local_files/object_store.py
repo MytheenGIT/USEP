@@ -47,6 +47,21 @@ class FileObjectStore:
     async def exists(self, key: str) -> bool:
         return await asyncio.to_thread(self._path(key).is_file)
 
+    async def list_keys(self, prefix: str) -> list[str]:
+        """Every key under ``prefix`` (a folder such as ``normalized_data/<id>/``), sorted."""
+
+        def _walk() -> list[str]:
+            base = self._path(prefix.rstrip("/"))
+            if not base.is_dir():
+                return []
+            return sorted(
+                path.relative_to(self._root).as_posix()
+                for path in base.rglob("*")
+                if path.is_file() and not path.name.startswith(".part-")
+            )
+
+        return await asyncio.to_thread(_walk)
+
     async def check(self) -> list[str]:
         """Fail fast if the folder cannot be written."""
 

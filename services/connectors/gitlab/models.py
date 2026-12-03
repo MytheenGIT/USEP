@@ -43,6 +43,16 @@ class GitLabDiff(BaseModel):
     deleted_file: bool = False
 
 
+class GitLabFileDocument(SourceDocument):
+    """One file of a project snapshot, as text. Binary files are not stored."""
+
+    project_id: str
+    path: str
+    blob_sha: str
+    size: int
+    text: str
+
+
 class GitLabDocument(SourceDocument):
     """Normalized GitLab merge request. Commits/discussions/diffs stay separate."""
 

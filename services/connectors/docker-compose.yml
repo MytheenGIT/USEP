@@ -1,5 +1,5 @@
 # Local stack: Postgres for the indexes and the audit trail, and the ingestion service.
-# Raw objects land as encrypted files in ./output/raw (git-ignored) by default; set USEP_INGESTION_RAW_STORE=postgres
+# Raw objects land as encrypted files in ./output/raw (git-ignored) by default; set INGESTION_RAW_STORE=postgres
 # in .env to keep them in this Postgres instead (no S3 needed), or =s3 once a bucket is connected.
 #   docker compose up --build   # reads the values from .env in this folder
 services:
@@ -25,13 +25,14 @@ services:
     image: postgres:16
     environment:
       PGPASSWORD: usep
+      PGOPTIONS: -c search_path=esl
     volumes:
       - ./db/init:/init:ro
-    # Runs every script in db/init in name order: 000 renames legacy names, 001 creates the data model.
+    # Creates the esl schema, then runs every script in db/init in name order: 000 renames legacy names, 001 creates the data model.
     command:
       - sh
       - -c
-      - 'for f in /init/*.sql; do echo "applying $$f"; psql -h postgres -U usep -d usep_ingestion -v ON_ERROR_STOP=1 -f "$$f" || exit 1; done'
+      - 'psql -h postgres -U usep -d usep_ingestion -v ON_ERROR_STOP=1 -c "CREATE SCHEMA IF NOT EXISTS esl" && for f in /init/*.sql; do echo "applying $$f"; psql -h postgres -U usep -d usep_ingestion -v ON_ERROR_STOP=1 -f "$$f" || exit 1; done'
     depends_on:
       postgres:
         condition: service_healthy
@@ -44,8 +45,8 @@ services:
       - path: .env
         required: false
     environment:
-      USEP_INGESTION_DATABASE_URL: postgresql+asyncpg://usep:usep@postgres:5432/usep_ingestion
-      USEP_INGESTION_OUTPUT_DIR: /app/output
+      INGESTION_DATABASE_URL: postgresql+asyncpg://usep:usep@postgres:5432/usep_ingestion
+      INGESTION_OUTPUT_DIR: /app/output
       # Telemetry is off unless this is set. Docker Desktop reaches a host collector as host.docker.internal.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       DEPLOY_ENV: ${DEPLOY_ENV:-poc}

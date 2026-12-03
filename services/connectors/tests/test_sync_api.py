@@ -25,6 +25,10 @@ class _FakeCursorManager:
 
 
 class _FakeWriter:
+    digests: list = []
+    landed: list = []
+    bytes_written = 0
+
     async def write(self, *args, **kwargs):
         from usep.ingestion.raw.writer import Outcome
 
@@ -43,9 +47,9 @@ class _FakeAudit:
 def _client(connectors) -> TestClient:
     service = SyncService(
         connectors=connectors,
-        cursor_manager=_FakeCursorManager(),
-        writer_factory=lambda connector_activity_id, audit, **_kw: _FakeWriter(),
-        audit_writer_factory=lambda connector_activity_id: _FakeAudit(),
+        cursor_manager_factory=lambda _store: _FakeCursorManager(),
+        writer_factory=lambda *_args, **_kw: _FakeWriter(),
+        audit_writer_factory=lambda _trace_id: _FakeAudit(),
     )
     app = FastAPI()
     app.state.sync_service = service

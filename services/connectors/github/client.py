@@ -90,3 +90,11 @@ class GitHubClient(BaseAPIClient):
 
     async def list_pr_files(self, full_name: str, number: int) -> list[dict[str, Any]]:
         return await self.get_all_pages(f"/repos/{full_name}/pulls/{number}/files")
+
+    async def get_tree(self, full_name: str, ref: str) -> dict[str, Any]:
+        """Every path in the repository at ``ref`` (a branch name or commit). ``truncated`` is True past GitHub's cap."""
+        return await self.get_json(f"/repos/{full_name}/git/trees/{ref}", params={"recursive": "1"})
+
+    async def get_blob(self, full_name: str, sha: str) -> dict[str, Any]:
+        """One file's content, base64 in ``content``. Works for any size GitHub stores (up to 100 MB)."""
+        return await self.get_json(f"/repos/{full_name}/git/blobs/{sha}")

@@ -35,17 +35,17 @@ consume its output, they don't participate in ingestion.
    mapping exists (LLD 4.4). A JQL query or URL scope is stored in the key as a short hash.
 4. The cursor moves only after the writes, and never past an object whose write failed. That object is
    fetched again on the next run.
-5. Every run has one hash-chained trail in the `audit_event` table (one chain per run id, UPDATE and DELETE
+5. Every run has one hash-chained trail in the `audit_log` table (one chain per connector activity, UPDATE and DELETE
    blocked by a trigger on Postgres) and one `run_snapshot` row with the configuration in effect, secrets left out.
 
-Settings the service will not start without: `USEP_INGESTION_TENANT_ID` and `USEP_INGESTION_DEV_KEK_B64`, plus
-`USEP_INGESTION_S3_BUCKET` when the raw store is `s3`. AWS credentials come from the usual boto3 chain.
-Figma file keys are ignored until `USEP_INGESTION_FIGMA_DPIA_APPROVED=true` (ADR-025, O-05).
+Settings the service will not start without: `TENANT_ID` and `INGESTION_ENCRYPTION_SECRET`, plus
+`INGESTION_S3_BUCKET` when the raw store is `s3`. AWS credentials come from the usual boto3 chain.
+Figma file keys are ignored until `INGESTION_FIGMA_DPIA_APPROVED=true` (ADR-025, O-05).
 
 ### Run it
 
 While S3 is not connected, raw objects land as files in the repo folder and S3 is a setting away
-(`USEP_INGESTION_RAW_STORE=file` is the default; `s3` switches to the bucket). A third option, `postgres`,
+(`INGESTION_RAW_STORE=file` is the default; `s3` switches to the bucket). A third option, `postgres`,
 stores the same encrypted bytes in a `raw_blob` table instead of a folder or a bucket — useful when you have
 a database running (for example from `docker-compose.yml`) but no S3 access yet. All three stores use the
 same keys and the same encrypted bytes, so switching between them is one setting.
@@ -57,19 +57,19 @@ docker compose up --build    # Postgres and the service on http://localhost:8000
 ```
 
 ```bash
-curl -X POST "http://localhost:8000/sync/jira" -H "Authorization: Bearer $USEP_INGESTION_API_TOKEN"
+curl -X POST "http://localhost:8000/sync/jira" -H "Authorization: Bearer $INGESTION_API_TOKEN"
 ```
 
 What you can check afterwards (all under `services/connectors/output/`, which is git-ignored):
 
 - `output/raw/raw/<tenant>/<source>/<scope id>/<type>/<id>/<hash>.json`: the raw objects, encrypted.
 - `output/<source>/<run>.json` and `<run>.summary.json`: the readable result of each run, without any document the
-  writer quarantined. These files are not encrypted; set `USEP_INGESTION_JSON_SINK_ENABLED=false` before real data.
+  writer quarantined. These files are not encrypted; set `INGESTION_JSON_SINK_ENABLED=false` before real data.
 - `docker compose exec connectors python -m tools.read_raw` lists what landed, and `... read_raw <object_key>`
   decrypts one object with the key from `.env`.
 
 To use S3 instead: create the bucket first (block public access, versioning and Object Lock on, server-side
-encryption), then set `USEP_INGESTION_RAW_STORE=s3`, `USEP_INGESTION_S3_BUCKET`, `USEP_INGESTION_S3_REGION` and AWS
+encryption), then set `INGESTION_RAW_STORE=s3`, `INGESTION_S3_BUCKET`, `INGESTION_S3_REGION` and AWS
 credentials (or a role). The service checks the bucket at start-up and refuses to start if it cannot use it; it only
 warns if versioning or Object Lock is missing, since those are bucket settings it cannot enforce.
 
@@ -82,7 +82,7 @@ Still development-only and to be replaced before real data (decisions pending, s
 - `LogEventPublisher` only logs. The `raw.<family>` topic on Kafka needs its adapter and ADR-037 (O-19).
 - Source tokens still come from environment settings. The Vault references are open item O-18 (ADR-036).
 - The Postgres tables are created at startup (`create_all`); there is no migration tool yet.
-- The readable run output in `output/` (`USEP_INGESTION_JSON_SINK_ENABLED`, on by default for now) is unencrypted.
+- The readable run output in `output/` (`INGESTION_JSON_SINK_ENABLED`, on by default for now) is unencrypted.
   Turn it off before real data. Jira attachments, when downloaded, are also saved unscanned and unencrypted under
   `output/binaries`; they do not go through the writer yet.
 
@@ -130,7 +130,7 @@ main.py         FastAPI app factory
 ## Sources, scopes, cursors and failures
 
 **Every source is optional.** An admin may have no Jira or no Figma, so nothing is read from a source until it is
-selected with `USEP_INGESTION_<SOURCE>_ENABLED=true`. A selected source must then be complete: the service lists
+selected with `INGESTION_<SOURCE>_ENABLED=true`. A selected source must then be complete: the service lists
 every missing or wrong value at once and refuses to start (for example Jira without an email, a token, or any JQL
 or project key). Values for a source that is not selected are ignored (a warning says so), and a service with no
 source selected starts and reads nothing.
@@ -166,7 +166,7 @@ cursor is held at the oldest failed object's version so the next run picks it
 up again. A scope that cannot be read at all fails only that scope.
 
 The scheduler registers one job per source and scope; each uses its source's interval unless
-`USEP_INGESTION_SCHEDULER_SCOPE_INTERVAL_MINUTES` (JSON, `{"jira:project = ABC": 10}`) overrides it. A manual
+`INGESTION_SCHEDULER_SCOPE_INTERVAL_MINUTES` (JSON, `{"jira:project = ABC": 10}`) overrides it. A manual
 `POST /sync/<source>` and a scheduled job never sync the same scope at the
 same time; the second one is reported in `skipped_scopes`.
 
@@ -174,8 +174,8 @@ Retries, back-off and rate limiting are not implemented here yet (connector
 runtime work); a 429 or 5xx currently becomes an object or scope error and is
 retried on the next run.
 
-Binaries: Jira attachments up to `USEP_INGESTION_JIRA_ATTACHMENT_MAX_BYTES`
-(default 1 MB, LLD Q-SIZE) and, if `USEP_INGESTION_FIGMA_DOWNLOAD_EXPORTS=true`,
+Binaries: Jira attachments up to `INGESTION_JIRA_ATTACHMENT_MAX_BYTES`
+(default 1 MB, LLD Q-SIZE) and, if `INGESTION_FIGMA_DOWNLOAD_EXPORTS=true`,
 Figma frame renders are written to `<output_dir>/binaries`. Larger files keep
 their metadata with `skipped_reason: "Q-SIZE"`.
 
@@ -204,10 +204,10 @@ cd services/connectors && uvicorn main:app --reload --env-file .env
 asked to). Without it, anything set only in `.env` (for example the Infisical vault settings below) is silently
 missing, even though the file looks right.
 
-Configure via environment variables, e.g. `USEP_INGESTION_JIRA_BASE_URL`,
-`USEP_INGESTION_JIRA_EMAIL`, `USEP_INGESTION_JIRA_API_TOKEN`,
-`USEP_INGESTION_GITLAB_PROJECT_IDS`, `USEP_INGESTION_CONFLUENCE_SPACE_KEYS`,
-`USEP_INGESTION_FIGMA_FILE_KEYS`, `USEP_INGESTION_DATABASE_URL`. See
+Configure via environment variables, e.g. `INGESTION_JIRA_BASE_URL`,
+`INGESTION_JIRA_EMAIL`, `INGESTION_JIRA_API_TOKEN`,
+`INGESTION_GITLAB_PROJECT_IDS`, `INGESTION_CONFLUENCE_SPACE_KEYS`,
+`INGESTION_FIGMA_FILE_KEYS`, `INGESTION_DATABASE_URL`. See
 `config.py` for the full list and defaults. Never commit real tokens;
 follow the repo-wide Vault-reference rule in the root `README.md`.
 
@@ -227,9 +227,9 @@ cd services/connectors && PYTHONPATH=../../src pytest
 
 ## Admin console API (what the UI calls)
 
-The admin console lives under `/api` and is what `ui/` talks to. An admin signs in (`USEP_INGESTION_ADMIN_USERNAME` and
-`_ADMIN_PASSWORD`; with none set, nobody can sign in), builds a **configuration**, and the service reads it and builds the
-knowledge-graph view. Sessions are in memory and last `USEP_INGESTION_SESSION_TTL_HOURS` (8).
+The admin console lives under `/api` and is what `ui/` talks to. An admin signs in (`INGESTION_ADMIN_USERNAME` and
+`_ADMIN_PASSWORD_HASH`; with none set, nobody can sign in), builds a **configuration**, and the service reads it and builds the
+knowledge-graph view. Sessions are in memory and last `INGESTION_SESSION_TTL_HOURS` (8).
 
 **No connector is mandatory.** A configuration holds only the connectors the admin switched on (`enabled: true`); the rest are
 stored as not used and are never read. At least one must be on, and a connector that is on must be complete. Per connector:
@@ -247,7 +247,7 @@ The secret is called a token everywhere (a password for ServiceNow). **SSH keys*
 platform API, so with `auth_method: ssh_key` the service runs `git` over SSH and reads the commit history (one document per commit):
 no pull requests, merge requests, comments or reviews, and no "every repository" list. The key must be a whole private key without
 a passphrase. It is written to a private temporary file for one command, deleted after, and never stored or logged. SSH is refused
-unless the host's key is known: github.com and gitlab.com work out of the box (their published keys are built in); a self-hosted host needs the operator to give its key (`USEP_INGESTION_SSH_KNOWN_HOSTS` or `_FILE`): hosts are checked strictly, never
+unless the host's key is known: github.com and gitlab.com work out of the box (their published keys are built in); a self-hosted host needs the operator to give its key (`INGESTION_SSH_KNOWN_HOSTS` or `_FILE`): hosts are checked strictly, never
 trusted on first use. The SSH path was tested against a local repository, not over a real SSH connection.
 
 A connector can use `use_server_credentials: true` instead of typed ones when the server holds them. Typed tokens are held in
@@ -276,15 +276,15 @@ the raw store, the audit trail and a run snapshot, and a cursor per source and s
 repository, and so on) persisted the same way a scheduled run's is. The first read of a scope is always full, since it has no
 cursor yet; a later Refetch, or resubmitting with the same scopes, reads only what changed since that scope was last read. It is
 `ready` when every selected source was read; a source that was not selected never counts. Typed hosts are guarded
-(https only, no private addresses unless `USEP_INGESTION_ALLOW_PRIVATE_SOURCE_HOSTS=true`, and an optional allow-list in
-`USEP_INGESTION_ALLOWED_SOURCE_HOSTS`).
+(https only, no private addresses unless `INGESTION_ALLOW_PRIVATE_SOURCE_HOSTS=true`, and an optional allow-list in
+`INGESTION_ALLOWED_SOURCE_HOSTS`).
 
 ## Service API (machine use)
 
 Base URL: `http://localhost:8000` (or the compose service at the same port). The interactive
 spec is served at `/docs` (Swagger UI) and `/openapi.json`, which a UI can use to generate a typed client.
 
-CORS is enabled for the origins in `USEP_INGESTION_CORS_ORIGINS` (default: `http://localhost:3000`, `http://localhost:5173`).
+CORS is enabled for the origins in `INGESTION_CORS_ORIGINS` (default: `http://localhost:3000`, `http://localhost:5173`).
 
 | Method | Path | Returns |
 |---|---|---|
@@ -316,8 +316,8 @@ export async function fetchJiraRuns() {
 ```
 
 `/sync/*`, `/results/*` and `/sources` require `Authorization: Bearer <token>`, where the token is
-`USEP_INGESTION_API_TOKEN` (from the environment or Vault, never committed). With no token set those
-routes return 503. For local development only, `USEP_INGESTION_AUTH_DISABLED=true` turns the check off.
+`INGESTION_API_TOKEN` (from the environment or Vault, never committed). With no token set those
+routes return 503. For local development only, `INGESTION_AUTH_DISABLED=true` turns the check off.
 `/health` is always open.
 
 `GET /results/{source}` is paginated with `limit` (default 50, max 200) and `offset`, ordered by each
@@ -325,9 +325,9 @@ run's `started_at` (newest first); the `X-Total-Count` header has the total. Unr
 
 ## Schedules, webhooks and refetch
 
-- **Two schedulers, for two different things.** The settings below (`USEP_INGESTION_SCHEDULER_*`, in `.env`) schedule the sources set in `.env`. The **Settings > Scheduler** page schedules the configurations the admin makes in the console; that is the next bullet, and it needs nothing in `.env`.
-- **Jira and Confluence** run on cron: `USEP_INGESTION_SCHEDULER_JIRA_CRON` (default every 30 minutes) and `..._CONFLUENCE_CRON` (hourly). Five fields, UTC. A wrong expression stops the service at start. A per-scope entry in `scope_interval_minutes` still wins, and an empty cron falls back to the interval. The other sources keep their interval.
-- **GitLab** also reads on a webhook. In the GitLab project add a webhook to `https://<host>/webhooks/gitlab`, tick push, merge request and comment events, and set the Secret token to `USEP_INGESTION_GITLAB_WEBHOOK_SECRET`. The call is checked with that secret (not the API bearer token) and answers 202 at once; the repository is then read in the background. Several events during one read cause one more read. The interval job stays as the safety net for a lost webhook.
+- **Two schedulers, for two different things.** The settings below (`INGESTION_SCHEDULER_*`, in `.env`) schedule the sources set in `.env`. The **Settings > Scheduler** page schedules the configurations the admin makes in the console; that is the next bullet, and it needs nothing in `.env`.
+- **Jira and Confluence** run on cron: `INGESTION_SCHEDULER_JIRA_CRON` (default every 30 minutes) and `..._CONFLUENCE_CRON` (hourly). Five fields, UTC. A wrong expression stops the service at start. A per-scope entry in `scope_interval_minutes` still wins, and an empty cron falls back to the interval. The other sources keep their interval.
+- **GitLab** also reads on a webhook. In the GitLab project add a webhook to `https://<host>/webhooks/gitlab`, tick push, merge request and comment events, and set the Secret token to `INGESTION_GITLAB_WEBHOOK_SECRET`. The call is checked with that secret (not the API bearer token) and answers 202 at once; the repository is then read in the background. Several events during one read cause one more read. The interval job stays as the safety net for a lost webhook.
 - **Refetch** (admin console): `POST /api/configurations/{id}/connectors/{source}/refresh` (the path keeps its original name) reads one connector of a ready configuration again and rebuilds the graph from all saved results. The read starts from the connector's cursor, so it fetches only what changed since the last read, and that is added to the saved results (a changed object replaces its old copy, a new one is added). An object deleted at the source stays until the configuration is read in full again (Edit and resubmit). The first successful read of a connector (at creation, or when it is added) records `first_read_at` and `last_read_at` together; every later read (this one, or a scheduled one) moves only `last_read_at`. The UI shows both; a failed read changes neither. A configuration made before these were recorded shows "not recorded" for both until its next read, which sets the last-read time; its first-read time stays "not recorded", since that moment was not saved and a later read is not put in its place. If the read fails, the saved results and graph stay and `status_detail` says why. It needs the connector's credentials: server credentials always work; a token typed into the form is kept only when the vault is on.
 - **Settings > Scheduler** (admin console): the admin turns automatic updates on and gives each connector a cron expression (five fields, UTC). It is saved in Postgres (`console_scheduler_settings`) and applied at once, with no restart; after a restart the saved choice is applied again. When a connector's time comes, it is refetched, exactly as the Refetch button does, for every **ready** configuration that uses it. A configuration that is busy (the admin pressed Refetch) is skipped until the next time. A connector with a typed-in token is refetched only when the vault is on. The jobs live in this process, so run one service instance. After a restart, a configuration cut off in the middle of a refetch goes back to ready with its saved results; one that never finished its first read shows as failed.
 
@@ -335,8 +335,8 @@ run's `started_at` (newest first); the `X-Total-Count` header has the total. Unr
 
 Credentials and secrets can live in Infisical instead of `.env`. It is off until the settings below are set, and then it does two things:
 
-1. **Server settings at startup.** Every secret in the project environment named `USEP_INGESTION_*` (or `AWS_*`) is read
-   and used as if it were an environment variable, for example `USEP_INGESTION_JIRA_API_TOKEN`. A variable already set in
+1. **Server settings at startup.** Every secret in the project environment named `INGESTION_*` (or `AWS_*`) is read
+   and used as if it were an environment variable, for example `INGESTION_JIRA_API_TOKEN`. A variable already set in
    the environment wins, so a developer can override one locally. Any other name in the vault is ignored.
 2. **Credentials typed into the console** are stored in the vault, in the folder `INFISICAL_CONSOLE_PATH`, one secret per
    configuration and source (`CFG_<id>_<SOURCE>`), instead of being held in memory and dropped after the run. They stay
@@ -351,7 +351,7 @@ Set these in the environment of the service (never in the vault, never in git):
 | `INFISICAL_TOKEN` | Instead of the two above: a static access token (it expires, so it must be renewed) |
 | `INFISICAL_ENVIRONMENT` | `dev` (default), `staging` or `prod` |
 | `INFISICAL_URL` | Default `https://app.infisical.com` |
-| `INFISICAL_SETTINGS_PATH` | Folder with the `USEP_INGESTION_*` secrets, default `/` (subfolders are read too) |
+| `INFISICAL_SETTINGS_PATH` | Folder with the `INGESTION_*` secrets, default `/` (subfolders are read too) |
 | `INFISICAL_CONSOLE_PATH` | Folder for console credentials, default `/console`. **Create this folder once in Infisical.** |
 
 The machine identity needs read access to the settings folders, and read and write access to the console folder. A
@@ -373,12 +373,12 @@ This starts Postgres and the API. Put the Jira values in a `.env` file next to `
 
 Every call to the service, every console action, every ingestion run and the service's start and stop leave a hash-chained audit event. Each event holds who (the signed-in admin, or `api-client`), what, the result, the trace (run id, or none for console and API events), the app version, a request id (also returned as `X-Request-ID`) and the client address. Request bodies and query strings are never recorded, so no token, password or key reaches the trail.
 
-`USEP_INGESTION_AUDIT_STORE` chooses where it lands; all three keep the same record and chain, so switching changes nothing else:
+`INGESTION_AUDIT_STORE` chooses where it lands; all three keep the same record and chain, so switching changes nothing else:
 
 | Value | Where | Notes |
 |---|---|---|
 | `file` (default) | `output/audit/console.jsonl` and `output/audit/runs/<run id>.jsonl` | One JSON line per event, appended and fsynced. Check a file with `usep.adapters.local_files.audit.verify_audit_file`. Git-ignored with the rest of `output/`. |
-| `postgres` | table `audit_event` | Append-only by trigger. |
+| `postgres` | table `audit_log` | Append-only by trigger. The one audit record; the Activity page reads it. |
 | `s3` | `audit/<tenant>/<console or run id>/<time>-<id>.json` in the bucket | One immutable object per event, fits Object Lock. A new process starts a new chain (see the `shortcut` note in `usep/adapters/s3/audit.py`). |
 
 The file trail is not write-once: anyone with the folder can edit it, but the chain shows it. Retention and export are still open (D-09).

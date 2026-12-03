@@ -33,6 +33,10 @@ def _happy_handler(request: httpx.Request) -> httpx.Response:
         ]})
     if path.endswith("/checkout/_apis/git/repositories"):
         return httpx.Response(200, json={"value": [{"id": "r1", "name": "checkout", "webUrl": f"{BASE}/checkout/_git/checkout", "defaultBranch": "refs/heads/main"}]})
+    if path.endswith("/checkout/_apis/wit/workItems/101/comments") or path.endswith("/checkout/_apis/wit/workItems/102/comments") or path.endswith("/_apis/wit/workItems/101/comments") or path.endswith("/_apis/wit/workItems/102/comments"):
+        return httpx.Response(200, json={"comments": []})
+    if path.endswith("/checkout/_apis/git/repositories/r1/pullrequests/5/threads"):
+        return httpx.Response(200, json={"value": []})
     if path.endswith("/checkout/_apis/git/repositories/r1/pullrequests"):
         return httpx.Response(200, json={"value": [{"pullRequestId": 5, "title": "Fix retry", "description": "see PAY-12", "lastMergeCommit": {"commitId": "abc123"}}]})
     return httpx.Response(404)

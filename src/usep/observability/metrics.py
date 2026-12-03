@@ -52,7 +52,7 @@ SPEC: Final[dict[str, tuple[str, frozenset[str]]]] = {
 # Labels no metric may use: identifiers that grow without limit, and content.
 FORBIDDEN_LABELS: Final = frozenset(
     {
-        "run_id",
+        "connector_activity_id",
         "package_id",
         "trace_id",
         "object_id",

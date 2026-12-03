@@ -27,6 +27,16 @@ class JiraChangelogEntry(BaseModel):
     raw: dict[str, Any]
 
 
+class JiraLink(BaseModel):
+    """One issue link: ``direction`` is "outward" or "inward" as Jira names it (for example "blocks")."""
+
+    link_type: str
+    direction: str
+    issue_key: str
+    summary: str | None = None
+    status: str | None = None
+
+
 class JiraAttachmentMeta(BaseModel):
     """Attachment metadata plus, when downloaded, where the binary was stored."""
 
@@ -66,3 +76,6 @@ class JiraDocument(SourceDocument):
     comments: list[JiraComment] = []
     changelog: list[JiraChangelogEntry] = []
     attachments: list[JiraAttachmentMeta] = []
+    assignee: str | None = None
+    reporter: str | None = None
+    linked_issues: list[JiraLink] = []

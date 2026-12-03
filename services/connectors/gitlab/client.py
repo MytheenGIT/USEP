@@ -72,6 +72,16 @@ class GitLabClient(BaseAPIClient):
     async def list_mr_approvals(self, project_id: str, mr_iid: str) -> dict[str, Any]:
         return await self.get_json(f"/api/v4/projects/{self._enc(project_id)}/merge_requests/{mr_iid}/approvals")
 
+    async def list_tree(self, project_id: str, ref: str) -> list[dict[str, Any]]:
+        """Every path in the project at ``ref``, folders included (``type`` tells them apart)."""
+        return await self.get_all_pages(
+            f"/api/v4/projects/{self._enc(project_id)}/repository/tree", {"ref": ref, "recursive": "true"}
+        )
+
+    async def get_blob(self, project_id: str, sha: str) -> dict[str, Any]:
+        """One file's size and base64 content."""
+        return await self.get_json(f"/api/v4/projects/{self._enc(project_id)}/repository/blobs/{sha}")
+
     async def get_mr_diffs(self, project_id: str, mr_iid: str) -> list[dict[str, Any]]:
         base = f"/api/v4/projects/{self._enc(project_id)}/merge_requests/{mr_iid}"
         try:

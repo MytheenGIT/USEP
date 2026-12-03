@@ -14,6 +14,7 @@ landing holds everything needed to re-normalize later.
 from __future__ import annotations
 
 import asyncio
+import base64
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
@@ -22,11 +23,12 @@ import structlog
 
 from common.client_base import error_detail
 from common.connector_base import ObjectError, ScopeCheck, ScopeFetch, SourceCheck
+from common.file_snapshot import decode_text
 from common.scopes import repo_path_from_link
 from common.source_document import SourceType
 from common.timeutil import to_utc_iso
 from gitlab.client import GitLabClient
-from gitlab.models import GitLabApproval, GitLabCommit, GitLabDiff, GitLabDocument, GitLabNote
+from gitlab.models import GitLabApproval, GitLabCommit, GitLabDiff, GitLabDocument, GitLabFileDocument, GitLabNote
 
 
 logger = structlog.get_logger(__name__)
@@ -51,8 +53,12 @@ class GitLabConnector:
         mr_concurrency: int = 4,
         all_member_projects: bool = False,
         max_member_projects: int = 500,
+        snapshot_enabled: bool = False,
+        snapshot_max_file_bytes: int = 1 << 30,
     ) -> None:
         self._client = client
+        self._snapshot_enabled = snapshot_enabled
+        self._snapshot_max = snapshot_max_file_bytes
         self._explicit = list(dict.fromkeys(str(p).strip() for p in project_ids if str(p).strip()))
         self._page_size = page_size
         self._mr_concurrency = max(1, mr_concurrency)
@@ -214,7 +220,55 @@ class GitLabConnector:
                     )
 
         results = await asyncio.gather(*(one(mr) for mr in merge_requests))
-        return ScopeFetch(
-            documents=[r for r in results if isinstance(r, GitLabDocument)],
-            errors=[r for r in results if isinstance(r, ObjectError)],
-        )
+        documents = [r for r in results if isinstance(r, GitLabDocument)]
+        errors = [r for r in results if isinstance(r, ObjectError)]
+        if self._snapshot_enabled:
+            files, file_errors = await self._snapshot(scope, project)
+            documents += files
+            errors += file_errors
+        return ScopeFetch(documents=documents, errors=errors)
+
+    async def _snapshot(self, scope: str, project: dict[str, Any]) -> tuple[list[GitLabFileDocument], list[ObjectError]]:
+        """Every text file of the default branch. Binary files and files over the size limit are skipped.
+
+        Snapshot files have no ``source_version``, so they never move the merge request cursor.
+        """
+        pid, branch = str(project["id"]), project["default_branch"]
+        path_name = project.get("path_with_namespace", pid)
+        entries = [e for e in await self._client.list_tree(pid, branch) if e.get("type") == "blob"]
+        semaphore = asyncio.Semaphore(self._mr_concurrency)
+
+        async def one(entry: dict[str, Any]) -> GitLabFileDocument | ObjectError | None:
+            path = entry["path"]
+            async with semaphore:
+                try:
+                    blob = await self._client.get_blob(pid, entry["id"])
+                    if int(blob.get("size", 0)) > self._snapshot_max:
+                        return None
+                    data = base64.b64decode(blob["content"])
+                except Exception as exc:  # noqa: BLE001 -- one file must not fail the snapshot
+                    return ObjectError(scope=scope, object_id=f"{path_name}:{path}", error=str(exc))
+            text = decode_text(data)
+            if text is None:
+                return None
+            return GitLabFileDocument(
+                source=self.source,
+                source_type="repository_file",
+                source_object_id=f"{path_name}:{path}",
+                source_url=f"{project.get('web_url', '')}/-/blob/{branch}/{path}",
+                retrieved_at=datetime.now(UTC),
+                raw_payload={"path": path, "blob_sha": entry["id"], "size": len(data), "text": text},
+                scope=scope,
+                acl={"project": path_name, "visibility": project.get("visibility")},
+                title=path,
+                content=text,
+                metadata={"project": path_name, "branch": branch},
+                project_id=pid,
+                path=path,
+                blob_sha=entry["id"],
+                size=len(data),
+                text=text,
+            )
+
+        results = await asyncio.gather(*(one(e) for e in entries))
+        return [r for r in results if isinstance(r, GitLabFileDocument)], [r for r in results if isinstance(r, ObjectError)]

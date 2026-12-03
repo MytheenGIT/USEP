@@ -39,6 +39,7 @@ def _doc(object_id: str, text: str = "plain") -> SourceDocument:
 )
 async def test_quarantined_documents_are_resolved_but_not_reported(result, reported) -> None:
     service = SyncService.__new__(SyncService)
+    service._tenant_id, service._metrics = None, None
     out, resolved, _ = await service._land_raw(_Writer(result), ScopeFetch(documents=[_doc("PROJ-1")]), "PROJ")
     assert [d.source_object_id for d in resolved] == ["PROJ-1"]
     assert bool(out.documents) is reported
@@ -47,6 +48,7 @@ async def test_quarantined_documents_are_resolved_but_not_reported(result, repor
 @pytest.mark.asyncio
 async def test_a_secret_document_is_reported_with_the_secret_masked() -> None:
     service = SyncService.__new__(SyncService)
+    service._tenant_id, service._metrics = None, None
     result = WriteResult(Outcome.WRITTEN, object_key="k", reason=STORED_SECRET)
     out, _, _ = await service._land_raw(_Writer(result), ScopeFetch(documents=[_doc("PROJ-2", f"deploy {TOKEN}")]), "PROJ")
     (shown,) = out.documents

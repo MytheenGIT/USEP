@@ -14,8 +14,8 @@ from typing import Any, Final, TextIO
 from opentelemetry import trace
 
 from usep.core.errors import frames_only
-from usep.sensitive.detector import detect
 from usep.observability import context
+from usep.sensitive.detector import detect
 
 WITHHELD: Final = "message withheld: matched a sensitive-data pattern"
 
@@ -29,8 +29,21 @@ ALLOWED_FIELDS: Final = frozenset(
         "reason_code",
         "counts",
         "attempts",
-        "run_id",
+        "connector_activity_id",
         "package_id",
+        # The ingestion observer's fields (common/observer.py). Ids, numbers and short tokens only.
+        "endpoint",
+        "latency_ms",
+        "retry_count",
+        "error_type",
+        "delay_s",
+        "lane",
+        "seconds",
+        "reason",
+        "retry_at",
+        "connector",
+        "configuration_id",
+        "documents_count",
         "tenant_id",
         "action",
         "exception_type",

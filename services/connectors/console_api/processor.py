@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from uuid import UUID
 from datetime import UTC, datetime
 from typing import Any
 
@@ -43,8 +44,8 @@ class _Plan:
     connector: object | None = None
     client: object | None = None
     skip_reason: str | None = None
-    connector_row_id: int | None = None  # db/connector_registry.py's connector.id, when the registry is active
-    configuration_row_id: int | None = None  # db/connector_registry.py's configuration.id, same condition
+    connector_row_id: UUID | None = None  # db/connector_registry.py's connector.id, when the registry is active
+    configuration_row_id: UUID | None = None  # db/connector_registry.py's configuration.id, same condition
 
 
 def _short(message: str) -> str:
@@ -102,7 +103,7 @@ class ConfigProcessor:
 
     async def _register_connector(
         self, config: Configuration, key: str, base_url: str, creds: Credentials, summary: ConnectorSummary
-    ) -> tuple[int | None, int | None]:
+    ) -> tuple[UUID | None, UUID | None]:
         """Records this source in the new data model (db/connector_registry.py). Never fails the run: a problem
         here is logged and the sync goes ahead with no connector_activity row for it."""
         if self._registry is None:
@@ -134,16 +135,10 @@ class ConfigProcessor:
     async def _read(self, config: Configuration, plans: list[_Plan]) -> tuple[list[SourceStatus], dict[str, list[SourceDocument]]]:
         """Read the planned sources. Returns a status for each, and the documents of the ones that succeeded."""
         runnable = [p for p in plans if p.connector is not None]
-        extra: dict[str, dict[str, Any]] = {
-            p.key: {"configuration_id": config.id, "connector": config.connectors[p.key].model_dump()} for p in runnable
-        }
         service = self._pipeline(
             {p.key: p.connector for p in runnable},
-            config_id=config.id,
             json_sink=JsonFileSink(str(self._store.directory(config.id) / "runs")) if self._s.json_sink_enabled else None,
-            snapshot_extra=extra,
             connector_ids={p.key: p.connector_row_id for p in runnable if p.connector_row_id is not None},
-            configuration_ids={p.key: p.configuration_row_id for p in runnable if p.configuration_row_id is not None},
         )
         try:
             # GitLab: every repository the token's user is a member of. "Could not look" is a failure, and so is

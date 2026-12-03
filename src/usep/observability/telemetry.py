@@ -24,9 +24,9 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
 from usep.core.errors import frames_only
-from usep.sensitive.detector import detect
 from usep.observability import context
 from usep.observability.log import ALLOWED_FIELDS, WITHHELD, safe_value
+from usep.sensitive.detector import detect
 
 EXPORT_TIMEOUT_S = 2  # per export call, in seconds
 # The SLO rules read le="1.5" (assemblies within 1.5 s, HLD Table 21), so 1.5 must be a boundary.
@@ -86,15 +86,27 @@ class RedactingLoggingHandler(LoggingHandler):
 
 
 def _otlp_copy(record: logging.LogRecord) -> logging.LogRecord:
-    """A copy of `record` carrying the bound context ids, so S3 log lines join on tenant_id and run_id."""
+    """A copy of `record` carrying the bound context ids, so S3 log lines join on tenant_id and connector_activity_id.
+    A structlog event arrives as a dict: its fields become the copy's extras, so the allow-list applies to them."""
     copy = logging.makeLogRecord(dict(vars(record)))
+    if isinstance(record.msg, dict):
+        fields = dict(record.msg)
+        copy.msg, copy.args = str(fields.pop("event", "")), ()
+        copy.__dict__.update(fields)
     for key, value in context.current().items():
         copy.__dict__.setdefault(key, value)
     return copy
 
 
+_installed: Callable[[], None] | None = None
+
+
 def setup(*, service: str, version: str, component: str, environment: str) -> Callable[[], None]:
-    """Install the global tracer, meter and logger providers. Return a function that flushes and stops them."""
+    """Install the global tracer, meter and logger providers. Return a function that flushes and stops them.
+    The providers are process-wide, so a second call in the same process installs nothing and returns a no-op."""
+    global _installed
+    if _installed is not None:
+        return lambda: None
     resource = Resource.create(
         {
             "service.name": service,
@@ -129,4 +141,5 @@ def setup(*, service: str, version: str, component: str, environment: str) -> Ca
         meter_provider.shutdown()
         logger_provider.shutdown()
 
+    _installed = shutdown
     return shutdown

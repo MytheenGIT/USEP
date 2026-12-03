@@ -8,6 +8,7 @@ the end, with the raw responses kept in ``raw_payload`` so the raw landing holds
 from __future__ import annotations
 
 import asyncio
+import base64
 from datetime import UTC, datetime
 from typing import Any
 
@@ -15,11 +16,12 @@ import structlog
 
 from common.client_base import error_detail
 from common.connector_base import ObjectError, ScopeCheck, ScopeFetch, SourceCheck
+from common.file_snapshot import decode_text
 from common.scopes import repo_path_from_link
 from common.source_document import SourceType
 from common.timeutil import to_utc_iso
 from github.client import GitHubClient
-from github.models import GitHubComment, GitHubCommit, GitHubDocument, GitHubFile, GitHubReview
+from github.models import GitHubComment, GitHubCommit, GitHubDocument, GitHubFile, GitHubFileDocument, GitHubReview
 
 logger = structlog.get_logger(__name__)
 
@@ -40,8 +42,12 @@ class GitHubConnector:
         pr_concurrency: int = 4,
         all_member_projects: bool = False,
         max_member_projects: int = 500,
+        snapshot_enabled: bool = False,
+        snapshot_max_file_bytes: int = 1 << 30,
     ) -> None:
         self._client = client
+        self._snapshot_enabled = snapshot_enabled
+        self._snapshot_max = snapshot_max_file_bytes
         self._explicit = list(dict.fromkeys(repo_from_scope(r) for r in repositories if str(r).strip()))
         self._page_size = page_size
         self._pr_concurrency = max(1, pr_concurrency)
@@ -189,7 +195,58 @@ class GitHubConnector:
                     )
 
         results = await asyncio.gather(*(one(pr) for pr in pulls))
-        return ScopeFetch(
-            documents=[r for r in results if isinstance(r, GitHubDocument)],
-            errors=[r for r in results if isinstance(r, ObjectError)],
-        )
+        documents = [r for r in results if isinstance(r, GitHubDocument)]
+        errors = [r for r in results if isinstance(r, ObjectError)]
+        if self._snapshot_enabled:
+            files, file_errors = await self._snapshot(scope, repo)
+            documents += files
+            errors += file_errors
+        return ScopeFetch(documents=documents, errors=errors)
+
+    async def _snapshot(self, scope: str, repo: dict[str, Any]) -> tuple[list[GitHubFileDocument], list[ObjectError]]:
+        """Every text file of the default branch. Binary files and files over the size limit are skipped.
+
+        Snapshot files have no ``source_version``, so they never move the pull request cursor.
+        """
+        name, branch = repo["full_name"], repo["default_branch"]
+        tree = await self._client.get_tree(name, branch)
+        if tree.get("truncated"):
+            logger.warning("github.tree_truncated", repository=name)
+        entries = [e for e in tree.get("tree", []) if e.get("type") == "blob"]
+        wanted = [e for e in entries if int(e.get("size", 0)) <= self._snapshot_max]
+        logger.info("github.snapshot", repository=name, files=len(wanted), over_limit=len(entries) - len(wanted))
+        semaphore = asyncio.Semaphore(self._pr_concurrency)
+
+        async def one(entry: dict[str, Any]) -> GitHubFileDocument | ObjectError | None:
+            path = entry["path"]
+            async with semaphore:
+                try:
+                    blob = await self._client.get_blob(name, entry["sha"])
+                    data = base64.b64decode(blob["content"])
+                except Exception as exc:  # noqa: BLE001 -- one file must not fail the snapshot
+                    return ObjectError(scope=scope, object_id=f"{name}:{path}", error=error_detail(exc))
+            text = decode_text(data)
+            if text is None:
+                return None  # binary: not stored
+            acl = {"repository": name, "private": repo.get("private"), "visibility": repo.get("visibility")}
+            return GitHubFileDocument(
+                source=self.source,
+                source_type="repository_file",
+                source_object_id=f"{name}:{path}",
+                source_url=f"{repo.get('html_url', '')}/blob/{branch}/{path}",
+                retrieved_at=datetime.now(UTC),
+                raw_payload={"path": path, "blob_sha": entry["sha"], "size": len(data), "text": text},
+                scope=scope,
+                acl=acl,
+                title=path,
+                content=text,
+                metadata={"repository": name, "branch": branch},
+                repository=name,
+                path=path,
+                blob_sha=entry["sha"],
+                size=len(data),
+                text=text,
+            )
+
+        results = await asyncio.gather(*(one(e) for e in wanted))
+        return [r for r in results if isinstance(r, GitHubFileDocument)], [r for r in results if isinstance(r, ObjectError)]

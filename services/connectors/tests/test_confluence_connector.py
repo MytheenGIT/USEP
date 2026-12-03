@@ -44,6 +44,8 @@ async def test_incremental_cql_next_links_and_version_history() -> None:
             )
         if path == "/wiki/rest/api/content/2/version":
             return httpx.Response(200, json={"results": [{"number": 3}, {"number": 2}, {"number": 1}], "_links": {}})
+        if path in ("/wiki/rest/api/content/2/child/comment", "/wiki/rest/api/content/2/child/attachment"):
+            return httpx.Response(200, json={"results": [], "_links": {}})
         if path == "/wiki/rest/api/content/2/child/page":
             return httpx.Response(200, json={"results": [{"id": "9", "title": "Child"}], "_links": {}})
         raise AssertionError(f"unexpected {path}")

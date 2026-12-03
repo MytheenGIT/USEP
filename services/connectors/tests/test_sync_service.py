@@ -19,9 +19,9 @@ def cursor_key(source: str, scope: str) -> str:
 def _service(connectors, cursor_manager, raw_payload_writer, audit_writer) -> SyncService:
     return SyncService(
         connectors=connectors,
-        cursor_manager=cursor_manager,
-        writer_factory=lambda _connector_activity_id, _audit, **_kw: raw_payload_writer,
-        audit_writer_factory=lambda _connector_activity_id: audit_writer,
+        cursor_manager_factory=lambda _store: cursor_manager,
+        writer_factory=lambda *_args, **_kw: raw_payload_writer,
+        audit_writer_factory=lambda _trace_id: audit_writer,
     )
 
 
@@ -37,7 +37,7 @@ async def test_sync_source_success_persists_cursor_per_scope(cursor_manager, raw
     assert await cursor_store.get_cursor(cursor_key("jira", "project = A")) == "2026-01-01T00:00:00.000Z"
     assert await cursor_store.get_cursor(cursor_key("jira", "project = B")) == "2026-01-01T00:00:00.000Z"
     assert [e.action for e in audit_writer.events] == ["sync_scope", "sync_scope", "sync"]
-    assert all(e.details["connector_activity_id"] == result.connector_activity_id for e in audit_writer.events)
+    assert all(e.details["run_id"] == result.connector_activity_id for e in audit_writer.events)
 
 
 async def test_sync_only_requested_scope(cursor_manager, raw_payload_writer, audit_writer) -> None:
@@ -75,6 +75,10 @@ async def test_object_error_gives_partial_and_holds_cursor_at_failed_version(cur
 
 async def test_raw_write_failure_does_not_advance_cursor(cursor_manager, audit_writer, cursor_store) -> None:
     class FailingWriter:
+        digests: list = []
+        landed: list = []
+        bytes_written = 0
+
         async def write(self, source, source_object_id, raw_payload):
             raise OSError("disk full")
 
@@ -225,7 +229,7 @@ async def test_sync_all_keeps_other_results_when_one_source_raises(cursor_manage
     # factory itself blowing up, which nothing inside sync_source catches.
     calls = {"n": 0}
 
-    def writer_factory(_connector_activity_id, _audit, **_kw):
+    def writer_factory(*_args, **_kw):
         calls["n"] += 1
         if calls["n"] == 1:
             raise RuntimeError("writer backend unreachable")
@@ -236,9 +240,9 @@ async def test_sync_all_keeps_other_results_when_one_source_raises(cursor_manage
             "jira": FakeConnector(SourceType.JIRA, [make_source_document()], scopes=["only"]),
             "gitlab": FakeConnector(SourceType.GITLAB, [make_source_document(SourceType.GITLAB, "1!1")], scopes=["only"]),
         },
-        cursor_manager=cursor_manager,
+        cursor_manager_factory=lambda _store: cursor_manager,
         writer_factory=writer_factory,
-        audit_writer_factory=lambda _connector_activity_id: audit_writer,
+        audit_writer_factory=lambda _trace_id: audit_writer,
     )
 
     results = await service.sync_all()

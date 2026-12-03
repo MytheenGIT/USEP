@@ -127,30 +127,30 @@ def test_an_unreachable_vault_is_a_vault_error() -> None:
 def test_vault_values_fill_in_settings_but_the_environment_wins_and_only_known_names_are_taken(monkeypatch) -> None:
     fake = FakeInfisical()
     fake.secrets |= {
-        ("/", "USEP_INGESTION_JIRA_API_TOKEN"): "from-vault",
-        ("/", "USEP_INGESTION_JIRA_EMAIL"): "vault@example.test",
+        ("/", "INGESTION_JIRA_API_TOKEN"): "from-vault",
+        ("/", "INGESTION_JIRA_EMAIL"): "vault@example.test",
         ("/", "PATH"): "/evil",
         ("/", "LD_PRELOAD"): "/evil.so",
     }
     for name, value in {"INFISICAL_PROJECT_ID": "proj", "INFISICAL_CLIENT_ID": "id", "INFISICAL_CLIENT_SECRET": "good-secret"}.items():
         monkeypatch.setenv(name, value)
-    environ = {"USEP_INGESTION_JIRA_EMAIL": "local@example.test"}
+    environ = {"INGESTION_JIRA_EMAIL": "local@example.test"}
 
     filled = load_settings_into_environ(environ, transport=httpx.MockTransport(fake))
 
     assert filled == 1
-    assert environ == {"USEP_INGESTION_JIRA_EMAIL": "local@example.test", "USEP_INGESTION_JIRA_API_TOKEN": "from-vault"}
+    assert environ == {"INGESTION_JIRA_EMAIL": "local@example.test", "INGESTION_JIRA_API_TOKEN": "from-vault"}
 
 
 def test_a_blank_line_in_env_does_not_block_the_vault_value(monkeypatch) -> None:
     fake = FakeInfisical()
-    fake.secrets |= {("/", "USEP_INGESTION_JIRA_API_TOKEN"): "from-vault"}
+    fake.secrets |= {("/", "INGESTION_JIRA_API_TOKEN"): "from-vault"}
     for name, value in {"INFISICAL_PROJECT_ID": "proj", "INFISICAL_CLIENT_ID": "id", "INFISICAL_CLIENT_SECRET": "good-secret"}.items():
         monkeypatch.setenv(name, value)
-    environ = {"USEP_INGESTION_JIRA_API_TOKEN": ""}
+    environ = {"INGESTION_JIRA_API_TOKEN": ""}
 
     assert load_settings_into_environ(environ, transport=httpx.MockTransport(fake)) == 1
-    assert environ["USEP_INGESTION_JIRA_API_TOKEN"] == "from-vault"
+    assert environ["INGESTION_JIRA_API_TOKEN"] == "from-vault"
 
 
 def test_nothing_is_called_when_the_vault_is_not_configured(monkeypatch) -> None:

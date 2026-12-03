@@ -1,164 +1,168 @@
--- The platform's data model, as in the Excel sheet "Connector". docker-compose's db-init service runs every script in
--- this folder at every start, in name order (000 first), so every statement must be safe to run again: CREATE TABLE
--- IF NOT EXISTS, ADD COLUMN IF NOT EXISTS, and seed rows with ON CONFLICT DO NOTHING.
+-- The platform's data model, as in the workbook "Ingestion DataModel.xlsx". Lives in the esl schema.
+-- docker-compose's db-init service runs this at every start. Every statement is safe to run again:
+-- CREATE ... IF NOT EXISTS and seed rows with ON CONFLICT DO NOTHING.
 -- Lookup tables come first so the foreign keys below them resolve.
 
+CREATE SCHEMA IF NOT EXISTS esl;
+SET search_path TO esl;
+-- Every id is a UUID. The application generates UUID v7; the default covers rows inserted by hand and the seeds below.
+
 CREATE TABLE IF NOT EXISTS tenant (
-    id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     t_name TEXT NOT NULL,
     t_address TEXT,
     t_website TEXT,
     t_logo TEXT
 );
 
--- The sheet calls this table "Groups" (it was "role" before; 000_legacy_renames.sql renames an old database).
 CREATE TABLE IF NOT EXISTS groups (
-    id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     role_type TEXT NOT NULL UNIQUE
 );
 
 CREATE TABLE IF NOT EXISTS status (
-    id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     type TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS connector_type (
-    id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     type TEXT NOT NULL UNIQUE,
-    name TEXT NOT NULL  -- shown in the UI
+    name TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS trace_type (
-    id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     type TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS schedule_type (
-    id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     st_type TEXT NOT NULL UNIQUE
 );
 
 CREATE TABLE IF NOT EXISTS config_type (
-    id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     config_type TEXT NOT NULL UNIQUE,
     config_type_description TEXT,
     config_type_field TEXT
 );
 
 CREATE TABLE IF NOT EXISTS avatar (
-    id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     avatar TEXT NOT NULL
 );
 
--- "user" is a reserved word in Postgres, hence "users".
 CREATE TABLE IF NOT EXISTS users (
-    id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_firstname TEXT NOT NULL,
-    user_lastname TEXT,
+    user_lastname TEXT NOT NULL,
     user_image TEXT,
-    user_tenant_id INT NOT NULL REFERENCES tenant (id),
+    user_tenant_id UUID NOT NULL REFERENCES tenant(id),
     user_email TEXT NOT NULL UNIQUE,
     user_phone_no TEXT,
-    user_theme TEXT NOT NULL DEFAULT 'system' CHECK (user_theme IN ('dark', 'light', 'system')),
-    user_role INT NOT NULL REFERENCES groups (id),
-    user_password TEXT  -- a password hash, never the password itself; null for the console's single built-in
-                         -- admin account, which the app still checks against an environment variable, not this row
+    user_theme TEXT NOT NULL CHECK (user_theme IN ('dark', 'light', 'system')),
+    user_role UUID NOT NULL REFERENCES groups(id),
+    user_password TEXT NOT NULL  -- a password hash, never the password
 );
--- Databases created before the line above: bring them to the same, nullable shape.
-ALTER TABLE users ALTER COLUMN user_password DROP NOT NULL;
 
 CREATE TABLE IF NOT EXISTS connector (
-    id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    connector_status_name TEXT REFERENCES status (type),
-    connector_type_id INT NOT NULL REFERENCES connector_type (id),
-    connector_password TEXT,  -- the connector's token, stored encrypted by the application, never in plain text
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    connector_status_name TEXT NOT NULL REFERENCES status(type),
+    connector_type_id UUID NOT NULL REFERENCES connector_type(id),
+    connector_password TEXT,  -- encrypted token, never plain text
     connector_url TEXT,
     connector_project_id TEXT,
     connector_query TEXT,
     connector_user_email TEXT,
-    connector_repo_list TEXT[] NOT NULL DEFAULT '{}',
-    connector_tenant_id INT NOT NULL REFERENCES tenant (id)
+    connector_repo_list TEXT[],
+    connector_tenant_id UUID NOT NULL REFERENCES tenant(id)
 );
 
--- One row per read of a connector. Its id is the folder name in S3: raw_data/<connector_id>/<id>/*.json
 CREATE TABLE IF NOT EXISTS connector_activity (
-    id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    connector_id INT NOT NULL REFERENCES connector (id),
-    connector_activity_start_time TIMESTAMPTZ,
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    connector_id UUID NOT NULL REFERENCES connector(id),
+    connector_activity_start_time TIMESTAMPTZ NOT NULL,
     connector_activity_endtime TIMESTAMPTZ,
     connector_activity_size BIGINT,
-    connector_activity_hash_key TEXT,
+    connector_activity_hash_key TEXT,  -- hash of the raw JSON written to S3
+    connector_activity_has_error BOOLEAN NOT NULL DEFAULT FALSE,
+    connector_activity_sync_type_id UUID REFERENCES schedule_type(id),  -- FULL_DATA_INGESTION or DELTA_INGESTION
+    connector_activity_cursor JSONB,  -- where a DELTA run stopped, per scope; read by the next delta run
     connector_activity_executed_start_time TIMESTAMPTZ,
     connector_activity_executed_end_time TIMESTAMPTZ,
-    connector_activity_status_name TEXT NOT NULL DEFAULT 'IN_PROGRESS' REFERENCES status (type),
-    connector_activity_details TEXT,  -- the error message, when the activity failed
-    connector_activity_executed_by INT REFERENCES users (id)  -- empty when the scheduler started it
+    connector_activity_status_name TEXT NOT NULL REFERENCES status(type),
+    connector_activity_message TEXT,  -- error message when the run failed
+    connector_activity_executed_by UUID REFERENCES users(id)  -- empty for scheduler runs
 );
-CREATE INDEX IF NOT EXISTS ix_connector_activity_connector_id ON connector_activity (connector_id);
 
--- The hash of the normalized JSON stored in S3 for this activity (the sheet's normalize_hashkey).
-ALTER TABLE connector_activity ADD COLUMN IF NOT EXISTS normalize_hashkey TEXT;
+CREATE TABLE IF NOT EXISTS configuration (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    configuration_connector_id UUID NOT NULL REFERENCES connector(id),
+    configuration_user_id UUID NOT NULL REFERENCES users(id),
+    configuration_config_type_field_value TEXT,
+    configuration_config_type_field UUID NOT NULL REFERENCES config_type(id)
+);
 
--- One row per normalization run of a connector activity.
-CREATE TABLE IF NOT EXISTS normalize (
-    id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    normalize_connector_activity_id INT NOT NULL REFERENCES connector_activity (id),
-    status TEXT REFERENCES status (type),
+CREATE TABLE IF NOT EXISTS schedule (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    scheduler_configuration_id UUID NOT NULL REFERENCES configuration(id),
+    scheduler_configuration_id_value TEXT,
+    scheduler_st_type UUID NOT NULL REFERENCES schedule_type(id)
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    created_by UUID REFERENCES users(id),
+    last_update_by UUID REFERENCES users(id),
+    last_update_date TIMESTAMPTZ,
+    tenant_id UUID NOT NULL REFERENCES tenant(id),
+    trace_type UUID REFERENCES trace_type(id),
+    trace_id UUID,
+    details TEXT,  -- PASSED with the type, or FAILED with the message from the system
+    version TEXT NOT NULL DEFAULT '1.0.0',
+    prev_hash TEXT,  -- hash of the previous event in the same trace (the chain)
+    hash TEXT  -- SHA-256 over prev_hash and this event's canonical body
+);
+
+CREATE TABLE IF NOT EXISTS normalization (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    normalize_connector_activity_id UUID NOT NULL REFERENCES connector_activity(id),
+    normalize_status_name TEXT NOT NULL REFERENCES status(type),
     normalize_details TEXT,
     normalize_size BIGINT,
     normalize_startdate TIMESTAMPTZ,
     normalize_enddate TIMESTAMPTZ,
-    normalize_hashkey TEXT
-);
-CREATE INDEX IF NOT EXISTS ix_normalize_connector_activity_id ON normalize (normalize_connector_activity_id);
-
-CREATE TABLE IF NOT EXISTS configuration (
-    id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    configuration_connector_id INT REFERENCES connector (id),
-    configuration_user_id INT REFERENCES users (id),
-    configuration_config_type_field_value TEXT,
-    configuration_config_type_field INT REFERENCES config_type (id)
+    normalize_hashkey TEXT  -- hash over the sorted per-file hashes of one run
 );
 
-CREATE TABLE IF NOT EXISTS schedule (
-    id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    scheduler_configuration_id INT REFERENCES configuration (id),
-    scheduler_configuration_id_value TEXT,
-    scheduler_st_type INT REFERENCES schedule_type (id)
-);
+-- audit_log is append-only: no UPDATE or DELETE, even for the table owner.
+CREATE OR REPLACE FUNCTION audit_log_append_only() RETURNS trigger AS $$
+BEGIN RAISE EXCEPTION 'audit_log is append-only'; END; $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS audit_log_append_only ON audit_log;
+CREATE TRIGGER audit_log_append_only BEFORE UPDATE OR DELETE ON audit_log
+    FOR EACH ROW EXECUTE FUNCTION audit_log_append_only();
 
-CREATE TABLE IF NOT EXISTS audit_log (
-    id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    created_by INT REFERENCES users (id),
-    last_update_by INT REFERENCES users (id),
-    last_update_date TIMESTAMPTZ,
-    tenant_id INT REFERENCES tenant (id),
-    trace_type INT REFERENCES trace_type (id),
-    trace_id INT,  -- the id of the row this entry is about, in the table trace_type names
-    details TEXT   -- PASSED, or FAILED with the message the system gave
-);
-CREATE INDEX IF NOT EXISTS ix_audit_log_trace ON audit_log (trace_type, trace_id);
-
--- The sheet's version field: every audit entry carries the version of the data model it was written under.
-ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS version TEXT NOT NULL DEFAULT '1.0.0';
-
-INSERT INTO groups (role_type) VALUES ('ADMIN') ON CONFLICT DO NOTHING;
-
+-- Seed rows. Values the workbook names; ADO is added because the app has an Azure DevOps connector.
+INSERT INTO groups (role_type) VALUES ('ADMIN') ON CONFLICT (role_type) DO NOTHING;
 INSERT INTO status (type, name) VALUES
-    ('PASSED', 'Passed'), ('FAILED', 'Failed'), ('IN_PROGRESS', 'In progress')
-ON CONFLICT DO NOTHING;
-
+    ('PASSED', 'Passed'),
+    ('FAILED', 'Failed'),
+    ('IN_PROGRESS', 'In progress')
+ON CONFLICT (type) DO NOTHING;
 INSERT INTO connector_type (type, name) VALUES
-    ('JIRA', 'Jira'), ('CONFLUENCE', 'Confluence'), ('FIGMA', 'Figma'), ('GITLAB', 'GitLab'),
-    ('GITHUB', 'GitHub'), ('SERVICENOW', 'ServiceNow'), ('ADO', 'Azure DevOps')
-ON CONFLICT DO NOTHING;
-
--- The sheet writes these as "FULL DATA INGESTION" and "DELTA INGESTION"; the code uses the underscore form.
-INSERT INTO schedule_type (st_type) VALUES ('FULL_DATA_INGESTION'), ('DELTA_INGESTION') ON CONFLICT DO NOTHING;
-
-INSERT INTO config_type (config_type) VALUES ('INGESTION'), ('LLM'), ('DATA') ON CONFLICT DO NOTHING;
-
-INSERT INTO trace_type (type, name) VALUES ('CONNECTOR_ACTIVITY', 'Connector activity') ON CONFLICT DO NOTHING;
+    ('JIRA', 'Jira'),
+    ('CONFLUENCE', 'Confluence'),
+    ('FIGMA', 'Figma'),
+    ('GITLAB', 'GitLab'),
+    ('GITHUB', 'GitHub'),
+    ('SERVICE_NOW', 'ServiceNow'),
+    ('ADO', 'Azure DevOps')
+ON CONFLICT (type) DO NOTHING;
+INSERT INTO schedule_type (st_type) VALUES ('FULL_DATA_INGESTION'), ('DELTA_INGESTION')
+ON CONFLICT (st_type) DO NOTHING;
+INSERT INTO config_type (config_type) VALUES ('INGESTION'), ('LLM'), ('DATA')
+ON CONFLICT (config_type) DO NOTHING;

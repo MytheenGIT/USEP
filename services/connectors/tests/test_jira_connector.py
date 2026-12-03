@@ -62,7 +62,7 @@ async def test_fetch_pages_truncated_comments_and_drops_issues_older_than_cursor
         if path == "/rest/api/3/myself":
             return httpx.Response(200, json={"timeZone": "UTC"})
         if path == "/rest/api/3/search/jql":
-            assert "updated" in request.url.params["fields"].split(",")
+            assert request.url.params["fields"] == "*all"
             return httpx.Response(200, json={"issues": issues, "isLast": True})
         if path == "/rest/api/3/issue/ABC-2/comment":
             return httpx.Response(200, json={"comments": [{"id": "1", "body": "a"}, {"id": "2", "body": "b"}], "total": 2})
@@ -136,3 +136,30 @@ def test_adf_to_markdown_keeps_structure() -> None:
         ],
     }
     assert adf_to_markdown(doc) == "## Acceptance criteria\n\n- Given a user\n- `id`\n\n```python\nprint(1)\n```"
+
+
+async def test_issue_keeps_assignee_reporter_and_linked_issues() -> None:
+    issue = _issue(
+        "ABC-3", "2026-11-26T10:30:00.000+0000",
+        assignee={"displayName": "Ana Rao"}, reporter={"displayName": "Ben Lee"},
+        issuelinks=[
+            {"type": {"name": "Blocks"}, "outwardIssue": {"key": "ABC-9", "fields": {"summary": "Pay", "status": {"name": "Done"}}}},
+            {"type": {"name": "Relates"}, "inwardIssue": {"key": "ABC-4", "fields": {"summary": "Old", "status": {"name": "To Do"}}}},
+        ],
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/rest/api/3/myself":
+            return httpx.Response(200, json={"timeZone": "UTC"})
+        if request.url.path == "/rest/api/3/search/jql":
+            return httpx.Response(200, json={"issues": [issue], "isLast": True})
+        raise AssertionError(request.url.path)
+
+    fetch = await _connector(handler).fetch_scope("project = ABC", None)
+
+    (doc,) = fetch.documents
+    assert (doc.assignee, doc.reporter) == ("Ana Rao", "Ben Lee")
+    assert [(l.link_type, l.direction, l.issue_key, l.status) for l in doc.linked_issues] == [
+        ("Blocks", "outward", "ABC-9", "Done"),
+        ("Relates", "inward", "ABC-4", "To Do"),
+    ]

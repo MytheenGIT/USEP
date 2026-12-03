@@ -6,7 +6,7 @@ from typing import Annotated, ClassVar, Literal
 from uuid import UUID
 
 from apscheduler.triggers.cron import CronTrigger
-from pydantic import BeforeValidator, Field, field_validator
+from pydantic import AliasChoices, BeforeValidator, Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from common.infisical import load_settings_into_environ
@@ -71,13 +71,19 @@ class _Source(BaseSettings):
 
 
 class AdoSettings(_Source):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_ADO_", env_ignore_empty=True)
+    model_config = SettingsConfigDict(env_prefix="INGESTION_ADO_", env_ignore_empty=True)
     _fields: ClassVar[tuple[str, ...]] = ("pat", "project_names")
 
     base_url: str = ""  # e.g., https://dev.azure.com/myorganization
     pat: str = ""  # Personal Access Token
     project_names: KeyList = Field(default_factory=list)
     requests_per_second: float = 10.0
+    # Download work item attachment files into the local binary store (metadata is always kept).
+    download_attachments: bool = True
+    attachment_max_bytes: int = 1073741824  # 1 GiB
+    # Also store every text file of each repository's default branch. Off by default: it reads the whole repository.
+    snapshot_enabled: bool = False
+    snapshot_max_file_bytes: int = 1073741824  # 1 GiB
 
     def _check(self) -> list[str]:
         out = self._required("base_url", "pat", "project_names")
@@ -87,7 +93,7 @@ class AdoSettings(_Source):
 
 
 class JiraSettings(_Source):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_JIRA_", env_ignore_empty=True)
+    model_config = SettingsConfigDict(env_prefix="INGESTION_JIRA_", env_ignore_empty=True)
     _fields: ClassVar[tuple[str, ...]] = ("email", "api_token", "jql", "jql_queries", "project_keys")
 
     base_url: str = ""
@@ -118,7 +124,7 @@ class JiraSettings(_Source):
 
 
 class GitLabSettings(_Source):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_GITLAB_", env_ignore_empty=True)
+    model_config = SettingsConfigDict(env_prefix="INGESTION_GITLAB_", env_ignore_empty=True)
     _fields: ClassVar[tuple[str, ...]] = ("private_token", "project_ids", "all_member_projects")
 
     base_url: str = "https://gitlab.com"
@@ -129,6 +135,9 @@ class GitLabSettings(_Source):
     # re-discovered on a schedule. Off by default: it can pull in repositories nobody approved (LLD 4.1).
     all_member_projects: bool = False
     max_member_projects: int = 500
+    # Also store every text file of each project's default branch. Off by default: it reads the whole repository.
+    snapshot_enabled: bool = False
+    snapshot_max_file_bytes: int = 1073741824  # 1 GiB
     page_size: int = 50
     # Requests per second this service allows itself against the source (conservative; check the vendor limit).
     requests_per_second: float = 10.0
@@ -146,7 +155,7 @@ class GitLabSettings(_Source):
 
 
 class ConfluenceSettings(_Source):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_CONFLUENCE_", env_ignore_empty=True)
+    model_config = SettingsConfigDict(env_prefix="INGESTION_CONFLUENCE_", env_ignore_empty=True)
     _fields: ClassVar[tuple[str, ...]] = ("email", "api_token", "space_keys")
 
     base_url: str = ""
@@ -157,6 +166,9 @@ class ConfluenceSettings(_Source):
     page_size: int = 25
     fetch_version_history: bool = True
     version_history_limit: int = 50
+    # Download attachment files into the local binary store (metadata is always kept).
+    download_attachments: bool = True
+    attachment_max_bytes: int = 1073741824  # 1 GiB
     # Requests per second this service allows itself against the source (conservative; check the vendor limit).
     requests_per_second: float = 5.0
 
@@ -169,7 +181,7 @@ class ConfluenceSettings(_Source):
 
 
 class GitHubSettings(_Source):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_GITHUB_", env_ignore_empty=True)
+    model_config = SettingsConfigDict(env_prefix="INGESTION_GITHUB_", env_ignore_empty=True)
     _fields: ClassVar[tuple[str, ...]] = ("token", "repositories", "all_member_projects")
 
     # https://api.github.com, or https://<host>/api/v3 for GitHub Enterprise.
@@ -183,6 +195,9 @@ class GitHubSettings(_Source):
     max_member_projects: int = 500
     page_size: int = 50
     requests_per_second: float = 10.0
+    # Also store every text file of each repository's default branch. Off by default: it reads the whole repository.
+    snapshot_enabled: bool = False
+    snapshot_max_file_bytes: int = 1073741824  # 1 GiB
 
     def _check(self) -> list[str]:
         out = self._required("base_url", "token")
@@ -195,7 +210,7 @@ class GitHubSettings(_Source):
 
 
 class ServiceNowSettings(_Source):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_SERVICENOW_", env_ignore_empty=True)
+    model_config = SettingsConfigDict(env_prefix="INGESTION_SERVICENOW_", env_ignore_empty=True)
     _fields: ClassVar[tuple[str, ...]] = ("username", "password", "tables")
 
     base_url: str = ""  # https://<instance>.service-now.com
@@ -217,7 +232,7 @@ class ServiceNowSettings(_Source):
 
 
 class FigmaSettings(_Source):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_FIGMA_", env_ignore_empty=True)
+    model_config = SettingsConfigDict(env_prefix="INGESTION_FIGMA_", env_ignore_empty=True)
     _fields: ClassVar[tuple[str, ...]] = ("access_token", "file_keys")
 
     base_url: str = "https://api.figma.com"
@@ -227,8 +242,9 @@ class FigmaSettings(_Source):
     # ADR-025 / open item O-05: no live Figma data before the DPIA is signed off. A selected Figma stays off until true.
     dpia_approved: bool = False
     export_format: str = "png"
-    download_exports: bool = False
-    export_max_bytes: int = 10_485_760
+    # Store the rendered image of each top-level frame in the local binary store.
+    download_exports: bool = True
+    export_max_bytes: int = 1_073_741_824  # 1 GiB
     # Requests per second this service allows itself against the source (conservative; check the vendor limit).
     requests_per_second: float = 1.0
 
@@ -241,7 +257,7 @@ class SchedulerSettings(BaseSettings):
     # real, intentional value ("use the interval instead"), and that flag would silently replace it with the
     # field's default cron string instead. ``enabled`` and the interval fields keep the ordinary crash-on-blank
     # behavior as a tradeoff for that.
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_SCHEDULER_")
+    model_config = SettingsConfigDict(env_prefix="INGESTION_SCHEDULER_")
 
     enabled: bool = True
     jira_interval_minutes: int = 30
@@ -270,7 +286,7 @@ class SchedulerSettings(BaseSettings):
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_", extra="ignore", env_ignore_empty=True)
+    model_config = SettingsConfigDict(env_prefix="INGESTION_", extra="ignore", env_ignore_empty=True)
 
     database_url: str = "postgresql+asyncpg://usep:usep@localhost:5432/usep_ingestion"
     log_level: str = "INFO"
@@ -280,11 +296,10 @@ class Settings(BaseSettings):
     # off before real data. ``output/`` is git-ignored.
     json_sink_enabled: bool = True
 
-    # Single-tenant pilot: every row, key and event carries this id. Required; the service will not start without it.
-    tenant_id: UUID | None = None
     # Admin console (the UI's API). Fail closed: with no admin credentials set, nobody can sign in.
     admin_username: str = ""
-    admin_password: str = ""
+    # Hash of the admin password. Make one with: python3 tools/hash_password.py
+    admin_password_hash: str = ""
     session_ttl_hours: int = 8
     # Hosts typed into the console. Private or internal hosts are refused unless this is true (an on-prem Jira or
     # GitLab); allowed_source_hosts, when set, is the only list of hosts the console will call.
@@ -298,10 +313,10 @@ class Settings(BaseSettings):
 
     # Where raw objects land, encrypted: ``file`` (a folder under ``output_dir``, for checking now), ``postgres``
     # (the raw_blob table, for checking now without S3) or ``s3``.
-    raw_store: Literal["file", "postgres", "s3"] = "file"
+    raw_store: Literal["file", "s3"] = "file"
     raw_store_dir: str = ""  # default: <output_dir>/raw
     # Where the audit trail lands: ``file`` (JSON lines under ``audit_dir``, kept in the repo's output folder for now),
-    # ``postgres`` (the append-only audit_event table) or ``s3`` (one object per event, needs the s3 settings below).
+    # ``postgres`` (the append-only audit_log table) or ``s3`` (one object per event, needs the s3 settings below).
     audit_store: Literal["file", "postgres", "s3"] = "file"
     audit_dir: str = ""  # default: <output_dir>/audit
     # Used when raw_store is ``s3`` (boto3 finds credentials the usual way: environment or role).
@@ -309,16 +324,15 @@ class Settings(BaseSettings):
     s3_region: str = "us-east-1"
     # Overlap window re-read on every run to absorb clock skew; the writer drops the duplicates (LLD 2.1).
     cursor_overlap_seconds: int = 300
-    # DEVELOPMENT ONLY: base64 of a 32-byte key-encryption key, until Vault or KMS is chosen (open item O-04).
-    dev_kek_b64: str = ""
+    # Secret passphrase the encryption key is derived from (SHA-256). DEVELOPMENT ONLY until Vault or KMS is chosen (open item O-04).
+    encryption_secret: str = ""
     # Bearer token every /sync and /results call must send. Value comes from the environment or Vault.
     api_token: str = ""
     # Local development only: serve /sync and /results without a token.
     auth_disabled: bool = False
-    @field_validator("tenant_id", mode="before")
-    @classmethod
-    def _blank_tenant_is_missing(cls, value: object) -> object:
-        return value or None  # an empty line in .env should give the "missing setting" message
+
+    # The tenant this run serves: every row, key and event carries it. One for now; read from TENANT_ID (not prefixed).
+    tenant_id: UUID | None = Field(default=None, validation_alias=AliasChoices("TENANT_ID", "tenant_id"))
 
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000", "http://localhost:5173"])
 
@@ -354,5 +368,5 @@ def enabled_sources(settings: Settings) -> list[str]:
 
 
 def get_settings() -> Settings:
-    load_settings_into_environ()  # fills in USEP_INGESTION_* from the vault when it is configured; otherwise nothing
+    load_settings_into_environ()  # fills in INGESTION_* from the vault when it is configured; otherwise nothing
     return Settings()

@@ -68,3 +68,22 @@ async def test_unchanged_file_is_skipped_after_cheap_check() -> None:
 
     assert result.documents == [] and result.errors == []
     assert calls == ["/v1/files/KEY?depth=1"]
+
+
+async def test_frame_renders_are_stored_in_the_binary_store(tmp_path, monkeypatch) -> None:
+    from common.binary_store import LocalBinaryStore
+    import figma.connector as figma_connector
+
+    async def fake_download(url: str, max_bytes: int, timeout: float = 60.0) -> bytes:
+        assert url == "https://s3.example/render.png"
+        return b"\x89PNG render"
+
+    monkeypatch.setattr(figma_connector, "download_unauthenticated", fake_download)
+    calls: list[str] = []
+    client = FigmaClient("https://api.figma.com", "token", transport=httpx.MockTransport(_handler(calls)))
+    store = LocalBinaryStore(str(tmp_path))
+    result = await FigmaConnector(client, ["KEY"], binary_store=store, download_exports=True).fetch_scope("KEY", None)
+
+    ref = result.documents[0].frames[0].export_refs[0]
+    assert ref.stored_ref and ref.skipped_reason is None and ref.content_hash
+    assert result.errors == []

@@ -82,6 +82,9 @@ class RecordingWriter:
     def __init__(self, outcome: str = Outcome.WRITTEN) -> None:
         self.outcome = outcome
         self.calls: list[tuple[str, str, dict]] = []
+        self.digests: list[str] = []
+        self.landed: list = []
+        self.bytes_written = 0
 
     async def write(self, source: str, source_object_id: str, raw_payload: dict) -> WriteResult:
         self.calls.append((source, source_object_id, raw_payload))
@@ -110,8 +113,8 @@ def audit_writer() -> RecordingAuditWriter:
 
 @pytest.fixture(autouse=True)
 def _no_ingestion_settings_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A developer's real USEP_INGESTION_* variables must not change what the tests see."""
+    """A developer's real INGESTION_* variables must not change what the tests see."""
     import os
 
-    for name in [n for n in os.environ if n.startswith("USEP_INGESTION_")]:
+    for name in [n for n in os.environ if n.startswith("INGESTION_")]:
         monkeypatch.delenv(name)

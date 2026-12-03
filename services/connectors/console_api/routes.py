@@ -48,7 +48,7 @@ async def login(body: LoginBody, request: Request) -> SessionOut:
     state, settings = request.app.state, request.app.state.settings
     key = _client_key(request, body.username)
     state.throttle.check(key)
-    if not credentials_match(settings.admin_username, settings.admin_password, body.username, body.password):
+    if not credentials_match(settings.admin_username, settings.admin_password_hash, body.username, body.password):
         state.throttle.fail(key)
         await _audit(request, "auth.login", "denied", body.username[:64])
         raise ConsoleError(401, "invalid_credentials", "Invalid username or password")

@@ -74,6 +74,8 @@ def build_connector(
         connector = GitLabConnector(
             client, project_ids=targets, page_size=settings.gitlab.page_size, all_member_projects=all_member_projects,
             max_member_projects=settings.gitlab.max_member_projects,
+            snapshot_enabled=settings.gitlab.snapshot_enabled,
+            snapshot_max_file_bytes=settings.gitlab.snapshot_max_file_bytes,
         )
         return connector, client
     if key == "github":
@@ -81,6 +83,8 @@ def build_connector(
         return GitHubConnector(
             github, repositories=targets, page_size=settings.github.page_size, all_member_projects=all_member_projects,
             max_member_projects=settings.github.max_member_projects,
+            snapshot_enabled=settings.github.snapshot_enabled,
+            snapshot_max_file_bytes=settings.github.snapshot_max_file_bytes,
         ), github
     if key == "servicenow":
         snow = ServiceNowClient(base_url=base_url, username=creds.email, password=creds.secret, runtime=runtime)

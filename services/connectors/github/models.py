@@ -45,6 +45,16 @@ class GitHubFile(BaseModel):
     patch: str = ""
 
 
+class GitHubFileDocument(SourceDocument):
+    """One file of a repository snapshot, as text. Binary files and files over the size limit are not stored."""
+
+    repository: str
+    path: str
+    blob_sha: str
+    size: int
+    text: str
+
+
 class GitHubDocument(SourceDocument):
     """Normalized GitHub pull request. Commits, comments, reviews and files stay separate."""
 

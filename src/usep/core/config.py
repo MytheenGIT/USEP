@@ -4,7 +4,7 @@
 Two distinct objects, deliberately:
 
 * `Settings` is a closed, `extra="forbid"` pydantic-settings schema for exactly the
-  keys section 7 of the Phase 1 plan defines (`USEP_ENVIRONMENT`, `USEP_TENANT_ID`,
+  keys section 7 of the Phase 1 plan defines (`USEP_ENVIRONMENT`, `TENANT_ID`,
   `connector.runtime.*`, `connector.raw.*`, ...). It is read once at process start by
   the composition root and passed down as an immutable value.
 * `Config` is what `usep.ontology.bundle` and `usep.ontology.gate` already depend on

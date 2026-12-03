@@ -66,6 +66,19 @@ class ConfluenceClient(BaseAPIClient):
     async def get_page_children(self, page_id: str, limit: int = 50) -> list[dict[str, Any]]:
         return await self._all_results(f"/wiki/rest/api/content/{page_id}/child/page", {"limit": limit})
 
+    async def get_page_comments(self, page_id: str) -> list[dict[str, Any]]:
+        """Footer comments on the page, with their storage-format bodies."""
+        return await self._all_results(
+            f"/wiki/rest/api/content/{page_id}/child/comment", {"limit": 50, "expand": "body.storage,version,history"}
+        )
+
+    async def get_page_attachments(self, page_id: str) -> list[dict[str, Any]]:
+        return await self._all_results(f"/wiki/rest/api/content/{page_id}/child/attachment", {"limit": 50})
+
+    async def download_attachment(self, download_link: str, max_bytes: int) -> bytes:
+        """``_links.download`` is relative to the ``/wiki`` context path."""
+        return await self.get_bytes(self._next_path({"next": download_link}) or download_link, max_bytes)
+
     async def get_page_version_history(self, page_id: str, max_versions: int = 50) -> list[dict[str, Any]]:
         return await self._all_results(
             f"/wiki/rest/api/content/{page_id}/version", {"limit": min(max_versions, 50)}, max_items=max_versions

@@ -9,24 +9,8 @@ import httpx
 
 from common.client_base import BaseAPIClient, ClientRuntime
 
-DEFAULT_FIELDS = [
-    "summary",
-    "description",
-    "status",
-    "priority",
-    "issuetype",
-    "project",
-    "labels",
-    "components",
-    "fixVersions",
-    "parent",
-    "security",
-    "resolution",
-    "created",
-    "updated",
-    "comment",
-    "attachment",
-]
+# "*all": every field of the issue, custom fields and issue links included, so the raw payload is complete.
+DEFAULT_FIELDS = ["*all"]
 
 
 class JiraClient(BaseAPIClient):

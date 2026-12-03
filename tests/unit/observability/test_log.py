@@ -18,12 +18,12 @@ def _format(message: str, **extra: object) -> dict:
 
 
 def test_every_line_has_the_service_identity_and_the_bound_context() -> None:
-    with context.bind(tenant_id="t-1", run_id="r-1"):
+    with context.bind(tenant_id="t-1", connector_activity_id="42"):
         line = _format("object quarantined")
 
     assert line["event"] == "object quarantined"
     assert (line["service"], line["version"], line["component"]) == ("usep-test", "0.0.1", "C-01")
-    assert (line["tenant_id"], line["run_id"]) == ("t-1", "r-1")
+    assert (line["tenant_id"], line["connector_activity_id"]) == ("t-1", "42")
 
 
 def test_fields_outside_the_allow_list_are_dropped() -> None:
