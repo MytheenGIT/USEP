@@ -272,7 +272,7 @@ class SchedulerSettings(BaseSettings):
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_", extra="ignore", env_ignore_empty=True)
 
-    database_url: str = "postgresql+asyncpg://usep:usep@localhost:5432/usep_ingestion"
+    database_url: str = "postgresql+asyncpg://usep:usep@localhost:5432/usep"
     log_level: str = "INFO"
     output_dir: str = "output"
     # For checking while S3 is not connected: also write every run, with its documents, as readable JSON under

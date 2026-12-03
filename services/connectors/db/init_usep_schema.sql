@@ -1,19 +1,22 @@
 -- USEP ingestion database: the one place the schema is defined (PostgreSQL 13+).
 -- Source of the data-model tables: "USEP Ingestion Database: data model" (Connector sheet).
--- Run at app startup by db.base.create_tables. Also runnable by hand:
---   psql "$DATABASE_URL" -1 -v ON_ERROR_STOP=1 -f init_usep_schema.sql   (-1 = one transaction)
+-- Database: usep. Schema: esl (created here). Run at app startup by db.base.create_tables. Also runnable by hand:
+--   psql "postgresql://usep:usep@localhost:5432/usep" -1 -v ON_ERROR_STOP=1 -f init_usep_schema.sql   (-1 = one transaction)
 --
 -- Naming rule: a table whose name has more than one word keeps its name, but every column of that table
 -- starts with a 2-character alias (connector_type has ct_id, ct_type, ct_name). Single-word tables keep their names.
 -- Aliases: ct connector_type, ca connector_activity, cf config_type, st schedule_type, tt trace_type, al audit_log,
--- isr ingestion_sync_runs, ro raw_object, rb raw_blob, sc sync_cursor, qr quarantine_record, cs console_scheduler_settings,
+-- isr ingestion_sync_runs, sc sync_cursor, qr quarantine_record, cs console_scheduler_settings,
 -- rs run_snapshot.
 --
 -- Safe to re-run. Creates missing tables, adds missing columns, keys, NOT NULL and seed rows.
 -- Never drops, renames or retypes anything. Every id is a UUID v7 (project rule).
 -- Renamed names are not applied to existing databases: those are rebuilt (drop the schema, then start again).
 
-SET LOCAL client_min_messages = warning;  -- silences "already exists, skipping" notices on re-runs
+CREATE SCHEMA IF NOT EXISTS esl;
+-- Session-level (not SET LOCAL): the script runs in the caller's transaction, and every object below must land in esl.
+SET search_path TO esl;
+SET client_min_messages = warning;  -- silences "already exists, skipping" notices on re-runs
 
 -- UUID v7: 48-bit millisecond timestamp, then random bits, so ids sort by creation time.
 -- The built-in uuidv7() needs PostgreSQL 18; this script supports 13+.
@@ -249,32 +252,6 @@ CREATE TABLE IF NOT EXISTS ingestion_sync_runs (
 CREATE INDEX IF NOT EXISTS ix_isr_tenant_id ON ingestion_sync_runs (isr_tenant_id);
 CREATE INDEX IF NOT EXISTS ix_isr_ca_id ON ingestion_sync_runs (isr_ca_id);
 CREATE INDEX IF NOT EXISTS ix_isr_source ON ingestion_sync_runs (isr_source);
-
-CREATE TABLE IF NOT EXISTS raw_object (
-    ro_tenant_id uuid NOT NULL,
-    ro_source varchar(32) NOT NULL,
-    ro_object_type varchar(64) NOT NULL,
-    ro_object_id varchar(512) NOT NULL,
-    ro_content_hash varchar(64) NOT NULL,
-    ro_scope_id text NOT NULL,
-    ro_object_key text NOT NULL,
-    ro_byte_size integer NOT NULL,
-    ro_ca_id uuid NOT NULL,
-    ro_imported_at timestamptz NOT NULL,
-    ro_published_at timestamptz,
-    ro_wrapped_dek bytea,
-    ro_kek_id varchar(128) NOT NULL,
-    ro_tombstoned_at timestamptz,
-    ro_first_seen_extra_at timestamptz,
-    PRIMARY KEY (ro_tenant_id, ro_source, ro_object_type, ro_object_id, ro_content_hash)
-);
-CREATE INDEX IF NOT EXISTS ix_ro_scope_id ON raw_object (ro_scope_id);
-
-CREATE TABLE IF NOT EXISTS raw_blob (
-    rb_key varchar(1024) PRIMARY KEY,
-    rb_data bytea NOT NULL,
-    rb_created_at timestamptz NOT NULL
-);
 
 CREATE TABLE IF NOT EXISTS sync_cursor (
     sc_tenant_id uuid NOT NULL,
