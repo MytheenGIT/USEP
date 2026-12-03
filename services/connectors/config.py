@@ -301,7 +301,7 @@ class Settings(BaseSettings):
     raw_store: Literal["file", "postgres", "s3"] = "file"
     raw_store_dir: str = ""  # default: <output_dir>/raw
     # Where the audit trail lands: ``file`` (JSON lines under ``audit_dir``, kept in the repo's output folder for now),
-    # ``postgres`` (the append-only audit_event table) or ``s3`` (one object per event, needs the s3 settings below).
+    # ``postgres`` (the append-only audit_log table) or ``s3`` (one object per event, needs the s3 settings below).
     audit_store: Literal["file", "postgres", "s3"] = "file"
     audit_dir: str = ""  # default: <output_dir>/audit
     # Used when raw_store is ``s3`` (boto3 finds credentials the usual way: environment or role).

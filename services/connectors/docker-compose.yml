@@ -19,23 +19,6 @@ services:
       timeout: 3s
       retries: 10
 
-  # Creates the platform's tables (db/init/*.sql) at every start. The scripts are safe to run again, so this also
-  # works on a data volume that already exists, which /docker-entrypoint-initdb.d would skip.
-  db-init:
-    image: postgres:16
-    environment:
-      PGPASSWORD: usep
-    volumes:
-      - ./db/init:/init:ro
-    # Runs every script in db/init in name order: 000 renames legacy names, 001 creates the data model.
-    command:
-      - sh
-      - -c
-      - 'for f in /init/*.sql; do echo "applying $$f"; psql -h postgres -U usep -d usep_ingestion -v ON_ERROR_STOP=1 -f "$$f" || exit 1; done'
-    depends_on:
-      postgres:
-        condition: service_healthy
-
   connectors:
     build:
       context: ../..
@@ -56,8 +39,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      db-init:
-        condition: service_completed_successfully
 
 volumes:
   pgdata:

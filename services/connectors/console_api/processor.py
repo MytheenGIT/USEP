@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from uuid import UUID
 from datetime import UTC, datetime
 from typing import Any
 
@@ -43,8 +44,8 @@ class _Plan:
     connector: object | None = None
     client: object | None = None
     skip_reason: str | None = None
-    connector_row_id: int | None = None  # db/connector_registry.py's connector.id, when the registry is active
-    configuration_row_id: int | None = None  # db/connector_registry.py's configuration.id, same condition
+    connector_row_id: UUID | None = None  # db/connector_registry.py's connector.id, when the registry is active
+    configuration_row_id: UUID | None = None  # db/connector_registry.py's configuration.id, same condition
 
 
 def _short(message: str) -> str:

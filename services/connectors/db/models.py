@@ -16,12 +16,13 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from db.base import Base
+from usep.core.ids import new_id
 
 
 class SyncRunRecord(Base):
     __tablename__ = "ingestion_sync_runs"
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_id)
     # Nullable so rows written before tenants were recorded can exist; they never match a tenant query.
     tenant_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True, index=True)
     connector_activity_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
@@ -96,17 +97,17 @@ class QuarantineRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
-class AuditEventRow(Base):
-    """Append-only audit trail (spec 7.5). Each row stores the hash of the previous row in its
-    trace, so a changed or removed row breaks the chain. UPDATE and DELETE are blocked by a
-    trigger on Postgres (see ``db.base.create_tables``)."""
+class AuditLogRow(Base):
+    """The audit_log table (see init_usep_schema.sql). The app writes its trail here: each row stores the hash of
+    the previous row in its trace, so a changed or removed row breaks the chain. UPDATE and DELETE are blocked by
+    a trigger on Postgres. The sheet's own columns (created_by, version, ...) are not mapped here."""
 
-    __tablename__ = "audit_event"
+    __tablename__ = "audit_log"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
     tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
     trace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True, index=True)
-    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     source: Mapped[str] = mapped_column(String(32), nullable=False)
     action: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)

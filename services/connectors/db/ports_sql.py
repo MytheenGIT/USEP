@@ -16,7 +16,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from db.models import AuditEventRow, CursorRow, QuarantineRow, RawBlobRow, RawObjectRow, RunSnapshotRow
+from db.models import AuditLogRow, CursorRow, QuarantineRow, RawBlobRow, RawObjectRow, RunSnapshotRow
 from usep.core.ids import new_id
 from usep.ingestion.domain.events import QuarantineRecord
 from usep.ingestion.domain.raw_object import RawObjectRef
@@ -232,12 +232,17 @@ class SqlQuarantine:
         return row_id
 
 
+def audit_hash(prev: str | None, body: dict) -> str:
+    """One link of the audit chain: SHA-256 of the previous row's hash followed by this row's canonical JSON."""
+    return hashlib.sha256(((prev or "") + _canonical(body)).encode()).hexdigest()
+
+
 def _canonical(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
 
 
 class SqlAuditWriter:
-    """``AuditPort`` into the append-only ``audit_event`` table, hash-chained within one trace.
+    """``AuditPort`` into the append-only ``audit_log`` table, hash-chained within one trace.
 
     Bind one instance to a run (``trace_id=connector_activity_id``) so every event of that run is chained in order.
     """
@@ -255,11 +260,11 @@ class SqlAuditWriter:
 
     async def _previous_hash(self, session: AsyncSession) -> str | None:
         if not self._loaded:
-            query = select(AuditEventRow.hash).where(AuditEventRow.tenant_id == self._tenant_id)
+            query = select(AuditLogRow.hash).where(AuditLogRow.tenant_id == self._tenant_id)
             query = query.where(
-                AuditEventRow.trace_id == self._trace_id if self._trace_id else AuditEventRow.trace_id.is_(None)
+                AuditLogRow.trace_id == self._trace_id if self._trace_id else AuditLogRow.trace_id.is_(None)
             )
-            self._last_hash = await session.scalar(query.order_by(AuditEventRow.id.desc()).limit(1))
+            self._last_hash = await session.scalar(query.order_by(AuditLogRow.id.desc()).limit(1))
             self._loaded = True
         return self._last_hash
 
@@ -274,10 +279,10 @@ class SqlAuditWriter:
                 "source": event.source, "action": event.action, "status": event.status, "details": details,
                 "app_version": self._app_version,
             }
-            digest = hashlib.sha256(((prev or "") + _canonical(body)).encode()).hexdigest()
+            digest = audit_hash(prev, body)
             session.add(
-                AuditEventRow(
-                    id=row_id, tenant_id=self._tenant_id, trace_id=self._trace_id, at=event.at, source=event.source,
+                AuditLogRow(
+                    id=row_id, tenant_id=self._tenant_id, trace_id=self._trace_id, created_at=event.at, source=event.source,
                     action=event.action, status=event.status, details=details, app_version=self._app_version,
                     prev_hash=prev, hash=digest,
                 )
@@ -289,17 +294,17 @@ class SqlAuditWriter:
 async def verify_audit_chain(session_factory: SessionFactory, tenant_id: UUID, trace_id: UUID | None) -> bool:
     """True if every event of the trace still hashes to what is stored and links to the one before it."""
     async with session_factory() as session:
-        query = select(AuditEventRow).where(AuditEventRow.tenant_id == tenant_id)
-        query = query.where(AuditEventRow.trace_id == trace_id if trace_id else AuditEventRow.trace_id.is_(None))
-        rows = list((await session.scalars(query.order_by(AuditEventRow.id))).all())
+        query = select(AuditLogRow).where(AuditLogRow.tenant_id == tenant_id)
+        query = query.where(AuditLogRow.trace_id == trace_id if trace_id else AuditLogRow.trace_id.is_(None))
+        rows = list((await session.scalars(query.order_by(AuditLogRow.id))).all())
     prev: str | None = None
     for row in rows:
         body = {
             "id": str(row.id), "tenant_id": str(row.tenant_id), "trace_id": str(row.trace_id) if row.trace_id else None,
-            "at": (_utc(row.at) or row.at).isoformat(), "source": row.source, "action": row.action,
+            "at": (_utc(row.created_at) or row.created_at).isoformat(), "source": row.source, "action": row.action,
             "status": row.status, "details": row.details, "app_version": row.app_version,
         }
-        if row.prev_hash != prev or row.hash != hashlib.sha256(((prev or "") + _canonical(body)).encode()).hexdigest():
+        if row.prev_hash != prev or row.hash != audit_hash(prev, body):
             return False
         prev = row.hash
     return True

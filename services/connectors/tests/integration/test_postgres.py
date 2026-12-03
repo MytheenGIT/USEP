@@ -19,7 +19,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 
 from db.base import create_engine, create_session_factory, create_tables
-from db.models import AuditEventRow, CursorRow, RawObjectRow
+from db.models import AuditLogRow, CursorRow, RawObjectRow
 from db.ports_sql import SqlAuditWriter, SqlRawIndex, verify_audit_chain
 from usep.adapters.local_files.object_store import FileObjectStore
 from usep.adapters.local_kek.key_store import LocalKeyEncryption
@@ -41,33 +41,41 @@ async def engine():
     await engine.dispose()
 
 
+async def _new_tenant(engine) -> UUID:
+    """audit_log.tenant_id references tenant(id), so audit tests need a real tenant row."""
+    tenant = uuid4()
+    async with engine.begin() as conn:
+        await conn.execute(text("INSERT INTO tenant (id, t_name) VALUES (:id, 'test')"), {"id": tenant})
+    return tenant
+
+
 async def test_tables_are_created_and_creating_them_twice_is_harmless(engine) -> None:
     await create_tables(engine)
     async with engine.connect() as conn:
         names = {r[0] for r in await conn.execute(text("select tablename from pg_tables where schemaname='public'"))}
-    assert {"raw_object", "sync_cursor", "quarantine_record", "audit_event", "run_snapshot", "ingestion_sync_runs"} <= names
+    assert {"raw_object", "sync_cursor", "quarantine_record", "audit_log", "run_snapshot", "ingestion_sync_runs"} <= names
 
 
 async def test_audit_events_can_be_added_but_never_changed_or_removed(engine) -> None:
     from datetime import UTC, datetime
 
-    tenant, trace = uuid4(), uuid4()
+    tenant, trace = await _new_tenant(engine), uuid4()
     sf = create_session_factory(engine)
     await SqlAuditWriter(sf, tenant, trace, "t").record(AuditEvent(source="jira", action="a", status="ok", at=datetime.now(UTC)))
     assert await verify_audit_chain(sf, tenant, trace)
 
-    for statement in ("UPDATE audit_event SET status = 'x'", "DELETE FROM audit_event"):
+    for statement in ("UPDATE audit_log SET status = 'x'", "DELETE FROM audit_log"):
         with pytest.raises(DBAPIError) as caught:
             async with engine.begin() as conn:
                 await conn.execute(text(statement))
         assert "append-only" in str(caught.value)
     async with sf() as session:
-        assert await session.scalar(select(func.count()).select_from(AuditEventRow)) == 1
+        assert await session.scalar(select(func.count()).select_from(AuditLogRow)) == 1
 
 
 async def test_several_processes_syncing_the_same_scope_at_once(engine, tmp_path) -> None:
     processes, docs = 6, 20
-    tenant = uuid4()
+    tenant = await _new_tenant(engine)
     kek = base64.b64encode(os.urandom(32)).decode()
     env = {
         **os.environ, "TENANT": str(tenant), "DATABASE_URL": URL, "STORE_DIR": str(tmp_path / "raw"),

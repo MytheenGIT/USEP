@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import binascii
 from typing import Any
+from uuid import UUID
 
 import structlog
 
@@ -228,9 +229,9 @@ class Container:
         key_store = LocalKeyEncryption(_kek(settings))
         self._key_store = key_store
         event_publisher = LogEventPublisher()
-        # The new data model (db/init/001_schema.sql) exists only on Postgres; a SQLite test database never has
+        # The new data model (db/init_usep_schema.sql) exists only on Postgres; a SQLite test database never has
         # these tables, so the registry is a no-op there (see ConnectorRegistry's own docstring).
-        self.connector_registry = ConnectorRegistry(session_factory, engine.dialect.name == "postgresql")
+        self.connector_registry = ConnectorRegistry(session_factory, engine.dialect.name == "postgresql", app_version=APP_VERSION)
 
         snapshots = SqlRunSnapshots(session_factory, tenant_id)
         self._snapshots = snapshots
@@ -292,8 +293,8 @@ class Container:
         config_id: str,
         json_sink: JsonFileSink | None = None,
         snapshot_extra: dict[str, dict[str, Any]] | None = None,
-        connector_ids: dict[str, int] | None = None,
-        configuration_ids: dict[str, int] | None = None,
+        connector_ids: dict[str, UUID] | None = None,
+        configuration_ids: dict[str, UUID] | None = None,
     ) -> SyncService:
         """A service for one console configuration: the same writer, raw store and audit as everything else, and the
         same persistent, per-scope cursor as a scheduled run (keyed by configuration, source and scope, e.g. one
@@ -331,8 +332,8 @@ class Container:
         logged and its runs go unrecorded in the new tables."""
         from console_api.validation import server_base_url, server_credentials  # here: console_api imports this module
 
-        connector_ids: dict[str, int] = {}
-        configuration_ids: dict[str, int] = {}
+        connector_ids: dict[str, UUID] = {}
+        configuration_ids: dict[str, UUID] = {}
         user_row_id = None
         for source in self.sync_service.available_sources:
             try:

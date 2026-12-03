@@ -19,7 +19,7 @@ from db.ports_sql import SqlCursorStore, SqlQuarantine, SqlRawIndex
 from sqlalchemy import func, select
 from db.models import QuarantineRow
 from sync_service import SyncService, scope_id
-from db.models import AuditEventRow, RunSnapshotRow
+from db.models import AuditLogRow, RunSnapshotRow
 from db.ports_sql import SqlAuditWriter, SqlRunSnapshots, verify_audit_chain
 from tests.conftest import FakeConnector, RecordingAuditWriter, make_source_document
 from usep.adapters.local_kek.key_store import LocalKeyEncryption
@@ -163,14 +163,14 @@ async def test_every_run_has_a_verifiable_hash_chained_audit_trail(make_stack) -
 
     connector_activity_id = UUID(result.connector_activity_id)
     async with stack.session_factory() as session:
-        rows = list((await session.scalars(select(AuditEventRow).where(AuditEventRow.trace_id == connector_activity_id).order_by(AuditEventRow.id))).all())
+        rows = list((await session.scalars(select(AuditLogRow).where(AuditLogRow.trace_id == connector_activity_id).order_by(AuditLogRow.id))).all())
     actions = [r.action for r in rows]
     assert "object.imported" in actions and actions[-1] == "sync"  # writer events and sync events share one chain
     assert rows[0].prev_hash is None and all(r.prev_hash == p.hash for p, r in zip(rows, rows[1:]))
     assert await verify_audit_chain(stack.session_factory, TENANT, connector_activity_id)
 
     async with stack.session_factory() as session:  # tamper with the first event
-        first = await session.get(AuditEventRow, rows[0].id)
+        first = await session.get(AuditLogRow, rows[0].id)
         first.status = "tampered"
         await session.commit()
     assert not await verify_audit_chain(stack.session_factory, TENANT, connector_activity_id)

@@ -1,4 +1,4 @@
-"""Bridges the console's per-source connectors to the new data model (``db/init/001_schema.sql``): a ``connector``
+"""Bridges the console's per-source connectors to the new data model (``db/init_usep_schema.sql``): a ``connector``
 row per configured source, a ``configuration`` row for its settings, a ``connector_activity`` row per sync, a
 ``schedule`` row recording whether that sync was a full or an incremental read, and an ``audit_log`` row for its
 outcome.
@@ -20,40 +20,43 @@ connector; every one after is incremental. Tell me if ``schedule`` is meant to m
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from db.ports_sql import audit_hash
+from usep.core.ids import new_id
+
 
 class ConnectorRegistry:
-    def __init__(self, session_factory: async_sessionmaker, enabled: bool) -> None:
+    def __init__(self, session_factory: async_sessionmaker, enabled: bool, app_version: str = "") -> None:
         self._sf = session_factory
         self.enabled = enabled
-        self._tenant_row_ids: dict[str, int] = {}
+        self._app_version = app_version
+        self._ensured_tenants: set[UUID] = set()
 
-    async def _tenant_row_id(self, tenant_id: UUID) -> int:
-        key = str(tenant_id)
-        if key in self._tenant_row_ids:
-            return self._tenant_row_ids[key]
-        async with self._sf() as session:
-            row = (await session.execute(text("SELECT id FROM tenant WHERE t_name = :n"), {"n": key})).first()
-            if row is None:
-                row = (
-                    await session.execute(text("INSERT INTO tenant (t_name) VALUES (:n) RETURNING id"), {"n": key})
-                ).first()
+    async def _ensure_tenant(self, tenant_id: UUID) -> UUID:
+        """Creates the tenant row on first use. Its id is the tenant id itself (every id is a UUID)."""
+        if tenant_id not in self._ensured_tenants:
+            async with self._sf() as session:
+                await session.execute(
+                    text("INSERT INTO tenant (id, t_name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"),
+                    {"id": tenant_id, "n": str(tenant_id)},
+                )
                 await session.commit()
-            self._tenant_row_ids[key] = row[0]
-            return row[0]
+            self._ensured_tenants.add(tenant_id)
+        return tenant_id
 
-    async def get_or_create_user(self, tenant_id: UUID, username: str) -> int | None:
+    async def get_or_create_user(self, tenant_id: UUID, username: str) -> UUID | None:
         """One row per console sign-in name. This does not become how sign-in works: the console still checks the
         admin's username and password against the server's own settings, never this table, and ``user_password``
         stays null for the account it creates here -- there is no hash to store."""
         if not self.enabled or not username:
             return None
-        tenant_row_id = await self._tenant_row_id(tenant_id)
+        tenant_row_id = await self._ensure_tenant(tenant_id)
         email = f"{username}@console.local"  # shortcut: the console has no real email for its one built-in admin
         async with self._sf() as session:
             row = (await session.execute(text("SELECT id FROM users WHERE user_email = :e"), {"e": email})).first()
@@ -82,17 +85,17 @@ class ConnectorRegistry:
         user_email: str | None,
         repo_list: list[str],
         encrypted_password: str | None,
-    ) -> int | None:
+    ) -> UUID | None:
         """Returns the ``connector.id`` row for this source, creating or updating it. ``None`` when disabled."""
         if not self.enabled:
             return None
-        tenant_row_id = await self._tenant_row_id(tenant_id)
+        tenant_row_id = await self._ensure_tenant(tenant_id)
         async with self._sf() as session:
             type_row = (
                 await session.execute(text("SELECT id FROM connector_type WHERE type = :t"), {"t": connector_type.upper()})
             ).first()
             if type_row is None:
-                raise ValueError(f"unknown connector_type {connector_type!r} -- is db-init up to date?")
+                raise ValueError(f"unknown connector_type {connector_type!r} -- is the schema script up to date?")
             type_id = type_row[0]
             existing = (
                 await session.execute(
@@ -132,14 +135,12 @@ class ConnectorRegistry:
             await session.commit()
             return connector_id
 
-    async def record_configuration(self, connector_row_id: int | None, user_row_id: int | None, settings: dict) -> int | None:
+    async def record_configuration(self, connector_row_id: UUID | None, user_row_id: UUID | None, settings: dict) -> UUID | None:
         """One ``configuration`` row per connector, holding its current settings (targets, queries, auth method) as
         JSON text under the ``INGESTION`` config type. Updated in place -- a configuration edited and resubmitted
         gets a new connector row (see ``get_or_create_connector``), so this never needs more than one row each."""
         if not self.enabled or connector_row_id is None:
             return None
-        import json
-
         value = json.dumps(settings, sort_keys=True)
         async with self._sf() as session:
             ingestion_type = (await session.execute(text("SELECT id FROM config_type WHERE config_type = 'INGESTION'"))).first()
@@ -173,7 +174,7 @@ class ConnectorRegistry:
             await session.commit()
             return configuration_id
 
-    async def start_activity(self, connector_row_id: int | None) -> tuple[int | None, bool]:
+    async def start_activity(self, connector_row_id: UUID | None) -> tuple[UUID | None, bool]:
         """Call at the start of a sync. Returns ``(connector_activity.id, is_first_activity_for_this_connector)``;
         both are meaningless (``None``, ``False``) when there is no connector row to attach the run to (disabled,
         or a run started outside the console)."""
@@ -201,18 +202,20 @@ class ConnectorRegistry:
 
     async def finish_activity(
         self,
-        activity_row_id: int | None,
+        activity_row_id: UUID | None,
         *,
         status: str,
         message: str | None,
         size: int | None,
         hash_key: str | None,
         tenant_id: UUID | None = None,
-        configuration_row_id: int | None = None,
+        configuration_row_id: UUID | None = None,
         is_first: bool = False,
     ) -> None:
         if not self.enabled or activity_row_id is None:
             return
+        if tenant_id is not None:
+            await self._ensure_tenant(tenant_id)  # before this session, so the audit row's tenant foreign key resolves
         now = datetime.now(timezone.utc)
         async with self._sf() as session:
             await session.execute(
@@ -241,17 +244,31 @@ class ConnectorRegistry:
                     {"c": configuration_row_id, "v": str(activity_row_id), "st": st_type[0] if st_type else None},
                 )
             if tenant_id is not None:
-                tenant_row_id = await self._tenant_row_id(tenant_id)
                 trace_type = (await session.execute(text("SELECT id FROM trace_type WHERE type = 'CONNECTOR_ACTIVITY'"))).first()
+                # One audit row per finished activity, in the same hash-chained table as the run trail. Its trace is
+                # this activity, so each activity is a chain of one row and verifies on its own.
+                details = {"message": message}
+                row_id, at = new_id(), datetime.now(timezone.utc)
+                body = {
+                    "id": str(row_id), "tenant_id": str(tenant_id), "trace_id": str(activity_row_id), "at": at.isoformat(),
+                    "source": "console", "action": "connector_activity.finish", "status": status, "details": details,
+                    "app_version": self._app_version,
+                }
                 await session.execute(
                     text(
-                        "INSERT INTO audit_log (tenant_id, trace_type, trace_id, details) VALUES (:tn, :tt, :ti, :m)"
+                        "INSERT INTO audit_log (id, created_at, tenant_id, trace_type, trace_id, details, source, action, "
+                        "status, app_version, prev_hash, hash) VALUES (:id, :at, :tn, :tt, :ti, CAST(:d AS jsonb), "
+                        ":src, :act, :st, :av, NULL, :h)"
                     ),
-                    {"tn": tenant_row_id, "tt": trace_type[0] if trace_type else None, "ti": activity_row_id, "m": f"{status}: {message}" if message else status},
+                    {
+                        "id": row_id, "at": at, "tn": tenant_id, "tt": trace_type[0] if trace_type else None,
+                        "ti": activity_row_id, "d": json.dumps(details), "src": "console",
+                        "act": "connector_activity.finish", "st": status, "av": self._app_version, "h": audit_hash(None, body),
+                    },
                 )
             await session.commit()
 
-    async def start_normalize(self, activity_row_id: int | None) -> int | None:
+    async def start_normalize(self, activity_row_id: UUID | None) -> UUID | None:
         """Call before a normalize run starts. Returns the ``normalize.id`` for the run's files' folder."""
         if not self.enabled or activity_row_id is None:
             return None
@@ -269,7 +286,7 @@ class ConnectorRegistry:
             return row[0]
 
     async def finish_normalize(
-        self, normalize_id: int | None, *, status: str, details: str | None, size: int, hash_key: str
+        self, normalize_id: UUID | None, *, status: str, details: str | None, size: int, hash_key: str
     ) -> None:
         if not self.enabled or normalize_id is None:
             return
@@ -300,7 +317,7 @@ class ConnectorRegistry:
             "FROM connector c JOIN connector_type ct ON ct.id = c.connector_type_id "
             "LEFT JOIN connector_activity ca ON ca.connector_id = c.id "
             "WHERE c.connector_tenant_id = :tn GROUP BY c.id, ct.type, ct.name ORDER BY c.id DESC",
-            {"tn": await self._tenant_row_id(tenant_id)},
+            {"tn": tenant_id},
         )
 
     async def list_activities(self, tenant_id: UUID, limit: int = 50) -> list[dict]:
@@ -316,7 +333,7 @@ class ConnectorRegistry:
             "FROM connector_activity ca JOIN connector c ON c.id = ca.connector_id "
             "JOIN connector_type ct ON ct.id = c.connector_type_id "
             "WHERE c.connector_tenant_id = :tn ORDER BY ca.id DESC LIMIT :n",
-            {"tn": await self._tenant_row_id(tenant_id), "n": limit},
+            {"tn": tenant_id, "n": limit},
         )
 
     async def list_audit(self, tenant_id: UUID, limit: int = 50) -> list[dict]:
@@ -326,5 +343,5 @@ class ConnectorRegistry:
             "SELECT a.id, a.created_at, tt.type AS trace_type, a.trace_id, a.details, a.version "
             "FROM audit_log a LEFT JOIN trace_type tt ON tt.id = a.trace_type "
             "WHERE a.tenant_id = :tn ORDER BY a.id DESC LIMIT :n",
-            {"tn": await self._tenant_row_id(tenant_id), "n": limit},
+            {"tn": tenant_id, "n": limit},
         )

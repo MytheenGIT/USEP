@@ -83,8 +83,8 @@ class SyncService:
         json_sink: JsonFileSink | None = None,
         record_snapshot: Callable[[UUID, str, list[str]], Awaitable[None]] | None = None,
         connector_registry: Any = None,
-        connector_ids: dict[str, int] | None = None,
-        configuration_ids: dict[str, int] | None = None,
+        connector_ids: dict[str, UUID] | None = None,
+        configuration_ids: dict[str, UUID] | None = None,
         tenant_id: UUID | None = None,
         normalizer: Any = None,
     ) -> None:
@@ -105,7 +105,7 @@ class SyncService:
         self._locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._active_runs: dict[str, str] = {}  # source -> connector_activity_id, while sync_source is in flight
 
-    def set_registry_ids(self, connector_ids: dict[str, int], configuration_ids: dict[str, int]) -> None:
+    def set_registry_ids(self, connector_ids: dict[str, UUID], configuration_ids: dict[str, UUID]) -> None:
         """Gives the server's own sources (the /sync route and the scheduler) their connector rows, so their runs
         are recorded as connector_activity rows like a console run's (see Container.register_server_connectors)."""
         self._connector_ids = connector_ids
@@ -290,7 +290,7 @@ class SyncService:
         # never interleave with this one going unseen: nothing yields control between this line and the try.
         self._active_runs[source] = str(connector_activity_id)
         connector_row_id = self._connector_ids.get(source)
-        registry_activity_id: int | None = None
+        registry_activity_id: UUID | None = None
         registry_is_first = False
         if self._connector_registry is not None:
             try:

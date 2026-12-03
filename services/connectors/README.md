@@ -35,7 +35,7 @@ consume its output, they don't participate in ingestion.
    mapping exists (LLD 4.4). A JQL query or URL scope is stored in the key as a short hash.
 4. The cursor moves only after the writes, and never past an object whose write failed. That object is
    fetched again on the next run.
-5. Every run has one hash-chained trail in the `audit_event` table (one chain per run id, UPDATE and DELETE
+5. Every run has one hash-chained trail in the `audit_log` table (one chain per run id, UPDATE and DELETE
    blocked by a trigger on Postgres) and one `run_snapshot` row with the configuration in effect, secrets left out.
 
 Settings the service will not start without: `USEP_INGESTION_TENANT_ID` and `USEP_INGESTION_DEV_KEK_B64`, plus
@@ -378,7 +378,7 @@ Every call to the service, every console action, every ingestion run and the ser
 | Value | Where | Notes |
 |---|---|---|
 | `file` (default) | `output/audit/console.jsonl` and `output/audit/runs/<run id>.jsonl` | One JSON line per event, appended and fsynced. Check a file with `usep.adapters.local_files.audit.verify_audit_file`. Git-ignored with the rest of `output/`. |
-| `postgres` | table `audit_event` | Append-only by trigger. |
+| `postgres` | table `audit_log` | Append-only by trigger. |
 | `s3` | `audit/<tenant>/<console or run id>/<time>-<id>.json` in the bucket | One immutable object per event, fits Object Lock. A new process starts a new chain (see the `shortcut` note in `usep/adapters/s3/audit.py`). |
 
 The file trail is not write-once: anyone with the folder can edit it, but the chain shows it. Retention and export are still open (D-09).

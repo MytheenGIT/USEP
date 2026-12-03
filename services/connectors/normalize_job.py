@@ -57,7 +57,7 @@ class NormalizeJob:
         self._keys = key_store
         self._tenant_id = tenant_id
 
-    async def run(self, activity_row_id: int, source: str, landed: list[tuple[str, dict[str, Any]]]) -> None:
+    async def run(self, activity_row_id: UUID, source: str, landed: list[tuple[str, dict[str, Any]]]) -> None:
         if not landed:
             return
         normalize_id = await self._registry.start_normalize(activity_row_id)
@@ -86,7 +86,7 @@ class NormalizeJob:
     async def _normalize_one(
         self,
         sem: asyncio.Semaphore,
-        normalize_id: int | None,
+        normalize_id: UUID | None,
         source: str,
         ref: RawObjectRef | None,
         object_key: str,
