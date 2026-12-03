@@ -9,24 +9,22 @@ from uuid import uuid4
 
 import boto3
 import pytest
-from moto import mock_aws
-
 from common.event_publisher import LogEventPublisher
 from common.source_document import SourceType
 from common.sync_models import SyncStatus
 from db.base import create_engine, create_session_factory, create_tables
-from db.ports_sql import SqlCursorStore, SqlQuarantine, SqlRawIndex
-from sqlalchemy import func, select
-from db.models import QuarantineRow
+from db.models import AuditLogRow, QuarantineRow, RunSnapshotRow
+from db.ports_sql import SqlAuditWriter, SqlCursorStore, SqlQuarantine, SqlRunSnapshots, verify_audit_chain
+from moto import mock_aws
+from sqlalchemy import select
 from sync_service import SyncService, scope_id
-from db.models import AuditLogRow, RunSnapshotRow
-from db.ports_sql import SqlAuditWriter, SqlRunSnapshots, verify_audit_chain
-from tests.conftest import FakeConnector, RecordingAuditWriter, make_source_document
+from tests.conftest import FakeConnector, make_source_document
+
 from usep.adapters.local_kek.key_store import LocalKeyEncryption
 from usep.adapters.s3.object_store import S3ObjectStore
 from usep.core.clock import SystemClock
 from usep.ingestion.cursor.manager import CursorManager
-from usep.ingestion.raw.crypto import decrypt, unpack
+from usep.ingestion.raw.sealed import open_sealed
 from usep.ingestion.raw.writer import RawPayloadWriter
 
 TENANT = uuid4()
@@ -37,7 +35,6 @@ class Stack:
     def __init__(self, session_factory, s3, connector, store=None) -> None:
         self.session_factory = session_factory
         self.s3 = s3
-        self.index = SqlRawIndex(session_factory)
         self.keys = LocalKeyEncryption(os.urandom(32))
         self.cursors = SqlCursorStore(session_factory, TENANT)
         quarantine = SqlQuarantine(session_factory)
@@ -47,7 +44,7 @@ class Stack:
             connectors={"jira": connector},
             cursor_manager=CursorManager(self.cursors, overlap_seconds=0),
             writer_factory=lambda connector_activity_id, audit, **_kw: RawPayloadWriter(
-                self.index, store, self.keys, LogEventPublisher(), quarantine, audit, SystemClock(), TENANT, connector_activity_id
+                store, self.keys, LogEventPublisher(), quarantine, audit, SystemClock(), TENANT, connector_activity_id
             ),
             audit_writer_factory=lambda connector_activity_id: SqlAuditWriter(session_factory, TENANT, connector_activity_id, "test"),
             record_snapshot=lambda connector_activity_id, source, scopes: SqlRunSnapshots(session_factory, TENANT).record(
@@ -87,10 +84,7 @@ async def test_document_lands_encrypted_in_s3_and_can_be_read_back(make_stack) -
     blob = await stack.store.get(key)
     assert b"Checkout is slow" not in blob  # ciphertext only
 
-    [ref] = await stack.index.list_extant_by_scope(TENANT, "jira", scope_id(SCOPE))
-    assert ref.published_at is not None and ref.object_key == key
-    data_key = await stack.keys.unwrap(TENANT, ref.wrapped_dek, ref.kek_id)
-    plain = decrypt(unpack(blob), data_key, aad=key.encode() + str(TENANT).encode())
+    plain = await open_sealed(blob, key, TENANT, stack.keys)
     assert json.loads(plain) == {"key": "ABC-1", "summary": "Checkout is slow"}  # the envelope is not stored
 
     assert await stack.cursors.get_cursor(f"jira:{SCOPE}:live") == "2026-01-01T00:00:00.000Z"
@@ -105,7 +99,6 @@ async def test_second_run_with_unchanged_data_writes_nothing_new(make_stack) -> 
 
     assert second.status == SyncStatus.SUCCESS
     assert stack.object_keys() == keys_after_first
-    assert len(await stack.index.list_extant_by_scope(TENANT, "jira", scope_id(SCOPE))) == 1
 
 
 async def test_changed_document_gets_a_new_object_and_keeps_the_old_one(make_stack) -> None:
@@ -196,9 +189,9 @@ async def test_read_raw_tool_decrypts_a_landed_object(make_stack) -> None:
     await stack.service.sync_source("jira")
     [key] = stack.object_keys()
 
-    assert await read_raw_object(stack.index, stack.store, stack.keys, TENANT, key) == {"key": "ABC-1", "summary": "visible in the demo"}
+    assert await read_raw_object(stack.store, stack.keys, TENANT, key) == {"key": "ABC-1", "summary": "visible in the demo"}
     with pytest.raises(LookupError):
-        await read_raw_object(stack.index, stack.store, stack.keys, TENANT, "raw/nope")
+        await read_raw_object(stack.store, stack.keys, TENANT, "raw/nope")
 
 
 def test_scope_id_is_key_safe_and_stable() -> None:
@@ -207,38 +200,6 @@ def test_scope_id_is_key_safe_and_stable() -> None:
     hashed = scope_id('project = "A B" AND updated > -30d ORDER BY updated ASC')
     assert hashed.startswith("s-") and len(hashed) == 18 and hashed == scope_id('project = "A B" AND updated > -30d ORDER BY updated ASC')
     assert len(scope_id("x" * 5000)) == 18  # long scopes cannot push the key past the S3 limit
-
-
-async def test_tombstone_shreds_only_the_chosen_version(make_stack) -> None:
-    import dataclasses
-    from datetime import UTC, datetime
-
-    from usep.ingestion.domain.raw_object import RawObjectRef
-
-    stack = make_stack(FakeConnector(SourceType.JIRA, [], scopes=[SCOPE]))
-    now = datetime.now(UTC)
-
-    def ref(content_hash: str) -> RawObjectRef:
-        return RawObjectRef(
-            tenant_id=TENANT, source="jira", object_type="issue", object_id="ABC-1", content_hash=content_hash,
-            scope_id="s", object_key=f"raw/{content_hash}", byte_size=1, connector_activity_id=uuid4(), imported_at=now,
-            published_at=now, wrapped_dek=b"key-" + content_hash.encode(), kek_id="k",
-        )
-
-    old, new = ref("a" * 64), ref("b" * 64)
-    assert await stack.index.insert_if_absent(old) and await stack.index.insert_if_absent(new)
-    assert not await stack.index.insert_if_absent(dataclasses.replace(old, byte_size=9))  # a second insert is refused
-
-    await stack.index.mark_first_seen_extra(old, at=now)
-    await stack.index.mark_first_seen_extra(old, at=datetime(2030, 1, 1, tzinfo=UTC))  # only the first sighting counts
-    await stack.index.tombstone(old, at=now)
-
-    shredded = await stack.index.find(TENANT, "jira", "issue", "ABC-1", old.content_hash)
-    kept = await stack.index.find(TENANT, "jira", "issue", "ABC-1", new.content_hash)
-    assert shredded.wrapped_dek is None and shredded.tombstoned_at is not None
-    assert shredded.first_seen_extra_at == now
-    assert kept.wrapped_dek == new.wrapped_dek and kept.tombstoned_at is None
-    assert [r.content_hash for r in await stack.index.list_extant_by_scope(TENANT, "jira", "s")] == [new.content_hash]
 
 
 async def test_audit_writer_copes_with_details_that_are_not_json(make_stack) -> None:
@@ -256,36 +217,9 @@ async def test_audit_writer_copes_with_details_that_are_not_json(make_stack) -> 
     assert await verify_audit_chain(stack.session_factory, TENANT, None)
 
 
-async def test_objects_land_in_postgres_with_the_same_keys_as_s3(make_stack, tmp_path) -> None:
-    from db.ports_sql import PostgresObjectStore
-
-    engine = create_engine(f"sqlite+aiosqlite:///{tmp_path}/pg_store.db")
-    await create_tables(engine)
-    pg_store = PostgresObjectStore(create_session_factory(engine))
-    stack = make_stack(FakeConnector(SourceType.JIRA, [_doc(summary="in the database")], scopes=[SCOPE]), pg_store)
-
-    result = await stack.service.sync_source("jira")
-
-    assert result.status == SyncStatus.SUCCESS and result.documents_count == 1
-    [ref] = await stack.index.list_extant_by_scope(TENANT, "jira", scope_id(SCOPE))
-    assert ref.object_key.startswith(f"raw/{TENANT}/jira/{scope_id(SCOPE)}/issue/ABC-1/")
-    assert await pg_store.exists(ref.object_key)
-    blob = await pg_store.get(ref.object_key)
-    assert b"in the database" not in blob  # ciphertext only, same as the file and S3 adapters
-    assert stack.object_keys() == []  # nothing went to the (mocked) S3 bucket
-
-    data_key = await stack.keys.unwrap(TENANT, ref.wrapped_dek, ref.kek_id)
-    plain = decrypt(unpack(blob), data_key, aad=ref.object_key.encode() + str(TENANT).encode())
-    assert json.loads(plain) == {"key": "ABC-1", "summary": "in the database"}
-
-    with pytest.raises(FileNotFoundError):
-        await pg_store.get("raw/does-not-exist")
-
-    await engine.dispose()
-
-
 async def test_objects_land_as_files_in_the_repo_folder_with_the_same_keys_as_s3(make_stack, tmp_path) -> None:
     from normalize_job import read_raw_object
+
     from usep.adapters.local_files.object_store import FileObjectStore
 
     stack = make_stack(FakeConnector(SourceType.JIRA, [_doc(summary="in a file")], scopes=[SCOPE]), FileObjectStore(tmp_path / "raw"))
@@ -297,5 +231,5 @@ async def test_objects_land_as_files_in_the_repo_folder_with_the_same_keys_as_s3
     key = path.relative_to(tmp_path / "raw").as_posix()
     assert key.startswith(f"raw/{TENANT}/jira/") and key.endswith(".json")
     assert b"in a file" not in path.read_bytes()  # encrypted on disk, exactly as it will be in S3
-    assert await read_raw_object(stack.index, stack.store, stack.keys, TENANT, key) == {"key": "ABC-1", "summary": "in a file"}
+    assert await read_raw_object(stack.store, stack.keys, TENANT, key) == {"key": "ABC-1", "summary": "in a file"}
     assert stack.object_keys() == []  # nothing went to the (mocked) S3 bucket

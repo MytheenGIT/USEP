@@ -359,7 +359,7 @@ def test_a_console_run_lands_the_raw_objects_through_the_real_pipeline(client, t
     _wait_done(client, headers, cfg["id"])
 
     objects = [p for p in (tmp_path / "raw").rglob("*.json")]
-    assert len(objects) == 2  # one raw object per document, written by the foundation's writer
+    assert len(objects) == 3  # one raw object per document and scope: the same merge request under two project scopes is stored twice
     assert all(b"Retry payments" not in p.read_bytes() for p in objects)  # encrypted on disk
     assert any("/jira/" in p.as_posix() for p in objects) and any("/gitlab/" in p.as_posix() for p in objects)
 

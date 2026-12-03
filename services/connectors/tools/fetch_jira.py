@@ -19,7 +19,6 @@ import sys
 from typing import Any
 
 import httpx
-
 from config import JiraSettings
 from jira.client import JiraClient
 from jira.connector import JiraConnector

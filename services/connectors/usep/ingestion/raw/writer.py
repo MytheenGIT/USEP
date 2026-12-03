@@ -22,17 +22,16 @@ import structlog
 
 from usep.core.clock import Clock
 from usep.ingestion.domain.events import QuarantineRecord, RawObjectPublished
-from usep.ingestion.domain.raw_object import RawObjectRef, canonicalize, content_hash, object_key, raw_data_key
-from usep.sensitive.result import DetectionResult
+from usep.ingestion.domain.raw_object import canonicalize, content_hash, object_key, raw_data_key
 from usep.ingestion.ports.audit import AuditEvent, AuditPort
 from usep.ingestion.ports.event_bus import EventPublisherPort
 from usep.ingestion.ports.key_store import KeyEncryptionPort
 from usep.ingestion.ports.object_store import ObjectStorePort
 from usep.ingestion.ports.quarantine import QuarantinePort
-from usep.ingestion.ports.raw_index import RawIndexPort
-from usep.ingestion.raw.crypto import encrypt, generate_data_key, pack
+from usep.ingestion.raw.sealed import seal
 from usep.sensitive.detector import detect as _default_detect
 from usep.sensitive.detector import payload_text
+from usep.sensitive.result import DetectionResult
 
 SCHEMA_VERSION = "1.0"
 STORED_SECRET = "Q-SECRET"  # stored encrypted with a secret inside; the sync keeps it out of reported results
@@ -84,7 +83,6 @@ class WriteResult:
 class RawPayloadWriter:
     def __init__(
         self,
-        raw_index: RawIndexPort,
         object_store: ObjectStorePort,
         key_store: KeyEncryptionPort,
         event_bus: EventPublisherPort,
@@ -97,7 +95,6 @@ class RawPayloadWriter:
         connector_row_id: int | None = None,
         activity_row_id: int | None = None,
     ) -> None:
-        self._raw_index = raw_index
         self._object_store = object_store
         self._key_store = key_store
         self._event_bus = event_bus
@@ -244,65 +241,18 @@ class RawPayloadWriter:
             )
             return WriteResult(Outcome.QUARANTINED, reason=reason_code)
 
-        # Step 4: dedupe on (tenant, source, object_type, object_id, content_hash).
-        ref = await self._raw_index.find(tenant_id, source, object_type, object_id, digest)
-        if ref is not None and ref.published_at is not None:
-            await self._audit.record(
-                AuditEvent(
-                    source=source,
-                    action="object.skipped_unchanged",
-                    status="ok",
-                    at=now,
-                    details={"object_id": object_id},
-                )
-            )
-            self.landed.append((ref.object_key, envelope.get("acl") or {}))
-            await self._mirror_to_activity_path(ref.object_key, object_type, object_id, digest)
-            return WriteResult(Outcome.SKIPPED_UNCHANGED, object_key=ref.object_key, reason=secret_reason)
-
+        # Step 4: the key is derived from the content hash, so an existing key already holds these exact bytes.
+        # Such an object is not written again, but its event is still published: the store keeps no publish
+        # record, and a crash between the write and the publish must not lose the event.
         key = object_key(tenant_id, source, scope_id, object_type, object_id, digest)
-
-        aad = key.encode("utf-8") + str(tenant_id).encode("utf-8")
-        just_inserted = False
-        if ref is None:
-            # Step 5: generate a data key and wrap it. The index row is written FIRST and holds the
-            # wrapped key, so the key an object was encrypted with can never be lost or overwritten
-            # by a crash or by a second writer racing on the same object.
-            data_key = generate_data_key()
-            wrapped_dek, kek_id = await self._key_store.wrap(tenant_id, data_key)
-            new_ref = RawObjectRef(
-                tenant_id=tenant_id,
-                source=source,
-                object_type=object_type,
-                object_id=object_id,
-                content_hash=digest,
-                scope_id=scope_id,
-                object_key=key,
-                byte_size=len(canonical),
-                connector_activity_id=connector_activity_id,
-                imported_at=now,
-                published_at=None,
-                wrapped_dek=wrapped_dek,
-                kek_id=kek_id,
-            )
-            just_inserted = await self._raw_index.insert_if_absent(new_ref)
-            if just_inserted:
-                ref = new_ref
-            else:  # another writer got there first: use its row and its key
-                ref = await self._raw_index.find(tenant_id, source, object_type, object_id, digest)
-        if ref is None or ref.wrapped_dek is None:
-            raise RuntimeError("raw object was erased or its index row is missing")
-        if not just_inserted:
-            data_key = await self._key_store.unwrap(tenant_id, ref.wrapped_dek, ref.kek_id)
-
-        # Step 6: put the ciphertext, unless it is already there (a retry after a crash, or a racing
-        # writer). Any writer encrypts with the key in the index row, so every copy decrypts.
-        if just_inserted or not await self._object_store.exists(key):
-            await self._object_store.put(key, pack(encrypt(canonical, data_key, aad=aad)))
+        already_stored = await self._object_store.exists(key)
+        if not already_stored:
+            # Step 5: encrypt under a fresh data key; the wrapped key travels inside the object (raw/sealed.py).
+            await self._object_store.put(key, await seal(canonical, key, tenant_id, self._key_store))
         await self._mirror_to_activity_path(key, object_type, object_id, digest)
 
-        # Step 7: publish the reference-only event. event_id is deterministic, so a
-        # retried publish after a lost ack reuses the same idempotency key.
+        # Step 6: publish the reference-only event. event_id is deterministic, so a retried publish after a lost
+        # ack reuses the same idempotency key.
         event = RawObjectPublished(
             event_id=_derive_event_id(tenant_id, source, object_type, object_id, digest),
             schema_version=SCHEMA_VERSION,
@@ -320,10 +270,20 @@ class RawPayloadWriter:
             source_acl=envelope.get("acl") or {},
         )
         await self._event_bus.publish_raw(event)
-        await self._raw_index.mark_published(ref)
         self.landed.append((key, envelope.get("acl") or {}))
 
-        # Step 8: audit the import.
+        # Step 7: audit the import.
+        if already_stored:
+            await self._audit.record(
+                AuditEvent(
+                    source=source,
+                    action="object.skipped_unchanged",
+                    status="ok",
+                    at=now,
+                    details={"object_id": object_id},
+                )
+            )
+            return WriteResult(Outcome.SKIPPED_UNCHANGED, object_key=key, reason=secret_reason)
         await self._audit.record(
             AuditEvent(
                 source=source,

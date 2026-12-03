@@ -15,3 +15,9 @@ class InMemoryObjectStore:
 
     async def exists(self, key: str) -> bool:
         return key in self.objects
+
+    async def list_keys(self, prefix: str) -> list[str]:
+        return sorted(k for k in self.objects if k.startswith(prefix))
+
+    async def delete(self, key: str) -> None:
+        self.objects.pop(key, None)

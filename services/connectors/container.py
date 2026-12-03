@@ -10,38 +10,37 @@ from __future__ import annotations
 import base64
 import binascii
 from typing import Any
+from urllib.parse import urlparse
 from uuid import UUID
 
 import structlog
-
+from common.binary_store import LocalBinaryStore
+from common.client_base import ClientRuntime
+from common.event_publisher import LogEventPublisher
+from common.json_file_sink import JsonFileSink
+from common.observer import StructlogObserver
+from config import APP_VERSION, SOURCES, Settings, public_settings, source_problems
 from confluence.client import ConfluenceClient
+from confluence.connector import ConfluenceConnector
+from db.base import create_engine, create_session_factory, create_tables
+from db.connector_registry import ConnectorRegistry
+from db.ports_sql import ConfigScopedCursorStore, SqlCursorStore, SqlQuarantine, SqlRunSnapshots
+from db.repository import SyncRunRepository
 from figma.client import FigmaClient
+from figma.connector import FigmaConnector
 from github.client import GitHubClient
 from github.connector import GitHubConnector
 from gitlab.client import GitLabClient
-from servicenow.client import ServiceNowClient
-from servicenow.connector import ServiceNowConnector
-from jira.client import JiraClient
-from config import APP_VERSION, SOURCES, Settings, public_settings, source_problems
-from confluence.connector import ConfluenceConnector
-from figma.connector import FigmaConnector
 from gitlab.connector import GitLabConnector
+from jira.client import JiraClient
 from jira.connector import JiraConnector, build_scopes
-from db.base import create_engine, create_session_factory, create_tables
-from db.repository import SyncRunRepository
-from common.binary_store import LocalBinaryStore
-from common.json_file_sink import JsonFileSink
-from urllib.parse import urlparse
-
-from common.client_base import ClientRuntime
-from common.event_publisher import LogEventPublisher
-from common.observer import StructlogObserver
-from db.connector_registry import ConnectorRegistry
 from normalize_job import NormalizeJob
-from db.ports_sql import ConfigScopedCursorStore, SqlCursorStore, SqlQuarantine, SqlRawIndex, SqlRunSnapshots
 from raw_store import make_audit_factory, make_object_store
 from scheduler import IngestionScheduler
+from servicenow.client import ServiceNowClient
+from servicenow.connector import ServiceNowConnector
 from sync_service import SyncService
+
 from usep.adapters.local_kek.key_store import LocalKeyEncryption
 from usep.core.clock import SystemClock
 from usep.core.errors import ConfigError
@@ -222,9 +221,8 @@ class Container:
                 logger.warning("source.filled_but_not_selected", source=name, hint=f"set USEP_INGESTION_{name.upper()}_ENABLED=true to read it")
         logger.info("sources.enabled", sources=sorted(connectors) or "none")
 
-        raw_index = SqlRawIndex(session_factory)
         quarantine = SqlQuarantine(session_factory)
-        object_store = make_object_store(settings, session_factory)
+        object_store = make_object_store(settings)
         self._object_store = object_store
         key_store = LocalKeyEncryption(_kek(settings))
         self._key_store = key_store
@@ -241,7 +239,7 @@ class Container:
 
         def writer_factory(connector_activity_id, audit, connector_row_id=None, activity_row_id=None):
             return RawPayloadWriter(
-                raw_index, object_store, key_store, event_publisher, quarantine, audit, clock, tenant_id,
+                object_store, key_store, event_publisher, quarantine, audit, clock, tenant_id,
                 connector_activity_id, connector_row_id=connector_row_id, activity_row_id=activity_row_id,
             )
 
@@ -265,7 +263,7 @@ class Container:
                 },
             )
 
-        self._normalizer = NormalizeJob(self.connector_registry, raw_index, object_store, key_store, tenant_id)
+        self._normalizer = NormalizeJob(self.connector_registry, object_store, key_store, tenant_id)
         self.sync_service = SyncService(
             connectors=connectors,
             cursor_manager=CursorManager(
@@ -330,7 +328,10 @@ class Container:
         a configuration row each, so every one of their runs is a connector_activity row, with its schedule and
         audit_log rows, the same as a console run. Never stops the service: a source that cannot be registered is
         logged and its runs go unrecorded in the new tables."""
-        from console_api.validation import server_base_url, server_credentials  # here: console_api imports this module
+        from console_api.validation import (  # here: console_api imports this module
+            server_base_url,
+            server_credentials,
+        )
 
         connector_ids: dict[str, UUID] = {}
         configuration_ids: dict[str, UUID] = {}

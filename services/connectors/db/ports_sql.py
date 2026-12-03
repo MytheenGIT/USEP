@@ -1,5 +1,4 @@
-"""SQL implementations of the foundation's ``RawIndexPort``, ``CursorStorePort`` and
-``QuarantinePort``. The tenant is bound at construction, as the ports document.
+"""SQL implementations of the foundation's ``CursorStorePort`` and ``QuarantinePort``. The tenant is bound at construction, as the ports document.
 """
 
 from __future__ import annotations
@@ -11,15 +10,14 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select, update
+from db.models import AuditLogRow, CursorRow, QuarantineRow, RunSnapshotRow
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from db.models import AuditLogRow, CursorRow, QuarantineRow, RawBlobRow, RawObjectRow, RunSnapshotRow
 from usep.core.ids import new_id
 from usep.ingestion.domain.events import QuarantineRecord
-from usep.ingestion.domain.raw_object import RawObjectRef
 from usep.ingestion.ports.audit import AuditEvent
 from usep.ingestion.ports.cursor_store import CursorStorePort
 
@@ -34,142 +32,6 @@ def _insert(session: AsyncSession, model: type) -> Any:
 def _utc(value: datetime | None) -> datetime | None:
     # SQLite hands back naive datetimes; Postgres hands back aware ones.
     return value.replace(tzinfo=UTC) if value is not None and value.tzinfo is None else value
-
-
-def _ref(row: RawObjectRow) -> RawObjectRef:
-    return RawObjectRef(
-        tenant_id=row.tenant_id,
-        source=row.source,
-        object_type=row.object_type,
-        object_id=row.object_id,
-        content_hash=row.content_hash,
-        scope_id=row.scope_id,
-        object_key=row.object_key,
-        byte_size=row.byte_size,
-        connector_activity_id=row.connector_activity_id,
-        imported_at=_utc(row.imported_at),  # type: ignore[arg-type]
-        published_at=_utc(row.published_at),
-        wrapped_dek=row.wrapped_dek,
-        kek_id=row.kek_id,
-        tombstoned_at=_utc(row.tombstoned_at),
-        first_seen_extra_at=_utc(row.first_seen_extra_at),
-    )
-
-
-def _key(ref: RawObjectRef) -> tuple:
-    return (ref.tenant_id, ref.source, ref.object_type, ref.object_id, ref.content_hash)
-
-
-class SqlRawIndex:
-    def __init__(self, session_factory: SessionFactory) -> None:
-        self._sf = session_factory
-
-    async def find(
-        self, tenant_id: UUID, source: str, object_type: str, object_id: str, content_hash: str
-    ) -> RawObjectRef | None:
-        async with self._sf() as session:
-            row = await session.get(RawObjectRow, (tenant_id, source, object_type, object_id, content_hash))
-            return _ref(row) if row else None
-
-    async def list_by_key(self, tenant_id: UUID, object_key: str) -> list[RawObjectRef]:
-        """Index rows for one object key (inspection tools; not part of the port)."""
-        async with self._sf() as session:
-            rows = await session.scalars(
-                select(RawObjectRow).where(RawObjectRow.tenant_id == tenant_id, RawObjectRow.object_key == object_key)
-            )
-            return [_ref(r) for r in rows]
-
-    async def list_by_keys(self, tenant_id: UUID, object_keys: list[str]) -> list[RawObjectRef]:
-        """Index rows for a batch of object keys (the normalize step)."""
-        async with self._sf() as session:
-            rows = await session.scalars(
-                select(RawObjectRow).where(RawObjectRow.tenant_id == tenant_id, RawObjectRow.object_key.in_(object_keys))
-            )
-            return [_ref(r) for r in rows]
-
-    async def insert_if_absent(self, ref: RawObjectRef) -> bool:
-        async with self._sf() as session:
-            result = await session.execute(
-                _insert(session, RawObjectRow)
-                .values(
-                    tenant_id=ref.tenant_id, source=ref.source, object_type=ref.object_type,
-                    object_id=ref.object_id, content_hash=ref.content_hash, scope_id=ref.scope_id,
-                    object_key=ref.object_key, byte_size=ref.byte_size, connector_activity_id=ref.connector_activity_id,
-                    imported_at=ref.imported_at, published_at=ref.published_at,
-                    wrapped_dek=ref.wrapped_dek, kek_id=ref.kek_id,
-                )
-                .on_conflict_do_nothing()
-            )
-            await session.commit()
-            return result.rowcount == 1
-
-    async def _update(self, ref: RawObjectRef, *extra_where, **values: object) -> None:
-        t, s, ot, oid, h = _key(ref)
-        async with self._sf() as session:
-            await session.execute(
-                update(RawObjectRow)
-                .where(
-                    RawObjectRow.tenant_id == t, RawObjectRow.source == s, RawObjectRow.object_type == ot,
-                    RawObjectRow.object_id == oid, RawObjectRow.content_hash == h, *extra_where,
-                )
-                .values(**values)
-            )
-            await session.commit()
-
-    async def mark_published(self, ref: RawObjectRef) -> None:
-        await self._update(ref, RawObjectRow.published_at.is_(None), published_at=datetime.now(UTC))
-
-    async def list_extant_by_scope(self, tenant_id: UUID, source: str, scope_id: str) -> list[RawObjectRef]:
-        async with self._sf() as session:
-            rows = await session.scalars(
-                select(RawObjectRow).where(
-                    RawObjectRow.tenant_id == tenant_id, RawObjectRow.source == source,
-                    RawObjectRow.scope_id == scope_id, RawObjectRow.tombstoned_at.is_(None),
-                )
-            )
-            return [_ref(r) for r in rows]
-
-    async def mark_first_seen_extra(self, ref: RawObjectRef, *, at: datetime) -> None:
-        await self._update(ref, RawObjectRow.first_seen_extra_at.is_(None), first_seen_extra_at=at)
-
-    async def tombstone(self, ref: RawObjectRef, *, at: datetime) -> None:
-        await self._update(ref, tombstoned_at=at, wrapped_dek=None)  # dropping the key shreds the object
-
-
-class PostgresObjectStore:
-    """``ObjectStorePort`` over a Postgres table (``raw_store=postgres``): the same ``put``/``get``/``exists`` as
-    the file and S3 adapters, same encrypted bytes, so nothing else in the pipeline changes. A stand-in for S3
-    that needs nothing beyond the database you already have; move to S3 later by changing one setting."""
-
-    def __init__(self, session_factory: SessionFactory) -> None:
-        self._sf = session_factory
-
-    async def put(self, key: str, data: bytes) -> None:
-        now = datetime.now(UTC)
-        async with self._sf() as session:
-            await session.execute(
-                _insert(session, RawBlobRow)
-                .values(key=key, data=data, created_at=now)
-                .on_conflict_do_update(index_elements=[RawBlobRow.key], set_={"data": data})
-            )
-            await session.commit()
-
-    async def get(self, key: str) -> bytes:
-        async with self._sf() as session:
-            row = await session.get(RawBlobRow, key)
-        if row is None:
-            raise FileNotFoundError(key)
-        return row.data
-
-    async def exists(self, key: str) -> bool:
-        async with self._sf() as session:
-            return await session.get(RawBlobRow, key) is not None
-
-    async def check(self) -> list[str]:
-        """Fail fast if the table cannot be reached. Selects only the key: a row's data can be megabytes."""
-        async with self._sf() as session:
-            await session.execute(select(RawBlobRow.key).limit(1))
-        return []
 
 
 class SqlCursorStore:
@@ -189,7 +51,7 @@ class SqlCursorStore:
                 _insert(session, CursorRow)
                 .values(tenant_id=self._tenant_id, key=source, cursor=cursor, updated_at=now)
                 .on_conflict_do_update(
-                    index_elements=[CursorRow.tenant_id, CursorRow.key], set_={"cursor": cursor, "updated_at": now}
+                    index_elements=[CursorRow.tenant_id, CursorRow.key], set_={"sc_cursor": cursor, "sc_updated_at": now}
                 )
             )
             await session.commit()

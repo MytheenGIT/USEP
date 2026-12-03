@@ -3,11 +3,10 @@ from __future__ import annotations
 import json
 from uuid import UUID
 
+from common.sync_models import SyncResult
+from db.models import SyncRunRecord
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-from db.models import SyncRunRecord
-from common.sync_models import SyncResult
 
 
 class SyncRunRepository:

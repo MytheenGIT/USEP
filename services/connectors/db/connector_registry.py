@@ -21,13 +21,13 @@ connector; every one after is incremental. Tell me if ``schedule`` is meant to m
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from uuid import UUID
 
+from db.ports_sql import audit_hash
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from db.ports_sql import audit_hash
 from usep.core.ids import new_id
 
 
@@ -180,7 +180,7 @@ class ConnectorRegistry:
         or a run started outside the console)."""
         if not self.enabled or connector_row_id is None:
             return None, False
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         async with self._sf() as session:
             prior = (
                 await session.execute(
@@ -216,7 +216,7 @@ class ConnectorRegistry:
             return
         if tenant_id is not None:
             await self._ensure_tenant(tenant_id)  # before this session, so the audit row's tenant foreign key resolves
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         async with self._sf() as session:
             await session.execute(
                 text(
@@ -248,7 +248,7 @@ class ConnectorRegistry:
                 # One audit row per finished activity, in the same hash-chained table as the run trail. Its trace is
                 # this activity, so each activity is a chain of one row and verifies on its own.
                 details = {"message": message}
-                row_id, at = new_id(), datetime.now(timezone.utc)
+                row_id, at = new_id(), datetime.now(UTC)
                 body = {
                     "id": str(row_id), "tenant_id": str(tenant_id), "trace_id": str(activity_row_id), "at": at.isoformat(),
                     "source": "console", "action": "connector_activity.finish", "status": status, "details": details,
@@ -279,7 +279,7 @@ class ConnectorRegistry:
                         "INSERT INTO normalize (normalize_connector_activity_id, status, normalize_startdate) "
                         "VALUES (:a, 'IN_PROGRESS', :s) RETURNING id"
                     ),
-                    {"a": activity_row_id, "s": datetime.now(timezone.utc)},
+                    {"a": activity_row_id, "s": datetime.now(UTC)},
                 )
             ).first()
             await session.commit()
@@ -296,7 +296,7 @@ class ConnectorRegistry:
                     "UPDATE normalize SET status = :st, normalize_details = :d, normalize_size = :sz, "
                     "normalize_enddate = :e, normalize_hashkey = :hk WHERE id = :id"
                 ),
-                {"st": status, "d": details, "sz": size, "e": datetime.now(timezone.utc), "hk": hash_key, "id": normalize_id},
+                {"st": status, "d": details, "sz": size, "e": datetime.now(UTC), "hk": hash_key, "id": normalize_id},
             )
             await session.commit()
 

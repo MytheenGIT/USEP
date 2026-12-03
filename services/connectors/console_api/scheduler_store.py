@@ -64,7 +64,7 @@ class SchedulerSettingsStore:
             stmt = _insert(session, SchedulerSettingsRow).values(tenant_id=tenant_id, enabled=enabled, cron=cron, updated_at=now)
             stmt = stmt.on_conflict_do_update(
                 index_elements=[SchedulerSettingsRow.tenant_id],
-                set_={"enabled": enabled, "cron": cron, "updated_at": now},
+                set_={"cs_enabled": enabled, "cs_cron": cron, "cs_updated_at": now},
             )
             await session.execute(stmt)
             await session.commit()

@@ -4,7 +4,7 @@
 #   docker compose up --build   # reads the values from .env in this folder
 services:
   postgres:
-    image: postgres:16
+    image: postgres:18
     environment:
       POSTGRES_USER: usep
       POSTGRES_PASSWORD: usep
@@ -12,7 +12,7 @@ services:
     ports:
       - "5432:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata18:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U usep -d usep"]
       interval: 5s
@@ -41,4 +41,5 @@ services:
         condition: service_healthy
 
 volumes:
+  pgdata18:
   pgdata:

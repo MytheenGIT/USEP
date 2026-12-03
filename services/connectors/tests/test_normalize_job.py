@@ -3,11 +3,10 @@ from __future__ import annotations
 import base64
 import json
 import uuid
-from types import SimpleNamespace
 
 import pytest
-
 from normalize_job import NormalizeJob
+
 from usep.ingestion.domain.raw_object import canonicalize, content_hash
 from usep.ingestion.raw.crypto import decrypt, encrypt, generate_data_key, pack, unpack
 
@@ -31,22 +30,16 @@ class FakeStore:
         self.objects[key] = data
 
     async def get(self, key):
+        if key not in self.objects:
+            raise FileNotFoundError(key)
         return self.objects[key]
 
-
-class FakeIndex:
-    def __init__(self, store: FakeStore) -> None:
-        self.refs: dict[str, SimpleNamespace] = {}
-        self._store = store
-
     def add_raw(self, object_key: str, payload: dict) -> None:
+        """A raw object as the writer stores it: a JSON header with the wrapped key, then the ciphertext."""
         dek = generate_data_key()
         aad = object_key.encode() + str(TENANT).encode()
-        self._store.objects[object_key] = pack(encrypt(canonicalize(payload), dek, aad=aad))
-        self.refs[object_key] = SimpleNamespace(object_key=object_key, wrapped_dek=dek, kek_id="kek-1")
-
-    async def list_by_keys(self, tenant_id, keys):
-        return [self.refs[k] for k in keys if k in self.refs]
+        header = json.dumps({"kek_id": "kek-1", "wrapped_dek": base64.b64encode(dek).decode()}).encode()
+        self.objects[object_key] = header + b"\n" + pack(encrypt(canonicalize(payload), dek, aad=aad))
 
 
 class FakeRegistry:
@@ -68,16 +61,15 @@ def _unseal(blob: bytes, key: str) -> dict:
     return json.loads(decrypt(unpack(body), wrapped, aad=key.encode() + str(TENANT).encode()))
 
 
-def _job(store: FakeStore, index: FakeIndex, registry: FakeRegistry) -> NormalizeJob:
-    return NormalizeJob(registry, index, store, FakeKeys(), TENANT)
+def _job(store: FakeStore, registry: FakeRegistry) -> NormalizeJob:
+    return NormalizeJob(registry, store, FakeKeys(), TENANT)
 
 
 @pytest.mark.asyncio
 async def test_run_writes_masked_labelled_files_and_one_hash_for_the_run() -> None:
     store, registry = FakeStore(), FakeRegistry()
-    index = FakeIndex(store)
-    index.add_raw("raw/a/1.json", {"summary": f"deploy with {TOKEN}", "assignee": "Ana Rao"})
-    await _job(store, index, registry).run(3, "jira", [("raw/a/1.json", {"visibility": "private"})])
+    store.add_raw("raw/a/1.json", {"summary": f"deploy with {TOKEN}", "assignee": "Ana Rao"})
+    await _job(store, registry).run(3, "jira", [("raw/a/1.json", {"visibility": "private"})])
 
     out_keys = [k for k in store.objects if k.startswith("normalized/7/")]
     assert out_keys == ["normalized/7/1.json"]
@@ -95,9 +87,8 @@ async def test_run_writes_masked_labelled_files_and_one_hash_for_the_run() -> No
 @pytest.mark.asyncio
 async def test_one_missing_object_is_reported_and_the_rest_still_normalize() -> None:
     store, registry = FakeStore(), FakeRegistry()
-    index = FakeIndex(store)
-    index.add_raw("raw/a/1.json", {"title": "ok"})
-    await _job(store, index, registry).run(3, "jira", [("raw/a/gone.json", {}), ("raw/a/1.json", {})])
+    store.add_raw("raw/a/1.json", {"title": "ok"})
+    await _job(store, registry).run(3, "jira", [("raw/a/gone.json", {}), ("raw/a/1.json", {})])
 
     (finished,) = registry.finished
     assert finished["status"] == "PASSED"
@@ -108,12 +99,12 @@ async def test_one_missing_object_is_reported_and_the_rest_still_normalize() -> 
 @pytest.mark.asyncio
 async def test_every_object_failing_marks_the_run_failed() -> None:
     registry = FakeRegistry()
-    await _job(FakeStore(), FakeIndex(FakeStore()), registry).run(3, "jira", [("raw/a/gone.json", {})])
+    await _job(FakeStore(), registry).run(3, "jira", [("raw/a/gone.json", {})])
     assert registry.finished[0]["status"] == "FAILED"
 
 
 @pytest.mark.asyncio
 async def test_empty_run_writes_no_normalize_row() -> None:
     registry = FakeRegistry()
-    await _job(FakeStore(), FakeIndex(FakeStore()), registry).run(3, "jira", [])
+    await _job(FakeStore(), registry).run(3, "jira", [])
     assert registry.started == [] and registry.finished == []

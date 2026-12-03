@@ -9,7 +9,8 @@
 -- isr ingestion_sync_runs, sc sync_cursor, qr quarantine_record, cs console_scheduler_settings,
 -- rs run_snapshot.
 --
--- Safe to re-run. Creates missing tables, adds missing columns, keys, NOT NULL and seed rows.
+-- Safe to re-run. Creates missing tables, adds missing columns, keys and NOT NULL.
+-- Default lookup values are in seed_usep_defaults.sql, which runs after this script.
 -- Never drops, renames or retypes anything. Every id is a UUID v7 (project rule).
 -- Renamed names are not applied to existing databases: those are rebuilt (drop the schema, then start again).
 
@@ -194,27 +195,6 @@ ALTER TABLE audit_log ALTER COLUMN al_tenant_id SET NOT NULL, ALTER COLUMN al_cr
     ALTER COLUMN al_details SET NOT NULL, ALTER COLUMN al_source SET NOT NULL, ALTER COLUMN al_action SET NOT NULL,
     ALTER COLUMN al_status SET NOT NULL, ALTER COLUMN al_app_version SET NOT NULL, ALTER COLUMN al_hash SET NOT NULL;
 ALTER TABLE avatar ALTER COLUMN avatar SET NOT NULL;
-
--- ============================================================================
--- 5. Seed rows for the lookup tables. Re-running adds nothing that already exists.
--- ============================================================================
-INSERT INTO groups (role_type) VALUES ('ADMIN') ON CONFLICT (role_type) DO NOTHING;
-
-INSERT INTO status (status_type, status_name) VALUES
-    ('PASSED', 'Passed'), ('FAILED', 'Failed'), ('IN_PROGRESS', 'In progress')
-ON CONFLICT (status_type) DO NOTHING;
-
-INSERT INTO connector_type (ct_type, ct_name) VALUES
-    ('JIRA', 'Jira'), ('CONFLUENCE', 'Confluence'), ('FIGMA', 'Figma'), ('GITLAB', 'GitLab'),
-    ('GITHUB', 'GitHub'), ('SERVICENOW', 'ServiceNow'), ('ADO', 'Azure DevOps')
-ON CONFLICT (ct_type) DO NOTHING;
-
--- The sheet writes these as "FULL DATA INGESTION" and "DELTA INGESTION"; the code uses the underscore form.
-INSERT INTO schedule_type (st_type) VALUES ('FULL_DATA_INGESTION'), ('DELTA_INGESTION') ON CONFLICT (st_type) DO NOTHING;
-
-INSERT INTO config_type (cf_type) VALUES ('INGESTION'), ('LLM'), ('DATA') ON CONFLICT (cf_type) DO NOTHING;
-
-INSERT INTO trace_type (tt_type, tt_name) VALUES ('CONNECTOR_ACTIVITY', 'Connector activity') ON CONFLICT (tt_type) DO NOTHING;
 
 -- ============================================================================
 -- 6. Indexes and the append-only audit trail.

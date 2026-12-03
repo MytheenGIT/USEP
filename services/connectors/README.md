@@ -28,8 +28,8 @@ consume its output, they don't participate in ingestion.
    retried with back-off on 429 and 5xx, honouring `Retry-After` (LLD 4.3; `common/client_base.py`).
 3. Each document goes to `RawPayloadWriter.write`, with an envelope (`_usep`) that `SyncService` adds: object type,
    scope, checkpoint, source version, extraction time and the source's access attributes. The writer scans for
-   secrets and personal data (quarantine on a hit), skips unchanged content, keeps the data key in the
-   `raw_object` index, encrypts the document (AES-256-GCM, one key per object), puts it in S3 under
+   secrets and personal data (quarantine on a hit), skips unchanged content, encrypts the document (AES-256-GCM,
+   one key per object; the wrapped key sits in the object's header line), puts it in S3 under
    `raw/<tenant>/<source>/<scope id>/<type>/<id>/<hash>.json`, and publishes a reference-only event that carries
    the source version, extraction time and access attributes. `acl_ref` is `owners-only` until a permission
    mapping exists (LLD 4.4). A JQL query or URL scope is stored in the key as a short hash.
@@ -45,10 +45,9 @@ Figma file keys are ignored until `USEP_INGESTION_FIGMA_DPIA_APPROVED=true` (ADR
 ### Run it
 
 While S3 is not connected, raw objects land as files in the repo folder and S3 is a setting away
-(`USEP_INGESTION_RAW_STORE=file` is the default; `s3` switches to the bucket). A third option, `postgres`,
-stores the same encrypted bytes in a `raw_blob` table instead of a folder or a bucket — useful when you have
-a database running (for example from `docker-compose.yml`) but no S3 access yet. All three stores use the
-same keys and the same encrypted bytes, so switching between them is one setting.
+(`USEP_INGESTION_RAW_STORE=file` is the default; `s3` switches to the bucket). Both use the same keys and the
+same encrypted bytes, so switching between them is one setting. There is no raw index table: the object store
+is the record, and deleting an object (on the first run that no longer reports it) erases its data.
 
 ```bash
 cd services/connectors

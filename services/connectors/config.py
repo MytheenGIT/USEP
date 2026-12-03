@@ -296,9 +296,8 @@ class Settings(BaseSettings):
     ssh_known_hosts: str = ""
     ssh_known_hosts_file: str = ""
 
-    # Where raw objects land, encrypted: ``file`` (a folder under ``output_dir``, for checking now), ``postgres``
-    # (the raw_blob table, for checking now without S3) or ``s3``.
-    raw_store: Literal["file", "postgres", "s3"] = "file"
+    # Where raw objects land, encrypted: ``file`` (a folder under ``output_dir``, for checking now) or ``s3``.
+    raw_store: Literal["file", "s3"] = "file"
     raw_store_dir: str = ""  # default: <output_dir>/raw
     # Where the audit trail lands: ``file`` (JSON lines under ``audit_dir``, kept in the repo's output folder for now),
     # ``postgres`` (the append-only audit_log table) or ``s3`` (one object per event, needs the s3 settings below).
