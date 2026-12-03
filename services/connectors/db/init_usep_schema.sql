@@ -3,11 +3,11 @@
 -- Run at app startup by db.base.create_tables. Also runnable by hand:
 --   psql "$DATABASE_URL" -1 -v ON_ERROR_STOP=1 -f init_usep_schema.sql   (-1 = one transaction)
 --
--- Naming rule: a table whose name has more than one word gets a 2-character alias, and every column of that
--- table starts with the alias (connector_type -> ct, so ct_id and ct_name). Single-word tables keep their names.
--- Aliases: ct connector_type, ca connector_activity, cf config_type, st schedule_type, tt trace_type,
--- al audit_log, isr ingestion_sync_runs, ro raw_object, rb raw_blob, sc sync_cursor, qr quarantine_record,
--- cs console_scheduler_settings, rs run_snapshot.
+-- Naming rule: a table whose name has more than one word keeps its name, but every column of that table
+-- starts with a 2-character alias (connector_type has ct_id, ct_type, ct_name). Single-word tables keep their names.
+-- Aliases: ct connector_type, ca connector_activity, cf config_type, st schedule_type, tt trace_type, al audit_log,
+-- isr ingestion_sync_runs, ro raw_object, rb raw_blob, sc sync_cursor, qr quarantine_record, cs console_scheduler_settings,
+-- rs run_snapshot.
 --
 -- Safe to re-run. Creates missing tables, adds missing columns, keys, NOT NULL and seed rows.
 -- Never drops, renames or retypes anything. Every id is a UUID v7 (project rule).
@@ -45,16 +45,16 @@ CREATE TABLE IF NOT EXISTS tenant        (id uuid PRIMARY KEY DEFAULT usep_uuid_
 CREATE TABLE IF NOT EXISTS groups        (id uuid PRIMARY KEY DEFAULT usep_uuid_v7());
 CREATE TABLE IF NOT EXISTS users         (id uuid PRIMARY KEY DEFAULT usep_uuid_v7());
 CREATE TABLE IF NOT EXISTS status        (id uuid PRIMARY KEY DEFAULT usep_uuid_v7());
-CREATE TABLE IF NOT EXISTS ct (ct_id uuid PRIMARY KEY DEFAULT usep_uuid_v7());   -- ct
+CREATE TABLE IF NOT EXISTS connector_type (ct_id uuid PRIMARY KEY DEFAULT usep_uuid_v7()); 
 CREATE TABLE IF NOT EXISTS connector     (id uuid PRIMARY KEY DEFAULT usep_uuid_v7());
-CREATE TABLE IF NOT EXISTS ca (ca_id uuid PRIMARY KEY DEFAULT usep_uuid_v7()); -- ca
+CREATE TABLE IF NOT EXISTS connector_activity (ca_id uuid PRIMARY KEY DEFAULT usep_uuid_v7());
 CREATE TABLE IF NOT EXISTS normalize     (id uuid PRIMARY KEY DEFAULT usep_uuid_v7());
-CREATE TABLE IF NOT EXISTS cf   (cf_id uuid PRIMARY KEY DEFAULT usep_uuid_v7());   -- cf
+CREATE TABLE IF NOT EXISTS config_type   (cf_id uuid PRIMARY KEY DEFAULT usep_uuid_v7()); 
 CREATE TABLE IF NOT EXISTS configuration (id uuid PRIMARY KEY DEFAULT usep_uuid_v7());
-CREATE TABLE IF NOT EXISTS st (st_id uuid PRIMARY KEY DEFAULT usep_uuid_v7());   -- st
+CREATE TABLE IF NOT EXISTS schedule_type (st_id uuid PRIMARY KEY DEFAULT usep_uuid_v7()); 
 CREATE TABLE IF NOT EXISTS schedule      (id uuid PRIMARY KEY DEFAULT usep_uuid_v7());
-CREATE TABLE IF NOT EXISTS tt    (tt_id uuid PRIMARY KEY DEFAULT usep_uuid_v7());   -- tt
-CREATE TABLE IF NOT EXISTS al     (al_id uuid PRIMARY KEY DEFAULT usep_uuid_v7());   -- al
+CREATE TABLE IF NOT EXISTS trace_type    (tt_id uuid PRIMARY KEY DEFAULT usep_uuid_v7()); 
+CREATE TABLE IF NOT EXISTS audit_log     (al_id uuid PRIMARY KEY DEFAULT usep_uuid_v7()); 
 CREATE TABLE IF NOT EXISTS avatar        (id uuid PRIMARY KEY DEFAULT usep_uuid_v7());
 
 -- ============================================================================
@@ -74,7 +74,7 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS u_firstname text, ADD COLUMN IF NOT E
 
 ALTER TABLE status ADD COLUMN IF NOT EXISTS status_type text, ADD COLUMN IF NOT EXISTS status_name text;
 
-ALTER TABLE ct ADD COLUMN IF NOT EXISTS ct_type text, ADD COLUMN IF NOT EXISTS ct_name text;
+ALTER TABLE connector_type ADD COLUMN IF NOT EXISTS ct_type text, ADD COLUMN IF NOT EXISTS ct_name text;
 
 ALTER TABLE connector ADD COLUMN IF NOT EXISTS connector_status_name text,
     ADD COLUMN IF NOT EXISTS ct_id uuid,  -- the connector's type (ct)
@@ -84,7 +84,7 @@ ALTER TABLE connector ADD COLUMN IF NOT EXISTS connector_status_name text,
     ADD COLUMN IF NOT EXISTS connector_repo_list text[] NOT NULL DEFAULT '{}',
     ADD COLUMN IF NOT EXISTS connector_tenant_id uuid;
 
-ALTER TABLE ca ADD COLUMN IF NOT EXISTS ca_connector_id uuid,
+ALTER TABLE connector_activity ADD COLUMN IF NOT EXISTS ca_connector_id uuid,
     ADD COLUMN IF NOT EXISTS ca_start_time timestamptz,
     ADD COLUMN IF NOT EXISTS ca_endtime timestamptz,
     ADD COLUMN IF NOT EXISTS ca_size bigint,
@@ -101,7 +101,7 @@ ALTER TABLE normalize ADD COLUMN IF NOT EXISTS normalize_ca_id uuid,
     ADD COLUMN IF NOT EXISTS normalize_size bigint, ADD COLUMN IF NOT EXISTS normalize_startdate timestamptz,
     ADD COLUMN IF NOT EXISTS normalize_enddate timestamptz, ADD COLUMN IF NOT EXISTS normalize_hashkey text;
 
-ALTER TABLE cf ADD COLUMN IF NOT EXISTS cf_type text,
+ALTER TABLE config_type ADD COLUMN IF NOT EXISTS cf_type text,
     ADD COLUMN IF NOT EXISTS cf_description text, ADD COLUMN IF NOT EXISTS cf_field text;
 
 ALTER TABLE configuration ADD COLUMN IF NOT EXISTS configuration_connector_id uuid,
@@ -109,15 +109,15 @@ ALTER TABLE configuration ADD COLUMN IF NOT EXISTS configuration_connector_id uu
     ADD COLUMN IF NOT EXISTS configuration_cf_value text,
     ADD COLUMN IF NOT EXISTS configuration_cf_id uuid;
 
-ALTER TABLE st ADD COLUMN IF NOT EXISTS st_type text;
+ALTER TABLE schedule_type ADD COLUMN IF NOT EXISTS st_type text;
 
 ALTER TABLE schedule ADD COLUMN IF NOT EXISTS scheduler_configuration_id uuid,
     ADD COLUMN IF NOT EXISTS scheduler_configuration_id_value text, ADD COLUMN IF NOT EXISTS scheduler_st_id uuid;
 
-ALTER TABLE tt ADD COLUMN IF NOT EXISTS tt_type text, ADD COLUMN IF NOT EXISTS tt_name text;
+ALTER TABLE trace_type ADD COLUMN IF NOT EXISTS tt_type text, ADD COLUMN IF NOT EXISTS tt_name text;
 
 -- al: the sheet's audit entries, and also the hash-chained trail the app writes (one chain per trace).
-ALTER TABLE al ADD COLUMN IF NOT EXISTS al_created_at timestamptz NOT NULL DEFAULT now(),
+ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS al_created_at timestamptz NOT NULL DEFAULT now(),
     ADD COLUMN IF NOT EXISTS al_created_by uuid, ADD COLUMN IF NOT EXISTS al_last_update_by uuid,
     ADD COLUMN IF NOT EXISTS al_last_update_date timestamptz,
     ADD COLUMN IF NOT EXISTS al_tenant_id uuid, ADD COLUMN IF NOT EXISTS al_trace_type uuid,
@@ -136,10 +136,10 @@ ALTER TABLE avatar ADD COLUMN IF NOT EXISTS avatar text;
 CALL usep_add_constraint('groups',         'uq_groups_role_type',   'UNIQUE (role_type)');
 CALL usep_add_constraint('users',          'uq_users_u_email',      'UNIQUE (u_email)');
 CALL usep_add_constraint('status',         'uq_status_type',        'UNIQUE (status_type)');
-CALL usep_add_constraint('ct', 'uq_ct_type',            'UNIQUE (ct_type)');
-CALL usep_add_constraint('cf',    'uq_cf_type',            'UNIQUE (cf_type)');
-CALL usep_add_constraint('st',  'uq_st_type',            'UNIQUE (st_type)');
-CALL usep_add_constraint('tt',     'uq_tt_type',            'UNIQUE (tt_type)');
+CALL usep_add_constraint('connector_type', 'uq_ct_type',            'UNIQUE (ct_type)');
+CALL usep_add_constraint('config_type',    'uq_cf_type',            'UNIQUE (cf_type)');
+CALL usep_add_constraint('schedule_type',  'uq_st_type',            'UNIQUE (st_type)');
+CALL usep_add_constraint('trace_type',     'uq_tt_type',            'UNIQUE (tt_type)');
 CALL usep_add_constraint('users', 'ck_users_u_theme', $c$CHECK (u_theme IN ('dark', 'light', 'system'))$c$);
 
 -- ============================================================================
@@ -149,27 +149,27 @@ CALL usep_add_constraint('users', 'fk_users_tenant', 'FOREIGN KEY (u_tenant_id) 
 CALL usep_add_constraint('users', 'fk_users_role', 'FOREIGN KEY (u_role) REFERENCES groups (id)');
 
 CALL usep_add_constraint('connector', 'fk_connector_status', 'FOREIGN KEY (connector_status_name) REFERENCES status (status_type)');
-CALL usep_add_constraint('connector', 'fk_connector_ct', 'FOREIGN KEY (ct_id) REFERENCES ct (ct_id)');
+CALL usep_add_constraint('connector', 'fk_connector_ct', 'FOREIGN KEY (ct_id) REFERENCES connector_type (ct_id)');
 CALL usep_add_constraint('connector', 'fk_connector_tenant', 'FOREIGN KEY (connector_tenant_id) REFERENCES tenant (id)');
 
-CALL usep_add_constraint('ca', 'fk_ca_connector', 'FOREIGN KEY (ca_connector_id) REFERENCES connector (id)');
-CALL usep_add_constraint('ca', 'fk_ca_status', 'FOREIGN KEY (ca_status_name) REFERENCES status (status_type)');
-CALL usep_add_constraint('ca', 'fk_ca_executed_by', 'FOREIGN KEY (ca_executed_by) REFERENCES users (id)');
+CALL usep_add_constraint('connector_activity', 'fk_ca_connector', 'FOREIGN KEY (ca_connector_id) REFERENCES connector (id)');
+CALL usep_add_constraint('connector_activity', 'fk_ca_status', 'FOREIGN KEY (ca_status_name) REFERENCES status (status_type)');
+CALL usep_add_constraint('connector_activity', 'fk_ca_executed_by', 'FOREIGN KEY (ca_executed_by) REFERENCES users (id)');
 
-CALL usep_add_constraint('normalize', 'fk_normalize_ca', 'FOREIGN KEY (normalize_ca_id) REFERENCES ca (ca_id)');
+CALL usep_add_constraint('normalize', 'fk_normalize_ca', 'FOREIGN KEY (normalize_ca_id) REFERENCES connector_activity (ca_id)');
 CALL usep_add_constraint('normalize', 'fk_normalize_status', 'FOREIGN KEY (status) REFERENCES status (status_type)');
 
 CALL usep_add_constraint('configuration', 'fk_configuration_connector', 'FOREIGN KEY (configuration_connector_id) REFERENCES connector (id)');
 CALL usep_add_constraint('configuration', 'fk_configuration_user', 'FOREIGN KEY (configuration_user_id) REFERENCES users (id)');
-CALL usep_add_constraint('configuration', 'fk_configuration_cf', 'FOREIGN KEY (configuration_cf_id) REFERENCES cf (cf_id)');
+CALL usep_add_constraint('configuration', 'fk_configuration_cf', 'FOREIGN KEY (configuration_cf_id) REFERENCES config_type (cf_id)');
 
 CALL usep_add_constraint('schedule', 'fk_schedule_configuration', 'FOREIGN KEY (scheduler_configuration_id) REFERENCES configuration (id)');
-CALL usep_add_constraint('schedule', 'fk_schedule_st', 'FOREIGN KEY (scheduler_st_id) REFERENCES st (st_id)');
+CALL usep_add_constraint('schedule', 'fk_schedule_st', 'FOREIGN KEY (scheduler_st_id) REFERENCES schedule_type (st_id)');
 
-CALL usep_add_constraint('al', 'fk_al_tenant', 'FOREIGN KEY (al_tenant_id) REFERENCES tenant (id)');
-CALL usep_add_constraint('al', 'fk_al_tt', 'FOREIGN KEY (al_trace_type) REFERENCES tt (tt_id)');
-CALL usep_add_constraint('al', 'fk_al_created_by', 'FOREIGN KEY (al_created_by) REFERENCES users (id)');
-CALL usep_add_constraint('al', 'fk_al_last_update_by', 'FOREIGN KEY (al_last_update_by) REFERENCES users (id)');
+CALL usep_add_constraint('audit_log', 'fk_al_tenant', 'FOREIGN KEY (al_tenant_id) REFERENCES tenant (id)');
+CALL usep_add_constraint('audit_log', 'fk_al_tt', 'FOREIGN KEY (al_trace_type) REFERENCES trace_type (tt_id)');
+CALL usep_add_constraint('audit_log', 'fk_al_created_by', 'FOREIGN KEY (al_created_by) REFERENCES users (id)');
+CALL usep_add_constraint('audit_log', 'fk_al_last_update_by', 'FOREIGN KEY (al_last_update_by) REFERENCES users (id)');
 
 -- Required links (||) and required values are NOT NULL. SET NOT NULL is a no-op when already set.
 -- connector.connector_status_name stays nullable: the registry does not set it yet (see the registry docstring).
@@ -178,16 +178,16 @@ ALTER TABLE tenant ALTER COLUMN t_name SET NOT NULL;
 ALTER TABLE users ALTER COLUMN u_firstname SET NOT NULL, ALTER COLUMN u_email SET NOT NULL,
     ALTER COLUMN u_tenant_id SET NOT NULL, ALTER COLUMN u_role SET NOT NULL;
 ALTER TABLE status ALTER COLUMN status_type SET NOT NULL, ALTER COLUMN status_name SET NOT NULL;
-ALTER TABLE ct ALTER COLUMN ct_type SET NOT NULL, ALTER COLUMN ct_name SET NOT NULL;
+ALTER TABLE connector_type ALTER COLUMN ct_type SET NOT NULL, ALTER COLUMN ct_name SET NOT NULL;
 ALTER TABLE connector ALTER COLUMN ct_id SET NOT NULL, ALTER COLUMN connector_tenant_id SET NOT NULL;
-ALTER TABLE ca ALTER COLUMN ca_connector_id SET NOT NULL;
+ALTER TABLE connector_activity ALTER COLUMN ca_connector_id SET NOT NULL;
 ALTER TABLE normalize ALTER COLUMN normalize_ca_id SET NOT NULL;
-ALTER TABLE cf ALTER COLUMN cf_type SET NOT NULL;
+ALTER TABLE config_type ALTER COLUMN cf_type SET NOT NULL;
 ALTER TABLE configuration ALTER COLUMN configuration_connector_id SET NOT NULL;
 ALTER TABLE schedule ALTER COLUMN scheduler_configuration_id SET NOT NULL;
-ALTER TABLE st ALTER COLUMN st_type SET NOT NULL;
-ALTER TABLE tt ALTER COLUMN tt_type SET NOT NULL, ALTER COLUMN tt_name SET NOT NULL;
-ALTER TABLE al ALTER COLUMN al_tenant_id SET NOT NULL, ALTER COLUMN al_created_at SET NOT NULL,
+ALTER TABLE schedule_type ALTER COLUMN st_type SET NOT NULL;
+ALTER TABLE trace_type ALTER COLUMN tt_type SET NOT NULL, ALTER COLUMN tt_name SET NOT NULL;
+ALTER TABLE audit_log ALTER COLUMN al_tenant_id SET NOT NULL, ALTER COLUMN al_created_at SET NOT NULL,
     ALTER COLUMN al_details SET NOT NULL, ALTER COLUMN al_source SET NOT NULL, ALTER COLUMN al_action SET NOT NULL,
     ALTER COLUMN al_status SET NOT NULL, ALTER COLUMN al_app_version SET NOT NULL, ALTER COLUMN al_hash SET NOT NULL;
 ALTER TABLE avatar ALTER COLUMN avatar SET NOT NULL;
@@ -201,40 +201,40 @@ INSERT INTO status (status_type, status_name) VALUES
     ('PASSED', 'Passed'), ('FAILED', 'Failed'), ('IN_PROGRESS', 'In progress')
 ON CONFLICT (status_type) DO NOTHING;
 
-INSERT INTO ct (ct_type, ct_name) VALUES
+INSERT INTO connector_type (ct_type, ct_name) VALUES
     ('JIRA', 'Jira'), ('CONFLUENCE', 'Confluence'), ('FIGMA', 'Figma'), ('GITLAB', 'GitLab'),
     ('GITHUB', 'GitHub'), ('SERVICENOW', 'ServiceNow'), ('ADO', 'Azure DevOps')
 ON CONFLICT (ct_type) DO NOTHING;
 
 -- The sheet writes these as "FULL DATA INGESTION" and "DELTA INGESTION"; the code uses the underscore form.
-INSERT INTO st (st_type) VALUES ('FULL_DATA_INGESTION'), ('DELTA_INGESTION') ON CONFLICT (st_type) DO NOTHING;
+INSERT INTO schedule_type (st_type) VALUES ('FULL_DATA_INGESTION'), ('DELTA_INGESTION') ON CONFLICT (st_type) DO NOTHING;
 
-INSERT INTO cf (cf_type) VALUES ('INGESTION'), ('LLM'), ('DATA') ON CONFLICT (cf_type) DO NOTHING;
+INSERT INTO config_type (cf_type) VALUES ('INGESTION'), ('LLM'), ('DATA') ON CONFLICT (cf_type) DO NOTHING;
 
-INSERT INTO tt (tt_type, tt_name) VALUES ('CONNECTOR_ACTIVITY', 'Connector activity') ON CONFLICT (tt_type) DO NOTHING;
+INSERT INTO trace_type (tt_type, tt_name) VALUES ('CONNECTOR_ACTIVITY', 'Connector activity') ON CONFLICT (tt_type) DO NOTHING;
 
 -- ============================================================================
 -- 6. Indexes and the append-only audit trail.
 -- ============================================================================
-CREATE INDEX IF NOT EXISTS ix_ca_connector_id ON ca (ca_connector_id);
+CREATE INDEX IF NOT EXISTS ix_ca_connector_id ON connector_activity (ca_connector_id);
 CREATE INDEX IF NOT EXISTS ix_normalize_ca_id ON normalize (normalize_ca_id);
-CREATE INDEX IF NOT EXISTS ix_al_tenant_id ON al (al_tenant_id);
-CREATE INDEX IF NOT EXISTS ix_al_trace_id ON al (al_trace_id);
-CREATE INDEX IF NOT EXISTS ix_al_trace ON al (al_trace_type, al_trace_id);
+CREATE INDEX IF NOT EXISTS ix_al_tenant_id ON audit_log (al_tenant_id);
+CREATE INDEX IF NOT EXISTS ix_al_trace_id ON audit_log (al_trace_id);
+CREATE INDEX IF NOT EXISTS ix_al_trace ON audit_log (al_trace_type, al_trace_id);
 
 -- Append-only (spec 7.5): refuse UPDATE and DELETE on the audit log, even for the table owner.
 CREATE OR REPLACE FUNCTION audit_log_append_only() RETURNS trigger AS $$
-BEGIN RAISE EXCEPTION 'al is append-only'; END;
+BEGIN RAISE EXCEPTION 'audit_log is append-only'; END;
 $$ LANGUAGE plpgsql;
-DROP TRIGGER IF EXISTS audit_log_append_only ON al;
-CREATE TRIGGER audit_log_append_only BEFORE UPDATE OR DELETE ON al
+DROP TRIGGER IF EXISTS audit_log_append_only ON audit_log;
+CREATE TRIGGER audit_log_append_only BEFORE UPDATE OR DELETE ON audit_log
     FOR EACH ROW EXECUTE FUNCTION audit_log_append_only();
 
 -- ============================================================================
 -- 7. Pipeline tables: written by the ingestion code (db/models.py queries them). Created whole,
 --    since the app owns them.
 -- ============================================================================
-CREATE TABLE IF NOT EXISTS isr (  -- isr
+CREATE TABLE IF NOT EXISTS ingestion_sync_runs (
     isr_id uuid PRIMARY KEY DEFAULT usep_uuid_v7(),
     isr_tenant_id uuid,
     isr_ca_id varchar(64),
@@ -246,11 +246,11 @@ CREATE TABLE IF NOT EXISTS isr (  -- isr
     isr_cursor text,
     isr_errors jsonb NOT NULL DEFAULT '[]'
 );
-CREATE INDEX IF NOT EXISTS ix_isr_tenant_id ON isr (isr_tenant_id);
-CREATE INDEX IF NOT EXISTS ix_isr_ca_id ON isr (isr_ca_id);
-CREATE INDEX IF NOT EXISTS ix_isr_source ON isr (isr_source);
+CREATE INDEX IF NOT EXISTS ix_isr_tenant_id ON ingestion_sync_runs (isr_tenant_id);
+CREATE INDEX IF NOT EXISTS ix_isr_ca_id ON ingestion_sync_runs (isr_ca_id);
+CREATE INDEX IF NOT EXISTS ix_isr_source ON ingestion_sync_runs (isr_source);
 
-CREATE TABLE IF NOT EXISTS ro (  -- ro
+CREATE TABLE IF NOT EXISTS raw_object (
     ro_tenant_id uuid NOT NULL,
     ro_source varchar(32) NOT NULL,
     ro_object_type varchar(64) NOT NULL,
@@ -268,15 +268,15 @@ CREATE TABLE IF NOT EXISTS ro (  -- ro
     ro_first_seen_extra_at timestamptz,
     PRIMARY KEY (ro_tenant_id, ro_source, ro_object_type, ro_object_id, ro_content_hash)
 );
-CREATE INDEX IF NOT EXISTS ix_ro_scope_id ON ro (ro_scope_id);
+CREATE INDEX IF NOT EXISTS ix_ro_scope_id ON raw_object (ro_scope_id);
 
-CREATE TABLE IF NOT EXISTS rb (  -- rb
+CREATE TABLE IF NOT EXISTS raw_blob (
     rb_key varchar(1024) PRIMARY KEY,
     rb_data bytea NOT NULL,
     rb_created_at timestamptz NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS sc (  -- sc
+CREATE TABLE IF NOT EXISTS sync_cursor (
     sc_tenant_id uuid NOT NULL,
     sc_key varchar(1024) NOT NULL,
     sc_cursor text NOT NULL,
@@ -284,7 +284,7 @@ CREATE TABLE IF NOT EXISTS sc (  -- sc
     PRIMARY KEY (sc_tenant_id, sc_key)
 );
 
-CREATE TABLE IF NOT EXISTS qr (  -- qr
+CREATE TABLE IF NOT EXISTS quarantine_record (
     qr_id uuid PRIMARY KEY,
     qr_tenant_id uuid NOT NULL,
     qr_source varchar(32) NOT NULL,
@@ -295,16 +295,16 @@ CREATE TABLE IF NOT EXISTS qr (  -- qr
     qr_detector_counts jsonb NOT NULL DEFAULT '{}',
     qr_created_at timestamptz NOT NULL
 );
-CREATE INDEX IF NOT EXISTS ix_qr_tenant_id ON qr (qr_tenant_id);
+CREATE INDEX IF NOT EXISTS ix_qr_tenant_id ON quarantine_record (qr_tenant_id);
 
-CREATE TABLE IF NOT EXISTS cs (  -- cs
+CREATE TABLE IF NOT EXISTS console_scheduler_settings (
     cs_tenant_id uuid PRIMARY KEY,
     cs_enabled boolean NOT NULL DEFAULT false,
     cs_cron jsonb NOT NULL DEFAULT '{}',
     cs_updated_at timestamptz NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS rs (  -- rs
+CREATE TABLE IF NOT EXISTS run_snapshot (
     rs_ca_id uuid PRIMARY KEY,
     rs_tenant_id uuid NOT NULL,
     rs_source varchar(32) NOT NULL,
@@ -312,6 +312,6 @@ CREATE TABLE IF NOT EXISTS rs (  -- rs
     rs_config jsonb NOT NULL DEFAULT '{}',
     rs_config_hash varchar(64) NOT NULL
 );
-CREATE INDEX IF NOT EXISTS ix_rs_tenant_id ON rs (rs_tenant_id);
+CREATE INDEX IF NOT EXISTS ix_rs_tenant_id ON run_snapshot (rs_tenant_id);
 
 DROP PROCEDURE usep_add_constraint(text, text, text);
