@@ -251,25 +251,30 @@ class RawPayloadWriter:
             await self._object_store.put(key, await seal(canonical, key, tenant_id, self._key_store))
         await self._mirror_to_activity_path(key, object_type, object_id, digest)
 
-        # Step 6: publish the reference-only event. event_id is deterministic, so a retried publish after a lost
-        # ack reuses the same idempotency key.
-        event = RawObjectPublished(
-            event_id=_derive_event_id(tenant_id, source, object_type, object_id, digest),
-            schema_version=SCHEMA_VERSION,
-            tenant_id=tenant_id,
-            source=source,
-            scope_id=scope_id,
-            object_type=object_type,
-            object_id=object_id,
-            object_key=key,
-            content_hash=digest,
-            connector_activity_id=connector_activity_id,
-            checkpoint=checkpoint,
-            source_version=envelope.get("source_version"),
-            extracted_at=envelope.get("extracted_at"),
-            source_acl=envelope.get("acl") or {},
-        )
-        await self._event_bus.publish_raw(event)
+        # Step 6: publish the reference-only event once per object. A marker object (published/<event_id>) is written
+        # after the publish, so an unchanged object is not announced again on every run. A crash between the publish
+        # and the marker only repeats the event, with the same event_id (consumers dedupe on it).
+        event_id = _derive_event_id(tenant_id, source, object_type, object_id, digest)
+        marker = f"published/{event_id}"
+        if not (already_stored and await self._object_store.exists(marker)):
+            event = RawObjectPublished(
+                event_id=event_id,
+                schema_version=SCHEMA_VERSION,
+                tenant_id=tenant_id,
+                source=source,
+                scope_id=scope_id,
+                object_type=object_type,
+                object_id=object_id,
+                object_key=key,
+                content_hash=digest,
+                connector_activity_id=connector_activity_id,
+                checkpoint=checkpoint,
+                source_version=envelope.get("source_version"),
+                extracted_at=envelope.get("extracted_at"),
+                source_acl=envelope.get("acl") or {},
+            )
+            await self._event_bus.publish_raw(event)
+            await self._object_store.put(marker, b"")
         self.landed.append((key, envelope.get("acl") or {}))
 
         # Step 7: audit the import.

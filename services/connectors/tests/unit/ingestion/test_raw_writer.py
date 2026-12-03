@@ -34,8 +34,12 @@ def _writer():
     return writer, object_store, keys, event_bus, quarantine, audit
 
 
+def _raw(object_store) -> dict:
+    return {k: v for k, v in object_store.objects.items() if k.startswith("raw/")}
+
+
 async def _read_back(keys, object_store) -> dict:
-    [key] = list(object_store.objects)
+    [key] = list(_raw(object_store))
     return json.loads(await open_sealed(object_store.objects[key], key, TENANT, keys))
 
 
@@ -48,7 +52,7 @@ async def test_overlap_window_single_write_after_dedupe() -> None:
     assert ref1.outcome == "written" and ref1.object_key.startswith("raw/")
     assert ref2.outcome == "skipped_unchanged"
     assert ref2.object_key == ref1.object_key  # skipped_unchanged resolves to the same reference
-    assert len(object_store.objects) == 1
+    assert len(_raw(object_store)) == 1
 
 
 @pytest.mark.asyncio
@@ -58,9 +62,8 @@ async def test_out_of_order_events_are_idempotent() -> None:
 
     await writer.write("gitlab", "abc123", payload)
     await writer.write("gitlab", "abc123", payload)
-    assert len(object_store.objects) == 1
-    # The second publish repeats the first: same event_id, so consumers dedupe on it.
-    assert len({e.event_id for e in event_bus.published}) == 1
+    assert len(_raw(object_store)) == 1
+    assert len(event_bus.published) == 1  # an unchanged object is announced once, not on every run
 
 
 @pytest.mark.asyncio
@@ -99,7 +102,7 @@ async def test_metadata_only_change_does_not_create_a_new_version() -> None:
     writer, object_store, *_ = _writer()
     await writer.write("jira", "PROJ-1", {"summary": "same", **_envelope(checkpoint="c1")})
     await writer.write("jira", "PROJ-1", {"summary": "same", **_envelope(checkpoint="c2")})
-    assert len(object_store.objects) == 1
+    assert len(_raw(object_store)) == 1
 
 
 @pytest.mark.asyncio
@@ -192,8 +195,25 @@ async def test_secret_payload_is_stored_marked_and_never_leaks_its_value() -> No
     token = "glpat-" + "x" * 20
     ref = await writer.write("jira", "PROJ-4", {"summary": f"deploy with {token}", **_envelope()})
     assert (ref.outcome, ref.reason) == ("written", STORED_SECRET)
-    assert len(object_store.objects) == 1
+    assert len(_raw(object_store)) == 1
     assert len(event_bus.published) == 1
     assert quarantine.entries == []
     assert any(e.action == "object.secret_detected" for e in audit.entries)
     assert token not in repr(audit.entries)
+
+
+@pytest.mark.asyncio
+async def test_a_publish_that_failed_is_retried_on_the_next_write() -> None:
+    writer, object_store, _, event_bus, *_ = _writer()
+    real_publish = event_bus.publish_raw
+
+    async def failing_publish(event) -> None:
+        raise OSError("bus down")
+
+    event_bus.publish_raw = failing_publish  # type: ignore[method-assign]
+    first = await writer.write("jira", "PROJ-1", {"summary": "s", **_envelope()})
+    assert first.outcome == "failed"
+
+    event_bus.publish_raw = real_publish  # type: ignore[method-assign]
+    second = await writer.write("jira", "PROJ-1", {"summary": "s", **_envelope()})
+    assert second.outcome == "skipped_unchanged" and len(event_bus.published) == 1

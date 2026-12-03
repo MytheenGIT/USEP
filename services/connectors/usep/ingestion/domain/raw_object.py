@@ -1,11 +1,9 @@
-"""`RawObjectRef` and the canonical-JSON hashing and key scheme."""
+"""The canonical-JSON hashing and key scheme for raw objects."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
-from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -49,22 +47,3 @@ def raw_data_key(
     """
     id_hash = hashlib.sha256(object_id.encode("utf-8")).hexdigest()[:16]
     return f"raw_data/{connector_id}/{connector_activity_id}/{object_type}-{id_hash}-{content_hash_hex}.json"
-
-
-@dataclass(frozen=True, slots=True)
-class RawObjectRef:
-    tenant_id: UUID
-    source: str
-    object_type: str
-    object_id: str
-    content_hash: str
-    scope_id: str
-    object_key: str
-    byte_size: int
-    connector_activity_id: UUID
-    imported_at: datetime
-    published_at: datetime | None
-    wrapped_dek: bytes | None
-    kek_id: str
-    tombstoned_at: datetime | None = None
-    first_seen_extra_at: datetime | None = None

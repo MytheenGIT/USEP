@@ -31,3 +31,14 @@ async def test_extra_objects_are_deleted_and_missing_ones_reported() -> None:
     assert result.extra == frozenset({"GONE/with/slash"})
     assert result.missing == frozenset({"NEW-2"})
     assert set(store.objects) == {f"{base}/KEEP-1/aaa.json", f"raw/{tenant}/jira/OTHER/issue/KEEP-1/ccc.json"}
+
+
+@pytest.mark.asyncio
+async def test_an_empty_source_listing_deletes_nothing() -> None:
+    tenant = uuid4()
+    store = InMemoryObjectStore()
+    store.objects[f"raw/{tenant}/jira/PROJ/issue/KEEP-1/aaa.json"] = b"x"
+
+    with pytest.raises(ValueError):
+        await reconcile_scope(store, tenant_id=tenant, source="jira", scope_id="PROJ", source_ids=frozenset(), source_versions={})
+    assert len(store.objects) == 1

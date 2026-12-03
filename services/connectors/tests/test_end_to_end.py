@@ -53,7 +53,7 @@ class Stack:
         )
 
     def object_keys(self) -> list[str]:
-        return [o["Key"] for o in self.s3.list_objects_v2(Bucket="raw").get("Contents", [])]
+        return [o["Key"] for o in self.s3.list_objects_v2(Bucket="raw").get("Contents", []) if o["Key"].startswith("raw/")]
 
 
 @pytest.fixture

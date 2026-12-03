@@ -36,6 +36,9 @@ async def reconcile_scope(
         object_id, content_hash = _parse_key(key, prefix)
         keys_by_id.setdefault(object_id, []).append(key)
         versions[object_id] = content_hash  # one stored version per object id is enough for the staleness check
+    if keys_by_id and not source_ids:
+        # An empty listing is more likely a failed or denied source read than a real wipe: deleting on it would erase the scope.
+        raise ValueError(f"the source listed nothing for {source}/{scope_id}; refusing to delete {len(keys_by_id)} stored objects")
 
     result = diff(source_ids, source_versions, frozenset(keys_by_id), versions)
     for object_id in result.extra:

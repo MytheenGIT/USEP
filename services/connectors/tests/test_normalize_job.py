@@ -72,7 +72,7 @@ async def test_run_writes_masked_labelled_files_and_one_hash_for_the_run() -> No
     await _job(store, registry).run(3, "jira", [("raw/a/1.json", {"visibility": "private"})])
 
     out_keys = [k for k in store.objects if k.startswith("normalized/7/")]
-    assert out_keys == ["normalized/7/1.json"]
+    assert out_keys == ["normalized/7/a/1.json"]
     doc = _unseal(store.objects[out_keys[0]], out_keys[0])
     assert doc["label"] == "RESTRICTED"
     assert doc["masked"] == {"GITLAB_PAT": 1}
@@ -93,7 +93,7 @@ async def test_one_missing_object_is_reported_and_the_rest_still_normalize() -> 
     (finished,) = registry.finished
     assert finished["status"] == "PASSED"
     assert "raw/a/gone.json: LookupError" in finished["details"]
-    assert [k for k in store.objects if k.startswith("normalized/")] == ["normalized/7/1.json"]
+    assert [k for k in store.objects if k.startswith("normalized/")] == ["normalized/7/a/1.json"]
 
 
 @pytest.mark.asyncio
@@ -108,3 +108,14 @@ async def test_empty_run_writes_no_normalize_row() -> None:
     registry = FakeRegistry()
     await _job(FakeStore(), registry).run(3, "jira", [])
     assert registry.started == [] and registry.finished == []
+
+
+@pytest.mark.asyncio
+async def test_the_same_content_under_two_scopes_keeps_two_normalized_files() -> None:
+    store, registry = FakeStore(), FakeRegistry()
+    store.add_raw("raw/t/gitlab/acme/checkout/mr/7/h.json", {"title": "same"})
+    store.add_raw("raw/t/gitlab/acme/billing/mr/7/h.json", {"title": "same"})
+    await _job(store, registry).run(3, "gitlab", [("raw/t/gitlab/acme/checkout/mr/7/h.json", {}), ("raw/t/gitlab/acme/billing/mr/7/h.json", {})])
+
+    normalized = [k for k in store.objects if k.startswith("normalized/")]
+    assert len(normalized) == 2

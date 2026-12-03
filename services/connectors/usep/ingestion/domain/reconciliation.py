@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,18 +34,3 @@ def diff(
         if stored_versions.get(object_id) != source_versions.get(object_id)
     )
     return ReconciliationDiff(missing=missing, extra=extra, stale=stale)
-
-
-def should_tombstone(
-    *,
-    first_seen_extra_at: datetime | None,
-    now: datetime,
-    min_age_seconds: int,
-    still_absent: bool,
-) -> bool:
-    """D14: tombstone only when `first_seen_extra_at` is at least `min_age_seconds`
-    old (default 72000s = 20h) *and* the object is still absent from the source on
-    this run — so a transient API gap can never delete data on its own."""
-    if first_seen_extra_at is None or not still_absent:
-        return False
-    return (now - first_seen_extra_at) >= timedelta(seconds=min_age_seconds)

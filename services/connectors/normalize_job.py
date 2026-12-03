@@ -87,7 +87,7 @@ class NormalizeJob:
                     "payload": masked,
                 }
                 canonical = canonicalize(document)
-                out_key = f"normalized/{normalize_id}/{object_key.rsplit('/', 1)[-1]}"
+                out_key = f"normalized/{normalize_id}/{object_key.removeprefix('raw/')}"  # full path: the same content under two scopes is two objects
                 await self._store.put(out_key, await seal(canonical, out_key, self._tenant_id, self._keys))
                 return content_hash(canonical), len(canonical), None
             except Exception as exc:  # noqa: BLE001 -- one object's failure leaves the others normalized
