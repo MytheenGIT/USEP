@@ -48,6 +48,9 @@ class ConnectorSpec:
     supports_all: bool = False  # GitHub and GitLab: "every repository I can reach"
 
 
+# Sources whose address carries a path that is needed: an Azure DevOps organisation, a GitHub Enterprise /api/v3 root.
+PATH_IS_THE_API = frozenset({"ado", "github"})
+
 SPECS: dict[str, ConnectorSpec] = {
     "ado": ConnectorSpec("ado", "Azure DevOps", True, False, "project_names", "Projects", lambda x: x.strip(), "Token"),
     "jira": ConnectorSpec("jira", "Jira", True, True, "project_keys", "Project keys", jira_project_key, "Token"),
@@ -60,30 +63,18 @@ SPECS: dict[str, ConnectorSpec] = {
 
 
 def server_credentials(settings: Settings, source: str) -> Credentials | None:
-    """Credentials the operator configured on the server, if complete."""
-    if source == "ado" and settings.ado.pat:
-        return Credentials("", settings.ado.pat)
-    if source == "jira" and settings.jira.email and settings.jira.api_token:
-        return Credentials(settings.jira.email, settings.jira.api_token)
-    if source == "confluence" and settings.confluence.email and settings.confluence.api_token:
-        return Credentials(settings.confluence.email, settings.confluence.api_token)
-    if source == "gitlab" and settings.gitlab.private_token:
-        return Credentials("", settings.gitlab.private_token)
-    if source == "github" and settings.github.token:
-        return Credentials("", settings.github.token)
-    if source == "servicenow" and settings.servicenow.username and settings.servicenow.password:
-        return Credentials(settings.servicenow.username, settings.servicenow.password)
-    if source == "figma" and settings.figma.access_token:
-        return Credentials("", settings.figma.access_token)
+    """The server holds no connector credentials: every connection gives its own, typed in the console."""
     return None
 
 
+
+PUBLIC_BASE_URLS = {"github": "https://api.github.com", "gitlab": "https://gitlab.com"}  # the public hosts; others are given per connection
+
+
 def server_base_url(settings: Settings, source: str) -> str:
-    return {
-        "ado": settings.ado.base_url,
-        "jira": settings.jira.base_url, "confluence": settings.confluence.base_url, "gitlab": settings.gitlab.base_url,
-        "github": settings.github.base_url, "servicenow": settings.servicenow.base_url, "figma": settings.figma.base_url,
-    }[source]
+    """The public address of a source that has one. Everything else is typed in the console for each connection."""
+    return PUBLIC_BASE_URLS.get(source, "")
+
 
 
 def _jql_queries(entries: Any, key: str, errors: dict[str, str]) -> list[str]:
@@ -141,7 +132,7 @@ async def parse_connector(
             try:
                 base_url = await check_outbound_url(
                     typed_url, allow_private=settings.allow_private_source_hosts,
-                    allowed_hosts=settings.allowed_source_hosts, resolver=resolver,
+                    allowed_hosts=settings.allowed_source_hosts, resolver=resolver, keep_path=key in PATH_IS_THE_API,
                 )
                 # The one host every admin already knows by a different name: the website is not the API.
                 if key == "github" and base_url.rstrip("/").lower() in ("https://github.com", "https://www.github.com"):
@@ -155,6 +146,12 @@ async def parse_connector(
             errors[f"{key}.base_url"] = f"{spec.label} URL is required"
     else:
         base_url = server_base_url(settings, key)
+
+    # The server's token must never be sent to an address the admin typed in: only to the server's own address.
+    if use_server and typed_url and base_url:
+        own = (server_base_url(settings, key) or "").rstrip("/").lower()
+        if base_url.rstrip("/").lower() != own:
+            errors[f"{key}.base_url"] = "The server's credentials only work with the server's own address. Enter a token to use a different address."
 
     # how it signs in
     method = raw.get("auth_method") if spec.supports_ssh and raw.get("auth_method") in ("token", "ssh_key") else "token"

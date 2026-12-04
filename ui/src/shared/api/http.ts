@@ -40,7 +40,11 @@ export const httpApi: Api = {
   listConfigurations: (t) => call("GET", "/configurations", t),
   createConfiguration: (t, input) => call("POST", "/configurations", t, input),
   addConnectors: (t, id, connectors) => call("POST", `/configurations/${encodeURIComponent(id)}/connectors`, t, { connectors }),
+  // the path keeps its original name ("refresh"): the backend route is unchanged, only this action's own name is
+  refetchConnector: (t, id, key) => call("POST", `/configurations/${encodeURIComponent(id)}/connectors/${encodeURIComponent(key)}/refresh`, t),
   getConfiguration: (t, id) => call("GET", `/configurations/${encodeURIComponent(id)}`, t),
+  getSchedulerSettings: (t) => call("GET", "/settings/scheduler", t),
+  saveSchedulerSettings: (t, settings) => call("PUT", "/settings/scheduler", t, settings),
   getGraph: (t, id) => call("GET", `/configurations/${encodeURIComponent(id)}/graph`, t),
   getOntology: (t, id) => call("GET", `/configurations/${encodeURIComponent(id)}/ontology`, t),
   getOntologyGraphify: (t, id) => call("GET", `/configurations/${encodeURIComponent(id)}/ontology/graphify`, t),

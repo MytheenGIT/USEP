@@ -51,6 +51,9 @@ export interface ConnectorSummary {
   auth_method: AuthMethod;
   encoded_query: string;
   credentials: CredentialMode;
+  /** When the connector was first read for this configuration, and last read successfully. Empty until a read succeeds. */
+  first_read_at?: string | null;
+  last_read_at?: string | null;
 }
 
 /** What the server already holds for a connector (so the form can offer "use server credentials"). */
@@ -190,6 +193,8 @@ export interface Api {
   createConfiguration(token: string, input: ConfigInput): Promise<Configuration>;
   /** Add connectors to a configuration that is ready. Only the new ones are read; the graph is rebuilt from saved results. */
   addConnectors(token: string, id: string, connectors: ConfigInput["connectors"]): Promise<Configuration>;
+  /** Read one connector of a ready configuration again, now. Answers at once with the configuration "processing". */
+  refetchConnector(token: string, id: string, key: ConnectorKey): Promise<Configuration>;
   getConfiguration(token: string, id: string): Promise<Configuration>;
   getGraph(token: string, id: string): Promise<GraphDto>;
   getOntology(token: string, id: string): Promise<OntologyDto>;

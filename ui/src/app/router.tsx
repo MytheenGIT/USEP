@@ -15,6 +15,8 @@ export type Route =
   | { name: "agent"; id?: string }
   | { name: "ontology"; id?: string; concept?: string }
   | { name: "profile" }
+  | { name: "settings" }
+  | { name: "activity" }
   | { name: "notfound" };
 
 export function parseRoute(hash: string): Route {
@@ -35,6 +37,8 @@ export function parseRoute(hash: string): Route {
     return { name: "ontology", ...(parts[1] ? { id: parts[1] } : {}), ...(concept ? { concept } : {}) };
   }
   if (parts.length === 1 && parts[0] === "profile") return { name: "profile" };
+  if (parts.length === 1 && parts[0] === "settings") return { name: "settings" };
+  if (parts.length === 1 && parts[0] === "activity") return { name: "activity" };
   return { name: "notfound" };
 }
 
@@ -49,6 +53,8 @@ export const paths = {
   ontology: (id?: string, concept?: string) =>
     `#/ontology${id ? `/${encodeURIComponent(id)}` : ""}${concept ? `?concept=${encodeURIComponent(concept)}` : ""}`,
   profile: () => "#/profile",
+  settings: () => "#/settings",
+  activity: () => "#/activity",
 };
 
 export function useRoute(): Route {

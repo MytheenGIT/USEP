@@ -1,7 +1,7 @@
-"""Chooses where raw objects land: files in the repo's output folder for now, S3 once it is connected.
+"""Chooses where raw objects land: files in the repo's output folder for now, or S3 once it is connected.
 
-Both stores keep the same keys and the same encrypted bytes, so changing ``USEP_INGESTION_RAW_STORE``
-from ``file`` to ``s3`` is the whole switch.
+Both keep the same keys and the same sealed bytes, so changing ``INGESTION_RAW_STORE`` between ``file`` and
+``s3`` is the whole switch.
 """
 
 from __future__ import annotations
@@ -9,8 +9,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import boto3
-
 from config import Settings
+
 from usep.adapters.local_files.object_store import FileObjectStore
 from usep.adapters.s3.object_store import S3ObjectStore
 
@@ -23,7 +23,7 @@ def make_object_store(settings: Settings) -> FileObjectStore | S3ObjectStore:
 
 def make_audit_factory(settings: Settings, session_factory, tenant_id, app_version: str):
     """``factory(trace_id) -> AuditPort``: one writer per run (trace id) or one for the console (None). The three
-    backends keep the same record and hash chain, so changing ``USEP_INGESTION_AUDIT_STORE`` is the whole switch."""
+    backends keep the same record and hash chain, so changing ``INGESTION_AUDIT_STORE`` is the whole switch."""
     if settings.audit_store == "postgres":
         from db.ports_sql import SqlAuditWriter
 

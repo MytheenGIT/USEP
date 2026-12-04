@@ -163,8 +163,8 @@ function ConfigurationForm({ templateId, addTo }: { templateId?: string; addTo?:
           <h1>{addTo ? `Add a connector to “${addTo.name}”` : templateId ? "Edit and resubmit" : "New Connection"}</h1>
           <p className="muted">
             {addTo
-              ? "The connectors already in this configuration are kept and are not read again, so you do not need their tokens. Only what you add now is read, and the knowledge graph is rebuilt with everything. Tokens go to the server for this run only and are never stored."
-              : "Switch on the connectors you have, in any order. None is mandatory, but one you switch on must be filled in. Connections are checked for you when you create the configuration. Tokens go to the server for this run only and are never stored."}
+              ? "The connectors already in this configuration are kept and are not read again, so you do not need their tokens. Only what you add now is read, and the knowledge graph is rebuilt with everything. Tokens go to the server, are never shown again, and are kept only if the secrets vault is on."
+              : "Switch on the connectors you have, in any order. None is mandatory, but one you switch on must be filled in. Connections are checked for you when you create the configuration. Tokens go to the server, are never shown again, and are kept only if the secrets vault is on."}
           </p>
         </div>
       </div>

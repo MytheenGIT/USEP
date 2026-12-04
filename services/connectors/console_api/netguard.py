@@ -2,8 +2,8 @@
 https only, no embedded credentials, and (unless allowed) no private, loopback or link-local addresses,
 which blocks reaching internal services or the cloud metadata endpoint through a typed host.
 
-On-prem Jira or GitLab on a private network: set USEP_INGESTION_ALLOW_PRIVATE_SOURCE_HOSTS=true.
-USEP_INGESTION_ALLOWED_SOURCE_HOSTS (comma separated) restricts requests to exactly those hosts.
+On-prem Jira or GitLab on a private network: set INGESTION_ALLOW_PRIVATE_SOURCE_HOSTS=true.
+INGESTION_ALLOWED_SOURCE_HOSTS (comma separated) restricts requests to exactly those hosts.
 Residual risk: a host that changes its DNS answer between this check and the request (rebinding). An egress
 firewall is the real control; this is defence in depth.
 """
@@ -30,8 +30,12 @@ async def resolve_host(host: str) -> list[str]:
     return sorted({str(info[4][0]) for info in infos})
 
 
-async def check_outbound_url(url: str, *, allow_private: bool, allowed_hosts: list[str], resolver=resolve_host) -> str:
-    """Return the cleaned base URL (scheme and host only, no trailing slash) or raise UnsafeUrlError."""
+async def check_outbound_url(
+    url: str, *, allow_private: bool, allowed_hosts: list[str], resolver=resolve_host, keep_path: bool = False
+) -> str:
+    """Return the cleaned base URL (no trailing slash) or raise UnsafeUrlError. The path is dropped unless ``keep_path``: a
+    Jira or Confluence address pasted from the browser ends in a page path, but an Azure DevOps organisation or a GitHub
+    Enterprise API root (/api/v3) is the path itself."""
     try:
         parts = urlsplit(url.strip())
         host = (parts.hostname or "").lower()
@@ -54,7 +58,8 @@ async def check_outbound_url(url: str, *, allow_private: bool, allowed_hosts: li
         if not addresses or any(_blocked(a) for a in addresses):
             raise UnsafeUrlError(f"Host '{host}' points at a private or internal address, which is blocked by the server")
     netloc = host if port in (None, 443) else f"{host}:{port}"
-    return f"https://{netloc}"
+    path = parts.path.rstrip("/") if keep_path else ""
+    return f"https://{netloc}{path}"
 
 
 def _is_ip(host: str) -> bool:

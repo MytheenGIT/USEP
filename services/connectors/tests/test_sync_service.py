@@ -7,7 +7,7 @@ import pytest
 from common.connector_base import ObjectError, ScopeFetch, next_cursor
 from common.source_document import SourceType
 from common.sync_models import SyncStatus
-from sync_service import SyncService, scope_id
+from sync_service import SyncService, UnknownScopeError, UnknownSourceError, scope_id
 from tests.conftest import FakeConnector, RecordingWriter, make_source_document
 from usep.ingestion.raw.writer import Outcome
 
@@ -20,8 +20,8 @@ def _service(connectors, cursor_manager, raw_payload_writer, audit_writer) -> Sy
     return SyncService(
         connectors=connectors,
         cursor_manager=cursor_manager,
-        writer_factory=lambda _run_id, _audit: raw_payload_writer,
-        audit_writer_factory=lambda _run_id: audit_writer,
+        writer_factory=lambda _connector_activity_id, _audit, **_kw: raw_payload_writer,
+        audit_writer_factory=lambda _connector_activity_id: audit_writer,
     )
 
 
@@ -32,12 +32,12 @@ async def test_sync_source_success_persists_cursor_per_scope(cursor_manager, raw
     result = await service.sync_source("jira")
 
     assert result.status == SyncStatus.SUCCESS
-    assert result.run_id
+    assert result.connector_activity_id
     assert result.documents_count == 2
     assert await cursor_store.get_cursor(cursor_key("jira", "project = A")) == "2026-01-01T00:00:00.000Z"
     assert await cursor_store.get_cursor(cursor_key("jira", "project = B")) == "2026-01-01T00:00:00.000Z"
     assert [e.action for e in audit_writer.events] == ["sync_scope", "sync_scope", "sync"]
-    assert all(e.details["run_id"] == result.run_id for e in audit_writer.events)
+    assert all(e.details["connector_activity_id"] == result.connector_activity_id for e in audit_writer.events)
 
 
 async def test_sync_only_requested_scope(cursor_manager, raw_payload_writer, audit_writer) -> None:
@@ -169,8 +169,37 @@ async def test_concurrent_run_of_same_scope_is_skipped(cursor_manager, raw_paylo
 
 
 async def test_sync_source_unknown_source_raises(cursor_manager, raw_payload_writer, audit_writer) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(UnknownSourceError):
         await _service({}, cursor_manager, raw_payload_writer, audit_writer).sync_source("jira")
+
+
+async def test_sync_only_requested_scope_raises_unknown_scope_error(cursor_manager, raw_payload_writer, audit_writer) -> None:
+    connector = FakeConnector(SourceType.JIRA, [make_source_document()], scopes=["a", "b"])
+    service = _service({"jira": connector}, cursor_manager, raw_payload_writer, audit_writer)
+
+    with pytest.raises(UnknownScopeError):
+        await service.sync_source("jira", scopes=["nope"])
+
+
+async def test_active_run_is_tracked_while_in_flight_and_cleared_after(cursor_manager, raw_payload_writer, audit_writer) -> None:
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class SlowConnector(FakeConnector):
+        async def fetch_scope(self, scope, cursor):
+            started.set()
+            await release.wait()
+            return ScopeFetch()
+
+    service = _service({"jira": SlowConnector(SourceType.JIRA, [])}, cursor_manager, raw_payload_writer, audit_writer)
+    assert service.active_run("jira") is None
+
+    task = asyncio.create_task(service.sync_source("jira"))
+    await started.wait()
+    assert service.active_run("jira") is not None
+
+    release.set()
+    await task
+    assert service.active_run("jira") is None
 
 
 async def test_sync_all_runs_every_connector(cursor_manager, raw_payload_writer, audit_writer) -> None:
@@ -188,6 +217,36 @@ async def test_sync_all_runs_every_connector(cursor_manager, raw_payload_writer,
 
     assert {r.source for r in results} == {SourceType.JIRA, SourceType.GITLAB}
     assert all(r.status == SyncStatus.SUCCESS for r in results)
+
+
+async def test_sync_all_keeps_other_results_when_one_source_raises(cursor_manager, raw_payload_writer, audit_writer) -> None:
+    # A fetch_scope failure is already caught inside sync_source and turned into a FAILED SyncResult, so to
+    # exercise sync_all's own safety net we need something that escapes sync_source entirely: the writer
+    # factory itself blowing up, which nothing inside sync_source catches.
+    calls = {"n": 0}
+
+    def writer_factory(_connector_activity_id, _audit, **_kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("writer backend unreachable")
+        return raw_payload_writer
+
+    service = SyncService(
+        connectors={
+            "jira": FakeConnector(SourceType.JIRA, [make_source_document()], scopes=["only"]),
+            "gitlab": FakeConnector(SourceType.GITLAB, [make_source_document(SourceType.GITLAB, "1!1")], scopes=["only"]),
+        },
+        cursor_manager=cursor_manager,
+        writer_factory=writer_factory,
+        audit_writer_factory=lambda _connector_activity_id: audit_writer,
+    )
+
+    results = await service.sync_all()
+
+    assert {r.status for r in results} == {SyncStatus.SUCCESS, SyncStatus.FAILED}
+    failed = next(r for r in results if r.status == SyncStatus.FAILED)
+    assert "writer backend unreachable" in failed.errors[0]
+    assert service.active_run("jira") is None and service.active_run("gitlab") is None
 
 
 def test_next_cursor_rules() -> None:

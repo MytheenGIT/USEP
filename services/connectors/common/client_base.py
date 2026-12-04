@@ -57,6 +57,13 @@ class PayloadTooLarge(Exception):
         self.limit = limit
 
 
+_DEFAULT_PORT = {"https": 443, "http": 80}
+
+
+class CrossHostLinkError(ValueError):
+    """A link in a response pointed at another host, so the request was not made."""
+
+
 class BaseAPIClient:
     """Thin async wrapper around httpx with shared error handling.
 
@@ -79,12 +86,23 @@ class BaseAPIClient:
         )
         self._runtime = runtime
 
+    def _refuse_other_host(self, url: str) -> None:
+        """A link inside a response (a ``next`` page, an attachment) may name any host. The credentials are sent only to
+        this source's own host: a link elsewhere is refused, so the token cannot be handed to whoever wrote the link."""
+        target = httpx.URL(url)
+        if not target.is_absolute_url:
+            return
+        base = self._client.base_url
+        if (target.scheme, target.host, target.port or _DEFAULT_PORT.get(target.scheme)) != (base.scheme, base.host, base.port or _DEFAULT_PORT.get(base.scheme)):
+            raise CrossHostLinkError(f"Refusing to send credentials to another host ({target.host})")
+
     async def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         """One call, with rate limiting and retries when a runtime is set.
 
         Raises ``httpx.HTTPStatusError`` for a final non-2xx answer (so callers can still look at
         the status), or the last transport error if the source never answered.
         """
+        self._refuse_other_host(path)
         runtime = self._runtime
         if runtime is None:
             response = await self._client.request(method, path, **kwargs)
@@ -147,6 +165,7 @@ class BaseAPIClient:
         httpx drops the Authorization header on cross-origin redirects, so a
         redirect to a media host does not receive the credentials.
         """
+        self._refuse_other_host(url)
         return await _download(self._client, url, max_bytes)
 
     async def aclose(self) -> None:

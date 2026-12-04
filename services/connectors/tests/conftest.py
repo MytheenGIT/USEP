@@ -110,8 +110,8 @@ def audit_writer() -> RecordingAuditWriter:
 
 @pytest.fixture(autouse=True)
 def _no_ingestion_settings_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A developer's real USEP_INGESTION_* variables must not change what the tests see."""
+    """A developer's real INGESTION_* variables must not change what the tests see."""
     import os
 
-    for name in [n for n in os.environ if n.startswith("USEP_INGESTION_")]:
+    for name in [n for n in os.environ if n.startswith("INGESTION_")]:
         monkeypatch.delenv(name)

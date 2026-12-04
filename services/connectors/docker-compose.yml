@@ -1,20 +1,20 @@
 # Local stack: Postgres for the indexes and the audit trail, and the ingestion service.
-# Raw objects land as encrypted files in ./output/raw (git-ignored) until USEP_INGESTION_RAW_STORE=s3 is set in .env.
-#   cp .env.example .env   # fill in the values, then:
-#   docker compose up --build
+# Raw objects land as encrypted files in ./output/raw (git-ignored) by default; set INGESTION_RAW_STORE=postgres
+# in .env to keep them in this Postgres instead (no S3 needed), or =s3 once a bucket is connected.
+#   docker compose up --build   # reads the values from .env in this folder
 services:
   postgres:
-    image: postgres:16
+    image: postgres:18
     environment:
       POSTGRES_USER: usep
       POSTGRES_PASSWORD: usep
-      POSTGRES_DB: usep_ingestion
+      POSTGRES_DB: usep
     ports:
       - "5432:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata18:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U usep -d usep_ingestion"]
+      test: ["CMD-SHELL", "pg_isready -U usep -d usep"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -27,8 +27,11 @@ services:
       - path: .env
         required: false
     environment:
-      USEP_INGESTION_DATABASE_URL: postgresql+asyncpg://usep:usep@postgres:5432/usep_ingestion
-      USEP_INGESTION_OUTPUT_DIR: /app/output
+      INGESTION_DATABASE_URL: postgresql+asyncpg://usep:usep@postgres:5432/usep
+      INGESTION_OUTPUT_DIR: /app/output
+      # Telemetry is off unless this is set. Docker Desktop reaches a host collector as host.docker.internal.
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      DEPLOY_ENV: ${DEPLOY_ENV:-poc}
     ports:
       - "8000:8000"
     volumes:
@@ -38,4 +41,5 @@ services:
         condition: service_healthy
 
 volumes:
+  pgdata18:
   pgdata:

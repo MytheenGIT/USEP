@@ -1,0 +1,46 @@
+# Local telemetry stack: OpenTelemetry collector -> S3 (a local S3 stand-in) and Prometheus.
+# Start:  docker compose -f platform-iac/profiles/observability-local/docker-compose.yml up -d
+# Services talk to each other on this compose network. Only the collector's OTLP ports and Prometheus
+# are published, and only on 127.0.0.1. The S3 stand-in is not published to the host.
+name: usep-observability-local
+
+services:
+  usep-local-s3:
+    image: python:3.12-slim
+    container_name: usep-local-s3   # the collector config points at this name
+    # Installs the stand-in's packages at start, then serves an in-memory S3 with the telemetry bucket.
+    command: ["sh", "-c", "pip install -q 'moto[server]>=5.0' boto3 pyyaml && python /app/tools/local_s3.py --host 0.0.0.0"]
+    volumes:
+      - ../../../observability/tools:/app/tools:ro
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=30d
+      - --web.enable-remote-write-receiver
+    volumes:
+      - ../../../observability/config/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    restart: unless-stopped
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.110.0
+    command: ["--config=/etc/otelcol/otel-collector.yaml"]
+    environment:
+      DEPLOY_ENV: poc
+      AWS_ACCESS_KEY_ID: test        # the local stand-in accepts any credentials
+      AWS_SECRET_ACCESS_KEY: test
+    volumes:
+      - ../../../observability/config/otel-collector.local.yaml:/etc/otelcol/otel-collector.yaml:ro
+    ports:
+      - "127.0.0.1:14317:4317"   # OTLP gRPC from services on this machine
+      - "127.0.0.1:14318:4318"   # OTLP HTTP
+    depends_on: [usep-local-s3, prometheus]
+    restart: unless-stopped
+
+volumes:
+  prometheus-data:

@@ -1,0 +1,33 @@
+# Local S3 for the raw store: Adobe S3Mock stands in for AWS S3 on your machine. Nothing here is sent to AWS.
+#   docker compose -f docker-compose.yml -f docker-compose.s3.yml up --build
+# Your .env stays as it is: the values below override it for this run only.
+services:
+  s3mock:
+    image: adobe/s3mock:latest
+    ports:
+      - "9090:9090"
+    volumes:
+      - s3data:/localstore
+
+  # S3Mock does not create buckets at start, so create the one the connectors use (409 if it already exists).
+  # Retries until S3Mock accepts connections.
+  s3init:
+    image: curlimages/curl:latest
+    command: ["-s", "--retry", "30", "--retry-connrefused", "--retry-delay", "1", "-X", "PUT", "http://s3mock:9090/usep-raw"]
+    depends_on:
+      - s3mock
+
+  connectors:
+    environment:
+      INGESTION_RAW_STORE: s3
+      INGESTION_S3_BUCKET: usep-raw
+      INGESTION_S3_REGION: us-east-1
+      AWS_ENDPOINT_URL_S3: http://s3mock:9090
+      AWS_ACCESS_KEY_ID: local
+      AWS_SECRET_ACCESS_KEY: local
+    depends_on:
+      s3init:
+        condition: service_completed_successfully
+
+volumes:
+  s3data:

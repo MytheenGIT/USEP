@@ -43,6 +43,9 @@ class GitHubFile(BaseModel):
     additions: int = 0
     deletions: int = 0
     patch: str = ""
+    content: str | None = None  # the whole file at the pull request's head
+    blob_sha: str | None = None  # the file's blob id: the same id always has the same content
+    content_skipped: str | None = None  # why there is no content: removed, binary, not-utf8, too-large, or an error
 
 
 class GitHubDocument(SourceDocument):

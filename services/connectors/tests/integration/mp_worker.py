@@ -14,8 +14,9 @@ from uuid import UUID
 from common.connector_base import ScopeFetch
 from common.source_document import SourceDocument, SourceType
 from db.base import create_engine, create_session_factory
-from db.ports_sql import SqlAuditWriter, SqlCursorStore, SqlQuarantine, SqlRawIndex
+from db.ports_sql import SqlAuditWriter, SqlCursorStore, SqlQuarantine
 from sync_service import SyncService
+
 from usep.adapters.local_files.object_store import FileObjectStore
 from usep.adapters.local_kek.key_store import LocalKeyEncryption
 from usep.core.clock import SystemClock
@@ -48,20 +49,20 @@ async def main() -> None:
     tenant = UUID(os.environ["TENANT"])
     engine = create_engine(os.environ["DATABASE_URL"])
     sf = create_session_factory(engine)
-    index, store = SqlRawIndex(sf), FileObjectStore(Path(os.environ["STORE_DIR"]))
+    store = FileObjectStore(Path(os.environ["STORE_DIR"]))
     keys = LocalKeyEncryption(base64.b64decode(os.environ["KEK_B64"]))
     quarantine = SqlQuarantine(sf)
     service = SyncService(
         connectors={"jira": Connector(int(os.environ["DOC_COUNT"]))},
         cursor_manager=CursorManager(SqlCursorStore(sf, tenant), overlap_seconds=0),
-        writer_factory=lambda run_id, audit: RawPayloadWriter(
-            index, store, keys, _Log(), quarantine, audit, SystemClock(), tenant, run_id
+        writer_factory=lambda connector_activity_id, audit, **_kw: RawPayloadWriter(
+            store, keys, _Log(), quarantine, audit, SystemClock(), tenant, connector_activity_id
         ),
-        audit_writer_factory=lambda run_id: SqlAuditWriter(sf, tenant, run_id, "mp"),
+        audit_writer_factory=lambda connector_activity_id: SqlAuditWriter(sf, tenant, connector_activity_id, "mp"),
     )
     result = await service.sync_source("jira")
     await engine.dispose()
-    print(json.dumps({"run_id": result.run_id, "status": result.status.value, "documents": result.documents_count, "errors": result.errors}))
+    print(json.dumps({"connector_activity_id": result.connector_activity_id, "status": result.status.value, "documents": result.documents_count, "errors": result.errors}))
 
 
 class _Log:

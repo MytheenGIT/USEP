@@ -9,6 +9,7 @@ are proposals; inferred ones carry a confidence below 1 so the UI marks them.
 from __future__ import annotations
 
 import re
+from html.parser import HTMLParser
 from typing import Any
 
 from common.source_document import SourceDocument
@@ -27,6 +28,34 @@ def _issue_type(doc: SourceDocument) -> str:
     return str(issuetype.get("name") or "Issue")
 
 
+_BLOCK_TAGS = frozenset({"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "table", "ul", "ol"})
+
+
+class _Text(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+
+    def handle_data(self, data: str) -> None:
+        self.parts.append(data)
+
+    def handle_starttag(self, tag: str, attrs: list) -> None:
+        if tag in _BLOCK_TAGS:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in _BLOCK_TAGS:
+            self.parts.append("\n")
+
+
+def _plain_text(storage: str) -> str:
+    """Confluence storage format (HTML-like) as readable text: tags dropped, whitespace kept only between words."""
+    parser = _Text()
+    parser.feed(storage or "")
+    lines = (re.sub(r"[ \t]+", " ", line).strip() for line in "".join(parser.parts).split("\n"))
+    return "\n".join(line for line in lines if line)
+
+
 def _text(doc: Any) -> str:
     """Everything in a code change that may name a Jira issue: title, description and commit messages."""
     parts = [doc.title or "", getattr(doc, "description", None) or "", getattr(doc, "message", None) or ""]
@@ -39,6 +68,44 @@ CHANGE_NUMBER = re.compile(r"\bCHG\d{4,}\b")
 
 def _record_text(doc: Any) -> str:
     return "\n".join([doc.title or "", getattr(doc, "description", None) or ""])
+
+
+def _iso(value: Any) -> str | None:
+    return value.isoformat() if hasattr(value, "isoformat") else (str(value) if value is not None else None)
+
+
+def _change_detail(doc: Any) -> dict[str, Any]:
+    """Commits, conversation comments, reviews and review comments of a code change, as plain values for the node."""
+    return {
+        "commits": [
+            {"sha": c.sha, "author": c.author, "date": _iso(c.authored_at), "message": c.message, "url": c.url}
+            for c in getattr(doc, "commits", [])
+        ],
+        "comments": [
+            {"author": c.author, "date": _iso(c.created_at), "kind": c.kind, "path": c.path, "body": c.body}
+            for c in getattr(doc, "comments", [])
+        ],
+        "reviews": [
+            {"reviewer": r.reviewer, "state": r.state, "date": _iso(r.submitted_at), "body": r.body}
+            for r in getattr(doc, "reviews", [])
+        ],
+    }
+
+
+def _file_changes(doc: Any) -> list[dict[str, Any]]:
+    """Every changed file with its diff and, where the connector fetched it, the whole file."""
+    if doc.source.value == "github":
+        return [
+            {"path": f.filename, "status": f.status, "additions": f.additions, "deletions": f.deletions,
+             "patch": f.patch, "blob_sha": f.blob_sha, "has_content": f.content is not None,
+             "content_chars": len(f.content) if f.content is not None else None, "content_skipped": f.content_skipped}
+            for f in getattr(doc, "files", [])
+        ]
+    return [
+        {"path": d.new_path, "status": "deleted" if d.deleted_file else "added" if d.new_file else "renamed" if d.renamed_file else "modified",
+         "additions": None, "deletions": None, "patch": d.diff, "has_content": False, "content_skipped": "not fetched for GitLab yet"}
+        for d in getattr(doc, "diffs", [])
+    ]
 
 
 def build_graph(configuration_id: str, documents: list[SourceDocument]) -> Graph:
@@ -60,7 +127,10 @@ def build_graph(configuration_id: str, documents: list[SourceDocument]) -> Graph
             concept="Incident" if is_bug else "Requirement",
             name=f"{doc.source_object_id} {doc.title}".strip(),
             labels=[issue_type],
-            properties={"status": getattr(doc, "status", ""), "priority": getattr(doc, "priority", None), "url": doc.source_url},
+            properties={
+                "status": getattr(doc, "status", ""), "priority": getattr(doc, "priority", None), "url": doc.source_url,
+                "description": getattr(doc, "description", None) or "",
+            },
             source_system="jira",
             source_id=doc.source_object_id,
             confidence=INFERRED_CONFIDENCE if is_bug else None,
@@ -79,9 +149,19 @@ def build_graph(configuration_id: str, documents: list[SourceDocument]) -> Graph
             ref = doc.source_object_id if doc.source_type != "commit" else doc.source_object_id.split("@")[0] + "@" + doc.source_object_id.split("@")[-1][:8]
             nodes[node_id] = GraphNode(
                 id=node_id, concept="Change", name=f"{label} {ref} {doc.title}".strip(), labels=[kind],
-                properties={"state": getattr(doc, "state", ""), "url": doc.source_url}, source_system=source,
+                properties={"state": getattr(doc, "state", ""), "url": doc.source_url, "description": getattr(doc, "description", None) or "",
+                            **_change_detail(doc)},
+                source_system=source,
                 source_id=doc.source_object_id, ontology_version=ONTOLOGY_VERSION,
             )
+            for change in _file_changes(doc):
+                file_id = f"{node_id}#file:{change['path']}"
+                nodes[file_id] = GraphNode(
+                    id=file_id, concept="CodeFile", name=change["path"], labels=[change["status"]],
+                    properties={k: v for k, v in change.items() if k != "path"} | {"url": doc.source_url},
+                    source_system=source, source_id=doc.source_object_id, ontology_version=ONTOLOGY_VERSION,
+                )
+                add_edge(node_id, file_id, "changes", 1.0, doc.source_url, source)
             for key in sorted(set(JIRA_KEY_IN_TEXT.findall(_text(doc)))):
                 target = f"jira:{key}"
                 if target in nodes and nodes[target].concept == "Requirement":
@@ -90,7 +170,7 @@ def build_graph(configuration_id: str, documents: list[SourceDocument]) -> Graph
             node_id = f"confluence:{doc.source_object_id}"
             nodes[node_id] = GraphNode(
                 id=node_id, concept="Decision", name=doc.title, labels=["adr"],
-                properties={"space": getattr(doc, "space_key", ""), "url": doc.source_url},
+                properties={"space": getattr(doc, "space_key", ""), "url": doc.source_url, "content": _plain_text(getattr(doc, "content", ""))},
                 source_system="confluence", source_id=doc.source_object_id, confidence=INFERRED_CONFIDENCE,
                 ontology_version=ONTOLOGY_VERSION,
             )

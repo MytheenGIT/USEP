@@ -5,9 +5,8 @@ import re
 from typing import Annotated, ClassVar, Literal
 from uuid import UUID
 
-from pydantic import BeforeValidator, Field, field_validator
-from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
-
+from apscheduler.triggers.cron import CronTrigger
+from common.infisical import load_settings_into_environ
 from common.scopes import (
     confluence_scope_problem,
     github_scope_problem,
@@ -16,7 +15,8 @@ from common.scopes import (
     servicenow_table_problem,
     valid_project_key,
 )
-
+from pydantic import BeforeValidator, Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 APP_VERSION = "0.1.0"
 
@@ -69,7 +69,7 @@ class _Source(BaseSettings):
 
 
 class AdoSettings(_Source):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_ADO_")
+    model_config = SettingsConfigDict(env_prefix="INGESTION_ADO_", env_ignore_empty=True)
     _fields: ClassVar[tuple[str, ...]] = ("pat", "project_names")
 
     base_url: str = ""  # e.g., https://dev.azure.com/myorganization
@@ -85,7 +85,7 @@ class AdoSettings(_Source):
 
 
 class JiraSettings(_Source):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_JIRA_")
+    model_config = SettingsConfigDict(env_prefix="INGESTION_JIRA_", env_ignore_empty=True)
     _fields: ClassVar[tuple[str, ...]] = ("email", "api_token", "jql", "jql_queries", "project_keys")
 
     base_url: str = ""
@@ -116,7 +116,7 @@ class JiraSettings(_Source):
 
 
 class GitLabSettings(_Source):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_GITLAB_")
+    model_config = SettingsConfigDict(env_prefix="INGESTION_GITLAB_", env_ignore_empty=True)
     _fields: ClassVar[tuple[str, ...]] = ("private_token", "project_ids", "all_member_projects")
 
     base_url: str = "https://gitlab.com"
@@ -130,6 +130,8 @@ class GitLabSettings(_Source):
     page_size: int = 50
     # Requests per second this service allows itself against the source (conservative; check the vendor limit).
     requests_per_second: float = 10.0
+    # The "Secret token" given to the GitLab webhook (POST /webhooks/gitlab). Empty: the webhook answers 503.
+    webhook_secret: str = ""
 
     def _check(self) -> list[str]:
         out = self._required("base_url", "private_token")
@@ -139,10 +141,13 @@ class GitLabSettings(_Source):
             out.append(f"give {self._env('project_ids')} or set {self._env('all_member_projects')}=true")
         out += [f"{self._env('project_ids')}: {p}" for s in self.project_ids if (p := gitlab_scope_problem(s))]
         return out
+    # Whole-repository snapshot: the default branch's files, one raw object per file (see GitHubSettings).
+    snapshot_enabled: bool = True
+    snapshot_max_file_bytes: int = 10 * 1024**3
 
 
 class ConfluenceSettings(_Source):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_CONFLUENCE_")
+    model_config = SettingsConfigDict(env_prefix="INGESTION_CONFLUENCE_", env_ignore_empty=True)
     _fields: ClassVar[tuple[str, ...]] = ("email", "api_token", "space_keys")
 
     base_url: str = ""
@@ -165,7 +170,7 @@ class ConfluenceSettings(_Source):
 
 
 class GitHubSettings(_Source):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_GITHUB_")
+    model_config = SettingsConfigDict(env_prefix="INGESTION_GITHUB_", env_ignore_empty=True)
     _fields: ClassVar[tuple[str, ...]] = ("token", "repositories", "all_member_projects")
 
     # https://api.github.com, or https://<host>/api/v3 for GitHub Enterprise.
@@ -179,6 +184,10 @@ class GitHubSettings(_Source):
     max_member_projects: int = 500
     page_size: int = 50
     requests_per_second: float = 10.0
+    # Whole-repository snapshot: the default branch's files, one raw object per file. A file over this many bytes
+    # is skipped and recorded. Binary files are always skipped.
+    snapshot_enabled: bool = True
+    snapshot_max_file_bytes: int = 10 * 1024**3
 
     def _check(self) -> list[str]:
         out = self._required("base_url", "token")
@@ -191,7 +200,7 @@ class GitHubSettings(_Source):
 
 
 class ServiceNowSettings(_Source):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_SERVICENOW_")
+    model_config = SettingsConfigDict(env_prefix="INGESTION_SERVICENOW_", env_ignore_empty=True)
     _fields: ClassVar[tuple[str, ...]] = ("username", "password", "tables")
 
     base_url: str = ""  # https://<instance>.service-now.com
@@ -213,7 +222,7 @@ class ServiceNowSettings(_Source):
 
 
 class FigmaSettings(_Source):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_FIGMA_")
+    model_config = SettingsConfigDict(env_prefix="INGESTION_FIGMA_", env_ignore_empty=True)
     _fields: ClassVar[tuple[str, ...]] = ("access_token", "file_keys")
 
     base_url: str = "https://api.figma.com"
@@ -233,7 +242,11 @@ class FigmaSettings(_Source):
 
 
 class SchedulerSettings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_SCHEDULER_")
+    # No env_ignore_empty here, unlike the source settings below: a blank ``jira_cron``/``confluence_cron`` is a
+    # real, intentional value ("use the interval instead"), and that flag would silently replace it with the
+    # field's default cron string instead. ``enabled`` and the interval fields keep the ordinary crash-on-blank
+    # behavior as a tradeoff for that.
+    model_config = SettingsConfigDict(env_prefix="INGESTION_SCHEDULER_")
 
     enabled: bool = True
     jira_interval_minutes: int = 30
@@ -242,7 +255,9 @@ class SchedulerSettings(BaseSettings):
     figma_interval_minutes: int = 60
     github_interval_minutes: int = 30
     servicenow_interval_minutes: int = 30
-    ado_interval_minutes: int = 30
+    # Jira and Confluence run on a cron schedule (5 fields, UTC) instead of an interval. Empty means use the interval.
+    jira_cron: str = "*/30 * * * *"
+    confluence_cron: str = "0 * * * *"
     # Optional per-scope override: {"<source>:<scope>": minutes}, e.g. {"jira:project = ABC": 10}.
     scope_interval_minutes: dict[str, int] = Field(default_factory=dict)
     # Random delay added to each run so per-scope jobs don't all hit a source at once.
@@ -250,11 +265,19 @@ class SchedulerSettings(BaseSettings):
     # How often to look again for scopes that appear on their own (GitLab repositories the token's user joins).
     scope_refresh_minutes: int = 60
 
+    @field_validator("jira_cron", "confluence_cron")
+    @classmethod
+    def _valid_cron(cls, value: str) -> str:
+        value = value.strip()
+        if value:
+            CronTrigger.from_crontab(value, timezone="UTC")  # raises ValueError with a clear message: fail at start, not at 3am
+        return value
+
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_", extra="ignore")
+    model_config = SettingsConfigDict(env_prefix="INGESTION_", extra="ignore", env_ignore_empty=True)
 
-    database_url: str = "postgresql+asyncpg://usep:usep@localhost:5432/usep_ingestion"
+    database_url: str = "postgresql+asyncpg://usep:usep@localhost:5432/usep"
     log_level: str = "INFO"
     output_dir: str = "output"
     # For checking while S3 is not connected: also write every run, with its documents, as readable JSON under
@@ -289,7 +312,7 @@ class Settings(BaseSettings):
     raw_store: Literal["file", "s3"] = "file"
     raw_store_dir: str = ""  # default: <output_dir>/raw
     # Where the audit trail lands: ``file`` (JSON lines under ``audit_dir``, kept in the repo's output folder for now),
-    # ``postgres`` (the append-only audit_event table) or ``s3`` (one object per event, needs the s3 settings below).
+    # ``postgres`` (the append-only audit_log table) or ``s3`` (one object per event, needs the s3 settings below).
     audit_store: Literal["file", "postgres", "s3"] = "file"
     audit_dir: str = ""  # default: <output_dir>/audit
     # Used when raw_store is ``s3`` (boto3 finds credentials the usual way: environment or role).
@@ -324,6 +347,13 @@ class Settings(BaseSettings):
 
 SOURCES = ("ado", "jira", "confluence", "gitlab", "github", "servicenow", "figma")
 
+# Fields that hold a credential. Never written to the database or a log (HLD: no secrets in stored data).
+SECRET_FIELDS = frozenset({"pat", "token", "api_token", "private_token", "access_token", "password", "webhook_secret", "ssh_key"})
+
+
+def public_settings(source: BaseSettings) -> dict:
+    return source.model_dump(mode="json", exclude=SECRET_FIELDS)
+
 
 def source_problems(settings: Settings) -> dict[str, list[str]]:
     """What is missing or wrong for each source the admin selected. A source nobody selected is never listed."""
@@ -335,8 +365,5 @@ def enabled_sources(settings: Settings) -> list[str]:
 
 
 def get_settings() -> Settings:
-    import os
-
-    import sources_file
-    settings = Settings()
-    return sources_file.apply(settings, sources_file.load(os.environ.get("USEP_SOURCES_FILE", "config/sources.yaml")))
+    load_settings_into_environ()  # fills in INGESTION_* from the vault when it is configured; otherwise nothing
+    return Settings()

@@ -97,17 +97,18 @@ The graph page is lazy-loaded so Cytoscape stays out of the first bundle. To add
 | `GET /api/connector-defaults` | per connector: server base URL, whether the server holds credentials, `blocked_reason` (Figma until the DPIA is signed off), and `ssh_available` (GitHub and GitLab: whether the server can read over SSH) |
 | `POST /api/connectors/{jira,confluence,gitlab,github,servicenow,figma}/test` | `{ok, message}` or 422 with field errors. The form calls it by itself when a configuration is created |
 | `POST /api/connectors/{github,gitlab}/repositories` | `{repositories: [{path, name, visibility}], truncated}`: what the token can reach, for choosing from; 422 with a message if it cannot be listed |
-| `GET /api/configurations`, `GET /api/configurations/{id}` | `Configuration` with `connectors` summary and `sources[]` |
+| `GET /api/configurations`, `GET /api/configurations/{id}` | `Configuration` with `connectors` summary and `sources[]`. Each connector summary carries `first_read_at` and `last_read_at` (UTC ISO 8601, empty until a read succeeds; the detail page shows them, the first read sets both, a refetch by hand or a scheduled one moves the last). When automatic updates are off (`GET /api/settings/scheduler`), the configurations list and the detail page show a banner naming the most overdue enabled connector's last read, so the admin notices instead of assuming it is current |
 | `POST /api/configurations/{id}/connectors` | body `{connectors: {...}}` with only the new connectors; returns the configuration as `processing`. 422 if one is already in it, 409 if it is not ready |
 | `POST /api/configurations` | body `{name, connectors: {jira?, confluence?, gitlab?, figma?}}`, each used connector with `enabled: true` (Jira: `project_keys`, `jql_queries`. GitLab: `project_paths`, `all_member_projects`, `auth_method`, `ssh_key`. GitHub: `repositories`, same options. ServiceNow: `email` is the username, `api_token` the password, `tables`, `encoded_query`); 201 or 422 with `fields` keyed `name`, `connectors`, `<connector>.<field>` |
 | `GET /api/configurations/{id}/graph` | graph; 409 until `status` is `ready` |
+| `GET /api/settings/scheduler`, `PUT /api/settings/scheduler` | `{enabled, cron: {<connector>: "<5-field cron>"}}`, one row per tenant in Postgres; 422 with `fields` keyed `cron.<connector>` for a bad expression. The service applies it at once and again after a restart: at each time every ready configuration is refetched for that connector, reading only what changed |
 
 The connector fields and the rules for secrets and typed hosts are in `services/connectors/README.md`. `status`: `submitted | processing | ready | failed`. `ready` means every connector that was switched on was read; a failed selected source makes the configuration `failed` with no graph. A connector that was not switched on is not part of the configuration.
 Errors: `{code, message, trace_id, fields?}`.
 
 ## Security notes
 - The token is kept in memory only (a reload signs out). Only the theme choice is stored in the browser. The API enforces auth, tenant isolation and URL validation; the UI checks (https only, no credentials in URLs, length limits) are for feedback, not control.
-- Tokens typed into the form are write-only: sent over the API for one run, never stored, returned or logged; the form is cleared after submit. The server guards typed hosts (https only, no private addresses unless allowed).
+- Tokens typed into the form are write-only: sent over the API, never returned or logged, and held only in memory for the run unless the server's secrets vault is on (then they are kept there, so Refetch works without typing them again); the form is cleared after submit. The server guards typed hosts (https only, no private addresses unless allowed).
 - Real login should be OIDC/SSO; the mock credentials must never be reused.
 
 ## Open points

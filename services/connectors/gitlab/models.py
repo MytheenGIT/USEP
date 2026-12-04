@@ -3,9 +3,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel
-
 from common.source_document import SourceDocument
+from pydantic import BaseModel
 
 
 class GitLabCommit(BaseModel):

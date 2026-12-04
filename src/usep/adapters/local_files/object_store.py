@@ -47,6 +47,18 @@ class FileObjectStore:
     async def exists(self, key: str) -> bool:
         return await asyncio.to_thread(self._path(key).is_file)
 
+    async def list_keys(self, prefix: str) -> list[str]:
+        def _list() -> list[str]:
+            base = self._path(prefix.rstrip("/")) if prefix.strip("/") else self._root
+            if not base.is_dir():
+                return []
+            return sorted(p.relative_to(self._root).as_posix() for p in base.rglob("*") if p.is_file() and not p.name.startswith(".part-"))
+
+        return await asyncio.to_thread(_list)
+
+    async def delete(self, key: str) -> None:
+        await asyncio.to_thread(self._path(key).unlink, True)
+
     async def check(self) -> list[str]:
         """Fail fast if the folder cannot be written."""
 

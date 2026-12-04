@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { sourceLabel, timeAgo, plural } from "./format";
+import { ConnectorSummary } from "../api/types";
+import { oldestLastRead, sourceLabel, timeAgo } from "./format";
+
+const summary = (over: Partial<ConnectorSummary> = {}): ConnectorSummary => ({
+  enabled: true, targets: [], jql_queries: [], all_member_projects: false, auth_method: "token", encoded_query: "", credentials: "none", ...over,
+});
 
 describe("format", () => {
   it("describes elapsed time", () => {
@@ -13,6 +18,17 @@ describe("format", () => {
     expect(sourceLabel("jira")).toBe("Jira");
     expect(sourceLabel("other")).toBe("other");
     expect(sourceLabel("gitlab")).toBe("GitLab");
+  });
+  it("finds the most overdue enabled connector's last read", () => {
+    expect(oldestLastRead({
+      jira: summary({ last_read_at: "2026-11-20T00:00:00Z" }),
+      github: summary({ last_read_at: "2026-11-25T00:00:00Z" }),
+      figma: summary({ enabled: false, last_read_at: "2026-01-01T00:00:00Z" }), // not enabled: ignored
+    })).toBe("2026-11-20T00:00:00Z");
+  });
+  it("is unknown when nothing is enabled, or an enabled connector has never been read", () => {
+    expect(oldestLastRead({ jira: summary({ enabled: false }) })).toBeNull();
+    expect(oldestLastRead({ jira: summary({ last_read_at: "2026-11-20T00:00:00Z" }), github: summary({ last_read_at: null }) })).toBeNull();
   });
 });
 

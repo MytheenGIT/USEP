@@ -15,6 +15,8 @@ dependencies = [
   "uuid6>=2024.7.10",
   "structlog>=24.4",
   "opentelemetry-api>=1.27",
+  "opentelemetry-sdk>=1.27",
+  "opentelemetry-exporter-otlp-proto-grpc>=1.27",
 ]
 
 [project.optional-dependencies]
@@ -46,7 +48,7 @@ packages = ["src/usep"]
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-pythonpath = [".", "src"]
+pythonpath = [".", "services/connectors"]
 markers = [
   "integration: needs Postgres / S3-fake / event-bus-fake services (docker compose)",
 ]
@@ -56,7 +58,7 @@ addopts = "-q"
 source = [
   "usep.ingestion.domain",
   "usep.ingestion.runtime",
-  "usep.ingestion.sensitive",
+  "usep.sensitive",
   "usep.ingestion.cursor",
   "usep.ingestion.raw",
 ]
@@ -98,6 +100,7 @@ module = [
   "usep.ingestion.domain.*",
   "usep.ingestion.ports.*",
   "usep.ingestion.runtime.*",
+  "usep.sensitive.*",
   "usep.ingestion.sensitive.*",
 ]
 strict = true
@@ -119,7 +122,7 @@ source_modules = [
   "usep.ingestion.domain",
   "usep.ingestion.ports",
   "usep.ingestion.runtime",
-  "usep.ingestion.sensitive",
+  "usep.sensitive",
   "usep.ingestion.cursor",
   "usep.ingestion.raw",
   "usep.ingestion.pipeline",

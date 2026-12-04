@@ -18,7 +18,7 @@ export function ProfilePage({ theme, onTheme }: { theme: ThemeChoice; onTheme: (
         </div>
         <dl className="profile-facts">
           <div><dt>Session</dt><dd>Kept in this browser tab's memory only. Reloading the page, or signing out, ends it.</dd></div>
-          <div><dt>Credentials you typed</dt><dd>Tokens and keys go to the server for one run and are never stored or shown again.</dd></div>
+          <div><dt>Credentials you typed</dt><dd>Tokens and keys go to the server and are never shown again. They are kept only if the secrets vault is on; otherwise they are dropped after the run.</dd></div>
         </dl>
         <div className="field">
           <span className="field-title">Appearance</span>

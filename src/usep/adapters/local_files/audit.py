@@ -1,6 +1,6 @@
 """`AuditPort` into JSON-lines files, for keeping and checking the audit trail in the repo before S3 or Postgres is chosen.
 
-One file per trace: ``console.jsonl`` for what admins and the API do, ``runs/<run_id>.jsonl`` for each ingestion run.
+One file per trace: ``console.jsonl`` for what admins and the API do, ``runs/<connector_activity_id>.jsonl`` for each ingestion run.
 Records are only ever appended, one line each, and hash-chained (see ``usep.ingestion.audit_chain``).
 """
 

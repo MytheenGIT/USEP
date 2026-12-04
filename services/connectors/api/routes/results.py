@@ -15,19 +15,21 @@ from typing import Any
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
-from api.deps import get_output_dir
+from api.deps import get_output_dir, get_sync_service
 from common.json_file_sink import SUMMARY_FIELDS, SUMMARY_SUFFIX
+from sync_service import SyncService
 
 logger = structlog.get_logger(__name__)
 
 router = APIRouter(prefix="/results", tags=["results"])
 
-KNOWN_SOURCES = {"jira", "gitlab", "confluence", "figma", "github", "servicenow"}
 _RUN_ID = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
-def _check_source(source: str) -> None:
-    if source not in KNOWN_SOURCES:
+def _check_source(source: str, sync_service: SyncService) -> None:
+    # Derived from the live connector registry, not a hand-kept list: a new connector is readable here the
+    # moment it is wired into the container, with nothing to forget to update.
+    if source not in sync_service.available_sources:
         raise HTTPException(status_code=404, detail=f"Unknown source '{source}'")
 
 
@@ -63,13 +65,14 @@ def list_runs(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     output_dir: Path = Depends(get_output_dir),
+    sync_service: SyncService = Depends(get_sync_service),
 ) -> list[dict[str, Any]]:
     """Run summaries for a source, newest ``started_at`` first. Documents are not included.
 
     Paginated with ``limit`` and ``offset``; the ``X-Total-Count`` header has
     the number of readable runs. Corrupt or partial run files are skipped.
     """
-    _check_source(source)
+    _check_source(source, sync_service)
     directory = output_dir / source
     if not directory.is_dir():
         response.headers["X-Total-Count"] = "0"
@@ -84,9 +87,11 @@ def list_runs(
 
 
 @router.get("/{source}/{run_id}")
-def get_run(source: str, run_id: str, output_dir: Path = Depends(get_output_dir)) -> dict[str, Any]:
+def get_run(
+    source: str, run_id: str, output_dir: Path = Depends(get_output_dir), sync_service: SyncService = Depends(get_sync_service)
+) -> dict[str, Any]:
     """Full saved result for one run, including every document."""
-    _check_source(source)
+    _check_source(source, sync_service)
     not_found = HTTPException(status_code=404, detail=f"Run '{run_id}' not found for source '{source}'")
     if not _RUN_ID.fullmatch(run_id):
         raise not_found

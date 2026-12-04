@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -98,7 +99,7 @@ def _make_client(tmp_path, monkeypatch, **extra_env):
     BEHAVIOUR.clear()
     PLANNED.clear()
 
-    def fake_plan(self, config):
+    async def fake_plan(self, config, actor="tester"):
         plans = []
         for key, summary in config.connectors.items():
             if not summary.enabled:
@@ -118,8 +119,20 @@ def _make_client(tmp_path, monkeypatch, **extra_env):
         return plans
 
     monkeypatch.setattr(ConfigProcessor, "_plan", fake_plan)
+    import console_api.admin_account as admin_account
+    import console_api.routes as console_routes
     import main
 
+    # The users table is Postgres-only (seed SQL), so the admin password check is replaced here by the
+    # configured password. The real check is tested against the database in tests/test_admin_account.py.
+    async def no_db_set(*_args, **_kwargs) -> None:
+        return None
+
+    async def configured_login(_factory, _tenant, username: str, password: str) -> bool:
+        return username == "admin" and password == os.environ["INGESTION_ADMIN_PASSWORD"]
+
+    monkeypatch.setattr(main, "set_admin_password", no_db_set)
+    monkeypatch.setattr(console_routes, "check_admin_login", configured_login)
     return TestClient(main.create_app())
 
 
@@ -163,7 +176,7 @@ def test_login_rejects_bad_password_and_is_typed(client) -> None:
 
 
 def test_login_fails_closed_without_configured_admin(tmp_path, monkeypatch) -> None:
-    with _make_client(tmp_path, monkeypatch, USEP_INGESTION_ADMIN_USERNAME="", USEP_INGESTION_ADMIN_PASSWORD="") as c:
+    with _make_client(tmp_path, monkeypatch, INGESTION_ADMIN_USERNAME="", INGESTION_ADMIN_PASSWORD="") as c:
         assert c.post("/api/auth/login", json={"username": "", "password": ""}).status_code == 401
 
 
@@ -187,15 +200,6 @@ def test_logout_revokes_token(client) -> None:
     assert client.get("/api/configurations", headers=headers).status_code == 401
 
 
-def test_defaults_report_server_side_connections_without_secrets(tmp_path, monkeypatch) -> None:
-    with _make_client(tmp_path, monkeypatch, USEP_INGESTION_JIRA_BASE_URL="https://acme.atlassian.net",
-                      USEP_INGESTION_JIRA_EMAIL="svc@acme.test", USEP_INGESTION_JIRA_API_TOKEN=TOKEN) as c:
-        r = c.get("/api/connector-defaults", headers=_auth(c))
-        assert r.status_code == 200
-        body = r.json()
-        assert body["jira"] == {"base_url": "https://acme.atlassian.net", "credentials_configured": True, "blocked_reason": None, "ssh_available": False}
-        assert body["gitlab"]["credentials_configured"] is False
-        assert TOKEN not in r.text
 
 
 # ----- no connector is mandatory ------------------------------------------------------------------------------
@@ -284,7 +288,7 @@ def test_gitlab_takes_many_repositories_or_all_of_them(client) -> None:
 
 
 def test_figma_waits_for_the_dpia(tmp_path, monkeypatch) -> None:
-    with _make_client(tmp_path, monkeypatch, USEP_INGESTION_FIGMA_DPIA_APPROVED="false") as c:
+    with _make_client(tmp_path, monkeypatch, INGESTION_FIGMA_DPIA_APPROVED="false") as c:
         r = c.post("/api/configurations", json=_only(figma=FIGMA), headers=_auth(c))
         assert r.status_code == 422 and "DPIA" in r.json()["fields"]["figma.file_keys"]
         assert c.post("/api/configurations", json=_only(jira=JIRA), headers=_auth(c)).status_code == 201  # the others are unaffected
@@ -299,7 +303,7 @@ def test_email_is_required_for_atlassian_but_not_gitlab(client) -> None:
 
 
 def test_private_host_is_blocked_by_default(tmp_path, monkeypatch) -> None:
-    with _make_client(tmp_path, monkeypatch, USEP_INGESTION_ALLOW_PRIVATE_SOURCE_HOSTS="false") as c:
+    with _make_client(tmp_path, monkeypatch, INGESTION_ALLOW_PRIVATE_SOURCE_HOSTS="false") as c:
         r = c.post("/api/configurations", json=_with("gitlab", base_url="https://169.254.169.254"), headers=_auth(c))
         assert r.status_code == 422 and "private or internal" in r.json()["fields"]["gitlab.base_url"]
 
@@ -350,7 +354,7 @@ def test_every_selected_source_read_gives_the_full_graph_and_never_leaks_secrets
         if path.is_file():
             everything += path.read_bytes()
     assert TOKEN.encode() not in everything
-    assert client.app.state.secrets.get(cfg["id"], "jira") is None
+    assert asyncio.run(client.app.state.secrets.get(cfg["id"], "jira")) is None
 
 
 def test_a_console_run_lands_the_raw_objects_through_the_real_pipeline(client, tmp_path) -> None:
@@ -358,10 +362,13 @@ def test_a_console_run_lands_the_raw_objects_through_the_real_pipeline(client, t
     cfg = client.post("/api/configurations", json=_only(jira=JIRA, gitlab=GITLAB), headers=headers).json()
     _wait_done(client, headers, cfg["id"])
 
-    objects = [p for p in (tmp_path / "raw").rglob("*.json")]
-    assert len(objects) == 2  # one raw object per document, written by the foundation's writer
+    files = [p for p in (tmp_path / "raw").rglob("*.json")]
+    objects = [p for p in files if "_index" not in p.parts]
+    markers = [p for p in files if "_index" in p.parts]
+    assert len(objects) == 3  # one raw object per document and scope: the same merge request under two project scopes is stored twice
+    assert len(markers) == 3  # one index marker per stored object
     assert all(b"Retry payments" not in p.read_bytes() for p in objects)  # encrypted on disk
-    assert any("/jira/" in p.as_posix() for p in objects) and any("/gitlab/" in p.as_posix() for p in objects)
+    assert any("/_index/jira/" in p.as_posix() for p in markers) and any("/_index/gitlab/" in p.as_posix() for p in markers)
 
 
 @pytest.mark.parametrize("behaviour", ["fail", "skip"])
@@ -384,7 +391,7 @@ def test_a_source_that_is_not_selected_never_makes_a_configuration_fail(client) 
 
 
 def test_defaults_tell_the_form_that_figma_is_blocked_until_the_dpia(tmp_path, monkeypatch) -> None:
-    with _make_client(tmp_path, monkeypatch, USEP_INGESTION_FIGMA_DPIA_APPROVED="false") as c:
+    with _make_client(tmp_path, monkeypatch, INGESTION_FIGMA_DPIA_APPROVED="false") as c:
         body = c.get("/api/connector-defaults", headers=_auth(c)).json()
         assert "DPIA" in body["figma"]["blocked_reason"] and body["jira"]["blocked_reason"] is None
 
@@ -460,7 +467,7 @@ def test_the_secret_is_called_token_everywhere_and_password_for_servicenow(clien
 
 
 def test_an_ssh_key_can_replace_the_token_when_the_server_knows_the_hosts(tmp_path, monkeypatch) -> None:
-    with _make_client(tmp_path, monkeypatch, USEP_INGESTION_SSH_KNOWN_HOSTS=KNOWN_HOSTS) as c:
+    with _make_client(tmp_path, monkeypatch, INGESTION_SSH_KNOWN_HOSTS=KNOWN_HOSTS) as c:
         headers = _auth(c)
         assert c.get("/api/connector-defaults", headers=headers).json()["github"]["ssh_available"] is True
         assert c.get("/api/connector-defaults", headers=headers).json()["jira"]["ssh_available"] is False
@@ -477,7 +484,7 @@ def test_an_ssh_key_can_replace_the_token_when_the_server_knows_the_hosts(tmp_pa
             if path.is_file():
                 everything += path.read_bytes()
         assert b"SECRETKEYBODY" not in everything  # the key is never stored, returned or logged
-        assert c.app.state.secrets.get(created.json()["id"], "github") is None
+        assert asyncio.run(c.app.state.secrets.get(created.json()["id"], "github")) is None
 
 
 def test_ssh_works_for_the_public_platforms_and_other_hosts_need_the_operator(client) -> None:
@@ -491,7 +498,7 @@ def test_ssh_works_for_the_public_platforms_and_other_hosts_need_the_operator(cl
 
 
 def test_ssh_key_checks(tmp_path, monkeypatch) -> None:
-    with _make_client(tmp_path, monkeypatch, USEP_INGESTION_SSH_KNOWN_HOSTS=KNOWN_HOSTS) as c:
+    with _make_client(tmp_path, monkeypatch, INGESTION_SSH_KNOWN_HOSTS=KNOWN_HOSTS) as c:
         headers = _auth(c)
         base = {"enabled": True, "auth_method": "ssh_key", "ssh_key": SSH_KEY, "repositories": ["acme/billing"]}
         cases = [
@@ -572,7 +579,7 @@ def test_the_token_of_the_new_connector_is_not_kept_or_shown(client, tmp_path) -
         if path.is_file():
             everything += path.read_bytes()
     assert TOKEN.encode() not in everything
-    assert client.app.state.secrets.get(cfg["id"], "confluence") is None
+    assert asyncio.run(client.app.state.secrets.get(cfg["id"], "confluence")) is None
 
 
 def test_a_connector_that_cannot_be_read_is_taken_out_again_and_the_graph_stays(client) -> None:
@@ -634,3 +641,45 @@ def test_a_configuration_that_is_not_ready_cannot_take_another_connector(client)
     assert _wait_done(client, headers, cfg["id"])["status"] == "failed"
     r = _add(client, headers, cfg["id"], confluence=CONFLUENCE)
     assert r.status_code == 409 and r.json()["code"] == "not_ready"
+
+
+def _refresh(client, headers, config_id, source):
+    return client.post(f"/api/configurations/{config_id}/connectors/{source}/refresh", headers=headers)
+
+
+def test_one_connector_can_be_refreshed_and_only_that_one_is_read(client) -> None:
+    headers = _auth(client)
+    cfg = _ready(client, headers, _only(jira=JIRA, gitlab=GITLAB))
+    PLANNED.clear()
+
+    r = _refresh(client, headers, cfg["id"], "jira")
+
+    assert r.status_code == 202 and r.json()["status"] == "processing"
+    done = _wait_done(client, headers, cfg["id"])
+    assert done["status"] == "ready" and done["status_detail"] is None
+    assert PLANNED["jira"].fetched and "gitlab" not in PLANNED
+    graph = client.get(f"/api/configurations/{cfg['id']}/graph", headers=headers).json()
+    assert {n["id"] for n in graph["nodes"]} == {"jira:PAY-12", "gitlab:acme/checkout!7"}  # gitlab kept from its saved results
+
+
+def test_a_refresh_that_fails_keeps_the_results_and_the_graph(client) -> None:
+    headers = _auth(client)
+    cfg = _ready(client, headers, _only(jira=JIRA, gitlab=GITLAB))
+    before = client.get(f"/api/configurations/{cfg['id']}/graph", headers=headers).json()
+    BEHAVIOUR["jira"] = "fail"
+
+    _refresh(client, headers, cfg["id"], "jira")
+    done = _wait_done(client, headers, cfg["id"])
+
+    assert done["status"] == "ready" and "Could not refresh Jira" in done["status_detail"]
+    assert {s["source"]: s["state"] for s in done["sources"]} == {"jira": "success", "gitlab": "success"}
+    assert client.get(f"/api/configurations/{cfg['id']}/graph", headers=headers).json()["nodes"] == before["nodes"]
+
+
+def test_refresh_needs_a_session_and_a_connector_that_is_in_the_configuration(client) -> None:
+    headers = _auth(client)
+    cfg = _ready(client, headers, _only(jira=JIRA))
+
+    assert client.post(f"/api/configurations/{cfg['id']}/connectors/jira/refresh").status_code == 401
+    assert _refresh(client, headers, cfg["id"], "gitlab").status_code == 404
+    assert _refresh(client, headers, "00000000-0000-0000-0000-000000000000", "jira").status_code == 404

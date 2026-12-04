@@ -51,7 +51,7 @@ export function ProcessingPage({ id }: { id: string }) {
     ? note ?? "Opening it now."
     : failed
       ? config.status_detail ?? "Processing failed."
-      : "This usually takes a minute. You can leave this page; the configuration keeps processing.";
+      : config.status_detail ?? "This usually takes a minute. You can leave this page; the configuration keeps processing.";
 
   return (
     <div className="processing" role="status" aria-live="polite">

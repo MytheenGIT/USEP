@@ -29,7 +29,10 @@ class SessionStore:
         self._sessions: dict[str, Session] = {}
 
     def create(self, username: str) -> Session:
-        session = Session(secrets.token_urlsafe(32), username, time.monotonic() + self._ttl)
+        now = time.monotonic()
+        for token in [t for t, s in self._sessions.items() if s.expires_at < now]:  # sessions nobody asks for again
+            self._sessions.pop(token, None)
+        session = Session(secrets.token_urlsafe(32), username, now + self._ttl)
         self._sessions[session.token] = session
         return session
 
@@ -57,7 +60,10 @@ class LoginThrottle:
     def _recent(self, key: str) -> list[float]:
         now = time.monotonic()
         recent = [t for t in self._failures.get(key, []) if now - t < self._window]
-        self._failures[key] = recent
+        if recent:
+            self._failures[key] = recent
+        else:
+            self._failures.pop(key, None)  # no failure left in the window: forget the client entirely
         return recent
 
     def check(self, key: str) -> None:
@@ -65,19 +71,12 @@ class LoginThrottle:
             raise ConsoleError(429, "too_many_attempts", "Too many failed sign-in attempts. Try again in a few minutes.")
 
     def fail(self, key: str) -> None:
-        self._recent(key).append(time.monotonic())
+        for other in list(self._failures):  # a client that never comes back must not keep an entry forever
+            self._recent(other)
+        self._failures[key] = self._recent(key) + [time.monotonic()]
 
     def reset(self, key: str) -> None:
         self._failures.pop(key, None)
-
-
-def credentials_match(expected_user: str, expected_password: str, user: str, password: str) -> bool:
-    """Constant-time comparison; refuses when no credentials are configured."""
-    if not expected_user or not expected_password:
-        return False
-    user_ok = hmac.compare_digest(expected_user.encode(), user.encode())
-    pass_ok = hmac.compare_digest(expected_password.encode(), password.encode())
-    return user_ok and pass_ok
 
 
 def bearer_token(request: Request) -> str | None:

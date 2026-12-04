@@ -10,15 +10,17 @@ import structlog
 from fastapi import APIRouter, Depends, Request, Response
 
 from usep.ingestion.ports.audit import AuditEvent
-from console_api.auth import Session, bearer_token, credentials_match, require_session
+from console_api.admin_account import check_admin_login
+from console_api.auth import Session, bearer_token, require_session
 from console_api.errors import ConsoleError
 from console_api.ids import utc_now_iso, uuid7
 from console_api.connectivity import check_connection
 from console_api.ontology import ontology_dto, ontology_graph
 from console_api.models import (
-    Configuration, ConnectorDefault, Graph, LoginBody, RepositoryList, SessionOut, ConnectionCheck,
+    Configuration, ConnectorDefault, Graph, LoginBody, RepositoryList, SessionOut, ConnectionCheck, SchedulerSettings,
 )
 from console_api.repositories import RepositoryListError, list_repositories
+from console_api.scheduler_store import resolve_cron_settings
 from console_api.secrets_store import Credentials
 from console_api.validation import FIGMA_DPIA_MESSAGE, SPECS, parse_config, parse_connector, server_base_url, server_credentials
 
@@ -48,7 +50,7 @@ async def login(body: LoginBody, request: Request) -> SessionOut:
     state, settings = request.app.state, request.app.state.settings
     key = _client_key(request, body.username)
     state.throttle.check(key)
-    if not credentials_match(settings.admin_username, settings.admin_password, body.username, body.password):
+    if body.username != settings.admin_username or not await check_admin_login(state.session_factory, settings.tenant_id, body.username, body.password):
         state.throttle.fail(key)
         await _audit(request, "auth.login", "denied", body.username[:64])
         raise ConsoleError(401, "invalid_credentials", "Invalid username or password")
@@ -139,13 +141,13 @@ async def create_configuration(
     )
     for key, connector in parsed.connectors.items():
         if connector.credentials is not None:
-            state.secrets.put(config.id, key, Credentials(connector.credentials.email, connector.credentials.secret, connector.credentials.ssh_key))
+            await state.secrets.put(config.id, key, Credentials(connector.credentials.email, connector.credentials.secret, connector.credentials.ssh_key))
     state.store.save(config)
     await _audit(
         request, "configuration.create", "success", session.username, configuration_id=config.id,
         tenant_id=config.tenant_id, connectors=[k for k, v in config.connectors.items() if v.enabled],
     )
-    task = asyncio.create_task(state.processor.run(config.model_copy(deep=True)))
+    task = asyncio.create_task(state.processor.run(config.model_copy(deep=True), session.username))
     state.background_tasks.add(task)
     task.add_done_callback(state.background_tasks.discard)
     return config
@@ -183,11 +185,32 @@ async def add_connectors(
     for key, parsed in added.items():
         config.connectors[key] = parsed.summary
         if parsed.credentials is not None:
-            state.secrets.put(config.id, key, Credentials(parsed.credentials.email, parsed.credentials.secret, parsed.credentials.ssh_key))
+            await state.secrets.put(config.id, key, Credentials(parsed.credentials.email, parsed.credentials.secret, parsed.credentials.ssh_key))
     config.status, config.status_detail = "processing", None
     state.store.save(config)
     await _audit(request, "configuration.add_connectors", "success", session.username, configuration_id=config.id, tenant_id=config.tenant_id, connectors=list(added))
-    task = asyncio.create_task(state.processor.run_added(config.model_copy(deep=True), list(added)))
+    task = asyncio.create_task(state.processor.run_added(config.model_copy(deep=True), list(added), session.username))
+    state.background_tasks.add(task)
+    task.add_done_callback(state.background_tasks.discard)
+    return config
+
+
+@router.post("/configurations/{config_id}/connectors/{source}/refresh", response_model=Configuration, status_code=202)
+async def refetch_connector(
+    config_id: str, source: str, request: Request, session: Session = Depends(require_session)
+) -> Configuration:
+    """Read one connector of a ready configuration again, now. The rest of the configuration is not read."""
+    state = request.app.state
+    config = _get_or_404(request, config_id)
+    summary = config.connectors.get(source)
+    if summary is None or not summary.enabled:
+        raise ConsoleError(404, "not_found", "That connector is not in this configuration")
+    if config.status != "ready":  # no await from here to the save, so two clicks cannot both start a refetch
+        raise ConsoleError(409, "not_ready", "A connector can be refetched once the configuration is ready.")
+    config.status, config.status_detail = "processing", None
+    state.store.save(config)
+    await _audit(request, "configuration.refetch_connector", "success", session.username, configuration_id=config.id, tenant_id=config.tenant_id, connector=source)
+    task = asyncio.create_task(state.processor.refetch(config.model_copy(deep=True), source, session.username))
     state.background_tasks.add(task)
     task.add_done_callback(state.background_tasks.discard)
     return config
@@ -203,6 +226,41 @@ def _get_or_404(request: Request, config_id: str) -> Configuration:
 @router.get("/configurations/{config_id}", response_model=Configuration)
 async def get_configuration(config_id: str, request: Request, session: Session = Depends(require_session)) -> Configuration:
     return _get_or_404(request, config_id)
+
+
+@router.get("/settings/scheduler", response_model=SchedulerSettings)
+async def get_scheduler_settings(request: Request, session: Session = Depends(require_session)) -> SchedulerSettings:
+    settings = request.app.state.settings
+    enabled, cron = await request.app.state.scheduler_settings.get(settings.tenant_id, list(SPECS))
+    return SchedulerSettings(enabled=enabled, cron=cron)
+
+
+@router.put("/settings/scheduler", response_model=SchedulerSettings)
+async def save_scheduler_settings(
+    payload: SchedulerSettings, request: Request, session: Session = Depends(require_session)
+) -> SchedulerSettings:
+    cron, errors = resolve_cron_settings(payload.enabled, payload.cron, list(SPECS))
+    if errors:
+        raise ConsoleError(422, "validation_failed", "Check the highlighted fields", errors)
+    settings = request.app.state.settings
+    await request.app.state.scheduler_settings.save(settings.tenant_id, payload.enabled, cron)
+    request.app.state.console_scheduler.apply(payload.enabled, cron)  # takes effect now, no restart
+    await _audit(request, "settings.scheduler.save", "success", session.username, enabled=payload.enabled)
+    return SchedulerSettings(enabled=payload.enabled, cron=cron)
+
+
+@router.get("/configurations/{config_id}/files/{blob_sha}")
+async def get_file(config_id: str, blob_sha: str, request: Request, session: Session = Depends(require_session)) -> dict:
+    """The whole text of one changed file, fetched when someone opens it in the graph (the graph itself holds only the diff)."""
+    config = _get_or_404(request, config_id)
+    try:
+        record = request.app.state.store.load_blob(config.id, blob_sha)
+    except KeyError:
+        record = None
+    if record is None:
+        raise ConsoleError(404, "not_found", "That file's text is not stored")
+    await _audit(request, "file.read", "success", session.username, configuration_id=config.id, blob_sha=blob_sha)
+    return record
 
 
 @router.get("/configurations/{config_id}/graph", response_model=Graph)

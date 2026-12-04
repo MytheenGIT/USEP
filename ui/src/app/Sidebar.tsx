@@ -15,7 +15,7 @@ interface Props {
 
 /**
  * Collapsible left panel. Collapsed it is a 64px rail of icons; tapping a group's icon opens the panel on it.
- * Groups: Configurations (each saved one), Knowledge graphs (each one that is ready), Ask the agent. At the bottom is
+ * Groups: Configurations (each saved one), Knowledge graphs (each one that is ready), Ask the agent, Settings. At the bottom is
  * the signed-in admin with a link to the profile and a way to sign out.
  */
 export function Sidebar({ route, collapsed, onToggleCollapsed }: Props) {
@@ -100,6 +100,16 @@ export function Sidebar({ route, collapsed, onToggleCollapsed }: Props) {
         <Link to={paths.agent(ready[0]?.id)} className={route.name === "agent" ? "nav-item active" : "nav-item"} title="Ask the agent">
           <Icon name="chat" />
           <span className="side-label nav-text">Ask the agent</span>
+        </Link>
+
+        <Link to={paths.activity()} className={route.name === "activity" ? "nav-item active" : "nav-item"} title="Activity">
+          <Icon name="layers" />
+          <span className="side-label nav-text">Activity</span>
+        </Link>
+
+        <Link to={paths.settings()} className={route.name === "settings" ? "nav-item active" : "nav-item"} title="Settings">
+          <Icon name="settings" />
+          <span className="side-label nav-text">Settings</span>
         </Link>
       </nav>
 
