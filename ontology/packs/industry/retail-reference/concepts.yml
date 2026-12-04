@@ -30,8 +30,4 @@ concepts:
       - {name: scheme_name, type: string, required: true}
       - {name: points_currency, type: string}
 
-relationships:
-  - id: GOVERNED_BY
-    from: DataAsset
-    to: RetailComplianceControl
-    description: "A data asset is governed by a retail compliance control (e.g. customer PII under GDPR)"
+# No pack relationship: core `governed_by` already allows DataAsset -> Control, and RetailComplianceControl is a Control (OI-159).

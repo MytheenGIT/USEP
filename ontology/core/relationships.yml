@@ -2,42 +2,49 @@
 # Endpoint signatures (from, to) are proposals (P) built around the source examples:
 # "Service exposes API", "team owns service", "Change implements requirement" (OI-49).
 # Edge properties are in common-attributes.yml (weight, evidence_ref, source_system, confidence).
+# Core 0.3.0 (1 Dec 2026, proposals on the owner's delegation): `modifies` added (OI-59, handoff O3); `Application`
+# is no longer a core concept (OI-106, handoff O1), so it left the endpoint lists. It is a subclass of Service in the
+# application pack, and a subclass may stand wherever its parent may.
 relationships:
   - id: owns
     from: [Team]
-    to: [Capability, Application, Service, API, DataAsset, Environment, Policy, Control]
+    to: [Capability, Service, API, DataAsset, Environment, Policy, Control]
     description: "Team is accountable for the target"
     constraint: "Every Service has exactly one owns edge from a Team at any valid time (LLD 3.3)"
   - id: depends_on
-    from: [Capability, Application, Service, API, DataAsset]
-    to: [Capability, Application, Service, API, DataAsset]
+    from: [Capability, Service, API, DataAsset]
+    to: [Capability, Service, API, DataAsset]
     description: "The source cannot work as intended without the target"
   - id: exposes
-    from: [Application, Service]
+    from: [Service]
     to: [API]
     description: "The source offers the target interface"
   - id: consumes
-    from: [Application, Service]
+    from: [Service]
     to: [API, DataAsset]
     description: "The source calls or reads the target"
   - id: realizes
-    from: [Application, Service]
+    from: [Service]
     to: [Capability]
     description: "The source delivers the capability"
   - id: implements
     from: [Change]
     to: [Requirement, Decision]
     description: "The change delivers the requirement or carries out the decision"
+  - id: modifies
+    from: [Change]
+    to: [Service, API, DataAsset]
+    description: "The change alters the target: a pull request that changes files of a service, a ticket raised against it"
   - id: tests
     from: [Test]
-    to: [Application, Service, API, Requirement, Change]
+    to: [Service, API, Requirement, Change]
     description: "The test checks the target"
   - id: deployed_to
-    from: [Application, Service, Release]
+    from: [Service, Release]
     to: [Environment]
     description: "The source runs in the target environment"
   - id: governed_by
-    from: [Capability, Application, Service, API, DataAsset, Change, Environment, Release]
+    from: [Capability, Service, API, DataAsset, Change, Environment, Release]
     to: [Policy, Control]
     description: "The target policy or control applies to the source"
   - id: caused_by
@@ -45,7 +52,7 @@ relationships:
     to: [Change, Release, Service, Incident]
     description: "The incident arose from the target"
   - id: decided_in
-    from: [Capability, Application, Service, API, Change, Requirement, Policy]
+    from: [Capability, Service, API, Change, Requirement, Policy]
     to: [Decision]
     description: "The source choice was made in the decision record"
   - id: supersedes

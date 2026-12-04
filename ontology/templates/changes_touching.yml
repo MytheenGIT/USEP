@@ -1,0 +1,24 @@
+# Query template. Source: core relationship `modifies` (core 0.3.0, OI-59; handoff decision O3); the flagship question
+# "what does this change touch" read from the other end (OI-143). One hop: entity <-[modifies]- Change.
+# Cypher text is a proposal (P).
+name: changes_touching
+version: "1.0"
+status: draft
+owner_role: lead-ontology-engineer
+description: "Changes (pull requests, tickets, change records) that modify one entity"
+parameters:
+  - {name: tenant_id, type: uuid, required: true, from: token}
+  - {name: anchor_id, type: uuid, required: true}
+  - {name: as_of,     type: datetime, default: now}
+limits: {max_depth: 1, fanout_cap: 200}
+access: "{{access_predicate}} is supplied by the context engine (ADR-06)."
+steps:
+  - id: changes
+    cypher: |
+      MATCH (n:Entity {tenant_id: $tenant_id, entity_id: $anchor_id})<-[m:modifies]-(c:Change {tenant_id: $tenant_id})
+      WHERE {{access_predicate}}
+        AND m.valid_from <= $as_of AND (m.valid_to IS NULL OR m.valid_to > $as_of)
+      RETURN c.entity_id AS change_id, c.name AS change_name, c.change_state AS change_state, m.source_system AS source_system
+      ORDER BY c.entity_id
+      LIMIT $fanout_cap
+returns: [changes]

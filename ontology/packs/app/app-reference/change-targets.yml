@@ -1,0 +1,39 @@
+# Change targets [P]: which Service a change touches, as data (core relationship `modifies`, core 0.3.0; OI-59, OI-143).
+# Proposal for the application architect to confirm; the file format is new and is not yet in the pack loader.
+# Read by `usep.edges.change_targets` (rules_from_change_targets), which turns each rule into an edge rule:
+#   Change (the carrier record itself) -[modifies]-> the entity bound to `target` in the link index.
+# Only facts the source states are used, and nothing is guessed:
+#   git   a pull request (or commit) record lists the files it changes; a file under `value` in repository `scope`
+#         belongs to the target Service. match: prefix (case sensitive; the longest matching prefix wins).
+#   jira  an issue mapped to Change names components; component `value` in project `scope` is the target Service.
+#         match: exact (trimmed, case folded).
+# A value with no row makes no edge. A target that resolves to no entity, or to more than one, makes no edge and is
+# counted as unresolved. Rows marked `status: placeholder` (or with a value in angle brackets) are skipped.
+# Keys of a rule: id, source_system, carrier_kind, when, scope_field, value_field, match, rows.
+# Keys of a row: scope, value, target {key_type, value}, status, note.
+change_targets:
+  - id: git_pull_request_paths
+    source_system: git
+    carrier_kind: pull_request        # mappings/git.yml: pull_request -> Change (the connector does not emit it yet)
+    scope_field: repository           # carrier attribute holding the repository, owner/name
+    value_field: "changed_files[*]"   # carrier attribute holding the changed file paths [P]
+    match: prefix
+    rows:
+      - scope: "<owner/name of the repository>"
+        value: "<path/prefix/of/the/service/>"
+        target: {key_type: repository, value: "<owner/name that identifies the Service>"}
+        status: placeholder
+        note: "Example of shape: files under services/checkout/ in a shared repository belong to the checkout Service"
+  - id: jira_issue_components
+    source_system: jira
+    carrier_kind: issue
+    when: {issue_type: [task, bug, change]}   # the issue types mappings/jira.yml maps to Change
+    scope_field: project              # Jira project key
+    value_field: "components[*]"
+    match: exact
+    rows:
+      - scope: "<PROJECT KEY>"
+        value: "<component name>"
+        target: {key_type: repository, value: "<owner/name that identifies the Service>"}
+        status: placeholder
+        note: "Example of shape: component Checkout in project CHK is the checkout Service"

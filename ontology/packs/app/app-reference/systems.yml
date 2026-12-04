@@ -1,4 +1,6 @@
 # Systems the application architect registers and maps to core types (HLD 6 Table 10: "Checkout service maps to Service").
 # Placeholder rows only. Real systems are added after the data owner approves the source scope.
+# source_refs [P] (OI-63; S5-40): a list of {source_system, ref}, where ref is the Git repository (owner/name), the Jira
+# project key or the Confluence space key that belongs to the system. Left empty on the placeholder row.
 systems:
-  - {system_id: "<system-key>", core_type: Service, source_systems: [git, jira, confluence], status: placeholder}
+  - {system_id: "<system-key>", core_type: Service, source_systems: [git, jira, confluence], status: placeholder, source_refs: []}

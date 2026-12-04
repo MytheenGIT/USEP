@@ -1,17 +1,34 @@
-"""UUID v7 generation (ground rule, section 1: every generated ID is UUID v7).
+"""UUID v7 generator (knowledge/CLAUDE rule: generated IDs are UUID v7).
 
-Uses the `uuid6` package rather than the stdlib (Python's `uuid` module gains
-`uuid7()` only in 3.14+; this project targets 3.12, and the ground rules name
-`uuid6` explicitly).
+Standard library only. IDs created in one process sort in creation order, even inside the same
+millisecond, because a 12-bit counter follows the timestamp.
 """
-
 from __future__ import annotations
 
+import os
+import threading
+import time
 import uuid
 
-from uuid6 import uuid7
+_lock = threading.Lock()
+_last_ms = 0
+_seq = 0
 
 
-def new_id() -> uuid.UUID:
-    """A fresh, time-ordered UUID v7. Use this for every generated ID in the system."""
-    return uuid7()
+def uuid7() -> str:
+    global _last_ms, _seq
+    with _lock:
+        ms = time.time_ns() // 1_000_000
+        if ms <= _last_ms:
+            ms = _last_ms
+            _seq += 1
+            if _seq > 0xFFF:
+                ms += 1
+                _seq = 0
+        else:
+            _seq = int.from_bytes(os.urandom(2), "big") & 0x7FF
+        _last_ms = ms
+        seq = _seq
+    rand_b = int.from_bytes(os.urandom(8), "big") & ((1 << 62) - 1)
+    value = ((ms & ((1 << 48) - 1)) << 80) | (0x7 << 76) | (seq << 64) | (0b10 << 62) | rand_b
+    return str(uuid.UUID(int=value))

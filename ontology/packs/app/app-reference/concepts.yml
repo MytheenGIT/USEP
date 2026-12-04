@@ -1,0 +1,12 @@
+# Packs add subclasses, attributes, relationship types, vocabularies and templates. They never delete or redefine core concepts.
+# Application moved here from the core by core 0.3.0 (OI-106; handoff decision O1, a proposal the lead ontology engineer
+# confirms): it is not a node label in LLD 3.3 Table 8, so the core matches the table and this pack adds it (ADR-08).
+# As a subclass of Service it inherits name, criticality, lifecycle_state and repository_ref, and it may stand at every
+# relationship endpoint a Service may. Whether an Application needs exactly one owning Team like a Service is for the
+# application architect to confirm [P].
+concepts:
+  - id: Application
+    subclass_of: Service
+    description: "A deployable business system made of services"
+    attributes: []
+relationships: []

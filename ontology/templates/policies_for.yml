@@ -1,0 +1,24 @@
+# Query template. Source: HLD 6 Table 9 (relationship type governed_by); the flagship question "which policies apply"
+# (OI-143). One hop: entity -[governed_by]-> Policy or Control. It is the traversal form of controls_applying, which
+# also returns the policy hook values and is not in the engine's hop table. Cypher text is a proposal (P).
+name: policies_for
+version: "1.0"
+status: draft
+owner_role: lead-ontology-engineer
+description: "Policies and controls that govern one entity"
+parameters:
+  - {name: tenant_id, type: uuid, required: true, from: token}
+  - {name: anchor_id, type: uuid, required: true}
+  - {name: as_of,     type: datetime, default: now}
+limits: {max_depth: 1, fanout_cap: 200}
+access: "{{access_predicate}} is supplied by the context engine (ADR-06)."
+steps:
+  - id: governing
+    cypher: |
+      MATCH (n:Entity {tenant_id: $tenant_id, entity_id: $anchor_id})-[g:governed_by]->(p:Entity {tenant_id: $tenant_id})
+      WHERE {{access_predicate}} AND (p:Policy OR p:Control)
+        AND g.valid_from <= $as_of AND (g.valid_to IS NULL OR g.valid_to > $as_of)
+      RETURN p.entity_id AS governing_id, labels(p) AS labels, p.name AS governing_name
+      ORDER BY p.entity_id
+      LIMIT $fanout_cap
+returns: [governing]

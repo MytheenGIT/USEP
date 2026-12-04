@@ -1,14 +1,91 @@
-# Maps a squad's source workflow states to core change_state values (HLD 6 Table 10 example:
-# "Jira workflow states mapped to change states"). The state names on the left are examples of common Jira
-# states; the squad replaces them with its own. An unmapped state goes to quarantine, never to a guess.
+# Maps a squad's source workflow states to core values (HLD 6 Table 10 example: "Jira workflow states mapped to change states").
+# The state names on the left are examples of common states; the squad replaces them with its own. A source state with no row
+# goes to quarantine as Q-STATE, never to a guess (the gate reads these tables; ontology/MAPPING-FORMAT.md, "State translation").
+#
+# A row is {source_state, <core attribute>: <core value>} plus two optional keys:
+#   concept:       the row applies only to that concept (a Requirement and an Incident both have a `status`, with different values)
+#   source_system: the row applies to that source system (default: the file's source_system)
+# The core value must be in the attribute's vocabulary: a wrong table fails the load. Matching ignores case.
+# Rows are proposals [P] until the delivery lead names the real workflow (OI-19). The states are those of Jira's default
+# software and service workflows plus the common ones teams add; a squad replaces them with its own.
+#
+# Category rows (S5-79, proposal): `source_state: "category:<key>"` is a fallback for a state no row names. The Jira
+# connector sends the status category (new, indeterminate, done) as `status_category`; a squad with custom state names then
+# keeps a sensible value instead of Q-STATE. A pack with no category rows keeps the strict rule: unknown state, Q-STATE.
 source_system: jira
-issue_workflow:
-  - {source_state: "To Do",        change_state: proposed}
-  - {source_state: "In Progress",  change_state: in_progress}
-  - {source_state: "In Review",    change_state: in_review}
-  - {source_state: "Done",         change_state: released}
-  - {source_state: "Won't Do",     change_state: rejected}
-requirement_status:
-  - {source_state: "Open",         status: draft}
-  - {source_state: "Approved",     status: approved}
-  - {source_state: "Closed",       status: implemented}
+issue_workflow:                                   # Change (task, bug, change): abstract change states
+  - {source_state: "Backlog",                 change_state: proposed}
+  - {source_state: "To Do",                   change_state: proposed}
+  - {source_state: "Open",                    change_state: proposed}
+  - {source_state: "Reopened",                change_state: proposed}
+  - {source_state: "Selected for Development", change_state: proposed}
+  - {source_state: "In Progress",             change_state: in_progress}
+  - {source_state: "In Development",          change_state: in_progress}
+  - {source_state: "Blocked",                 change_state: in_progress}
+  - {source_state: "In Review",               change_state: in_review}
+  - {source_state: "Code Review",             change_state: in_review}
+  - {source_state: "Ready for Review",        change_state: in_review}
+  - {source_state: "In Testing",              change_state: in_review}
+  - {source_state: "QA",                      change_state: in_review}
+  - {source_state: "Approved",                change_state: approved}
+  - {source_state: "Ready for Release",       change_state: approved}
+  - {source_state: "Done",                    change_state: released}
+  - {source_state: "Resolved",                change_state: released}
+  - {source_state: "Closed",                  change_state: released}
+  - {source_state: "Released",                change_state: released}
+  - {source_state: "Won't Do",                change_state: rejected}
+  - {source_state: "Won't Fix",               change_state: rejected}
+  - {source_state: "Declined",                change_state: rejected}
+  - {source_state: "Cancelled",               change_state: rejected}
+  - {source_state: "category:new",            change_state: proposed}
+  - {source_state: "category:indeterminate",  change_state: in_progress}
+  - {source_state: "category:done",           change_state: released}
+requirement_status:                               # Requirement (epic, story): a requirement is draft until approved
+  - {source_state: "Backlog",      status: draft,        concept: Requirement}
+  - {source_state: "Draft",        status: draft,        concept: Requirement}
+  - {source_state: "To Do",        status: draft,        concept: Requirement}
+  - {source_state: "Open",         status: draft,        concept: Requirement}
+  - {source_state: "Reopened",     status: draft,        concept: Requirement}
+  - {source_state: "In Progress",  status: draft,        concept: Requirement}   # owner question OI-19: stays draft until approved
+  - {source_state: "In Review",    status: draft,        concept: Requirement}
+  - {source_state: "Approved",     status: approved,     concept: Requirement}
+  - {source_state: "Done",         status: implemented,  concept: Requirement}
+  - {source_state: "Resolved",     status: implemented,  concept: Requirement}
+  - {source_state: "Closed",       status: implemented,  concept: Requirement}
+  - {source_state: "Won't Do",     status: withdrawn,    concept: Requirement}
+  - {source_state: "Declined",     status: withdrawn,    concept: Requirement}
+  - {source_state: "Cancelled",    status: withdrawn,    concept: Requirement}
+  - {source_state: "category:new",            status: draft,        concept: Requirement}
+  - {source_state: "category:indeterminate",  status: draft,        concept: Requirement}
+  - {source_state: "category:done",           status: implemented,  concept: Requirement}
+incident_status:
+  - {source_state: "To Do",         status: open,         concept: Incident}
+  - {source_state: "Open",          status: open,         concept: Incident}
+  - {source_state: "Reopened",      status: open,         concept: Incident}
+  - {source_state: "Triage",        status: open,         concept: Incident}
+  - {source_state: "Investigating", status: open,         concept: Incident}
+  - {source_state: "In Progress",   status: mitigated,    concept: Incident}
+  - {source_state: "Mitigated",     status: mitigated,    concept: Incident}
+  - {source_state: "Monitoring",    status: mitigated,    concept: Incident}
+  - {source_state: "Done",          status: resolved,     concept: Incident}
+  - {source_state: "Resolved",      status: resolved,     concept: Incident}
+  - {source_state: "Closed",        status: closed,       concept: Incident}
+  - {source_state: "category:new",            status: open,       concept: Incident}
+  - {source_state: "category:indeterminate",  status: mitigated,  concept: Incident}
+  - {source_state: "category:done",           status: resolved,   concept: Incident}
+incident_severity:                                # Jira priority names, default scheme and the common alternatives
+  - {source_state: "Highest",      severity: sev1,       concept: Incident}
+  - {source_state: "Blocker",      severity: sev1,       concept: Incident}
+  - {source_state: "Critical",     severity: sev1,       concept: Incident}
+  - {source_state: "High",         severity: sev2,       concept: Incident}
+  - {source_state: "Major",        severity: sev2,       concept: Incident}
+  - {source_state: "Medium",       severity: sev3,       concept: Incident}
+  - {source_state: "Minor",        severity: sev3,       concept: Incident}
+  - {source_state: "Low",          severity: sev4,       concept: Incident}
+  - {source_state: "Lowest",       severity: sev4,       concept: Incident}
+  - {source_state: "Trivial",      severity: sev4,       concept: Incident}
+pull_request_state:                               # Git: GitHub reports open or closed, merged when merged_at is set
+  - {source_system: git, source_state: "open",    change_state: in_review}
+  - {source_system: git, source_state: "draft",   change_state: in_progress}
+  - {source_system: git, source_state: "merged",  change_state: approved}
+  - {source_system: git, source_state: "closed",  change_state: rejected}

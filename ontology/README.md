@@ -23,11 +23,11 @@ ontology/
 
 | Part | Files | Count |
 |---|---|---|
-| Core concepts | `core/concepts.yml` | 16 (plus the `Pack` meta node) |
-| Relationship types | `core/relationships.yml` | 12 |
+| Core concepts | `core/concepts.yml` | 15 (plus the `Pack` meta node); `Application` is a Service subclass in the application pack since core 0.3.0 |
+| Relationship types | `core/relationships.yml` | 13 (`modifies` added by core 0.3.0) |
 | Semantic domains | `core/domains.yml` | 7, each with an owner role |
 | Constraints | `shapes/core-shapes.ttl`, `shapes/core-relationship-shapes.ttl` | cardinality, mandatory attributes, allowed values, temporal validity, endpoint types |
-| Query templates | `templates/*.yml` | 8, each limited to depth 3 and fan-out 200 |
+| Query templates | `templates/*.yml` | 10, each limited to depth 3 and fan-out 200 |
 | Policy hooks | `core/policy-hooks.yml` | sensitivity, criticality, regulatory_scope, acl_state |
 | Baseline policies | `core/policies.yml` | deny by default; owners only when permissions are unknown; Tier 3 never autonomous |
 
@@ -47,19 +47,30 @@ python ontology/tools/check_ontology.py
 python -m pytest ontology/tests -q
 ```
 
+- Two packs at one level may not define the same precedence attribute, glossary term, workflow section, `on_unmapped` choice or
+  mapping (same source system, object and condition): pack CI reports it and the run-time load fails naming both packs (CC-16).
+  A more specific level wins, so `on_unmapped` and a mapping from the project or application pack beat one from a less specific pack.
+- Policies only tighten, checked in pack CI and again when the bundle loads (fail closed): no layer may allow; a pack cannot change
+  `default_decision` or `combine`; a pack rule on the same condition as a core rule cannot ask for fewer approvers, a lower tier,
+  `autonomous: true` or no change-board record (CC-17).
+- `entity_id` is a UUID v5 made from the source record (architect decision 30 Nov 2026, ADR-38 as proposed): the shape rejects a v7.
+- Ontology releases are events: `ontology.release` carries versions and a digest, never definitions. `usep.ontology.events` publishes
+  one and `OntologyConfigCache` switches only when its own load reproduces the digest (proposal, LLD v0.3 L-26; the schema is not
+  released yet). Build record `phases/01-pilot/sprint-2/evidence/S5-18-ontology-review-changes.md`.
+
 ## How the code uses these files
 
 The package `src/usep/ontology/` reads this folder at run time. Nothing there writes a definition.
 
 - **Config** (`config/local.yaml`): `ontology.dir`, `ontology.packs` (the exact packs a tenant pins, by id), `ontology.allow_reference_packs`, `ontology.require_signed`. With `ontology.dir` unset the gate is off and nothing is pinned.
 - **Loader** (`bundle.py`): loads the core and the pinned packs and fails closed: a missing pack, a pack that needs a different core, a `reference_only` pack without permission, two packs at one level defining one concept, or a mapping to an unknown concept or attribute. It also computes a digest of every defining file (line endings normalised).
-- **Systems** (`systems.yml` in an application pack): each registered system must map to a known core type, be registered once, and name only regulatory scopes that a pinned pack defines. Nothing reads the scope at run time yet (OI-63).
+- **Systems** (`systems.yml` in an application pack): each registered system must map to a known core type, be registered once, and name only regulatory scopes that a pinned pack defines. A row's `source_refs` (`{source_system, ref}`: the Git repository `owner/name`, the Jira project key or the Confluence space key; compared trimmed and case folded) must name one of the row's `source_systems`; two systems at one level may not claim one reference (CC-16) and a more specific level wins. An organization pack's `system-scopes.yml` (`system_scopes: [{system_id, add: [...]}]`) may add scopes to a registered system, never remove one. The pipeline stamps `regulatory_scope` (the sorted union of the matched systems' scopes, `OntologyBundle.scope_of`) on the entity event of a matching record; no match means no scope. The writer stores it as a current value and the graph carries it as a node property (OI-63; S5-40). Nothing evaluates the policies that read it yet.
 - **Gate G1** (`gate.py`, run by the pipeline after the cheap checks and before linking): the app pack mapping turns a record's `kind` into a core concept; required attributes and enumerated values are checked. A record that fails is quarantined as `Q-SCHEMA`. A source object with no mapping follows the mapping file's `on_unmapped` (`quarantine` for Jira, `evidence` for Git and Confluence).
 - **Pins**: every context package carries `ontology_version` (the core version) and an `ontology` block (core, each pack id, level and version, and the digest). The seal covers it, and a different pin never reuses a cached package.
 
 Pack CI (`tools/check_ontology.py`) still decides whether a pack is allowed to exist (additive only, policies only tighten). The loader trusts a pack that passed it. The run-time validator reads the YAML, not the Turtle shapes, so rdflib stays out of the run-time path.
 
-Not built: signing and the registry (C-06, C-07), the project pack's state translation (Jira workflow to `change_state`), and field mapping from dotted source paths beyond the last segment.
+State translation is built (30 Nov 2026, `MAPPING-FORMAT.md`). Not built: signing and the registry (C-06, C-07), and a map stage that puts ontology attribute names on the event (needs OI-98). Nested source paths are read since 28 Nov 2026. The mapping file format is in `MAPPING-FORMAT.md` and is enforced at load.
 
 ## What is a source fact and what is a proposal
 
@@ -72,6 +83,26 @@ Not built: signing and the registry (C-06, C-07), the project pack's state trans
   placeholder namespace IRI `https://usep.invalid/ontology/core#`, and the exact text of the eight templates.
 - **Placeholders:** the `*-reference` packs are examples of shape. Their glossary, precedence order, system rows and
   definition-of-done items are placeholders until the owners decide. No real organization, system or person is named.
+
+## Core 0.3.0: the flagship meaning (1 Dec 2026; proposals, OI-59, OI-106, OI-58, OI-143)
+
+The flagship question is "what does this change touch, who owns it, which policies apply".
+
+- **`modifies`** (Change to Service, API, DataAsset) is a core relationship type (handoff decision O3). It has endpoint shapes, a
+  pair of validity indexes in `platform-iac/compose/neo4j/schema.cypher`, and a row in every list of edge types.
+- **Templates:** `impact_of_change` 1.1 takes a Change as anchor, follows `modifies` out of it and then the structural edges;
+  `changes_touching` reads `modifies` backwards from an entity; `policies_for` follows `governed_by`. The engine's hop table
+  (`src/usep/context_engine/templates.py`) holds the same three, and a test keeps the two in step.
+- **`Application`** left the core (it is not a node label in LLD 3.3 Table 8) and is a subclass of `Service` in
+  `packs/app/app-reference/concepts.yml` (decision O1). A pack that types a system `Application` is pinned with that pack.
+  **`KPI`** is a subclass of `Control` in `packs/org/org-reference/concepts.yml` (decision O2).
+- **Pack subclass triples** are in `shapes/packs/<level>/<pack>.ttl` (`usep:Application rdfs:subClassOf usep:Service`). SHACL
+  follows them when they are loaded with the data, so a core rule on Service also covers an Application.
+- **`change-targets.yml`** in an application pack maps a file path prefix in a Git repository, or a Jira component in a project,
+  to the link-index key of a Service. `usep.edges.change_targets` turns it into edge rules: the Change record itself
+  `modifies` the Service. No row, no edge; nothing is guessed. Pack CI checks the format and same-level clashes (CC-16).
+  Not wired yet: the pack loader does not read the file and `ingest/run.py` does not pass the rules to the edge projector;
+  the Git connector emits no pull request record.
 
 ## Open points
 

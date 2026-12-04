@@ -1,0 +1,7 @@
+# Application pack app.app-reference: subclass triples for the concepts it adds (packs/app/app-reference/concepts.yml).
+# Application is a subclass of Service (OI-106, handoff decision O1), so every core shape that targets or requires a
+# Service also covers an Application. The triple must be in the data graph (or loaded with it) for SHACL to follow it.
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix usep: <https://usep.invalid/ontology/core#> .
+
+usep:Application rdfs:subClassOf usep:Service .
