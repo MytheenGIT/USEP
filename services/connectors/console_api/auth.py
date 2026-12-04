@@ -94,10 +94,3 @@ def require_session(request: Request) -> Session:
     request.state.actor = session.username  # for the access audit
     return session
 
-
-def require_admin(request: Request) -> Session:
-    """Administration only: settings, activity and the organization. Users get 403 here."""
-    session = require_session(request)
-    if session.role != "admin":
-        raise ConsoleError(403, "forbidden", "Only an administrator can do that")
-    return session

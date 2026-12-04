@@ -2,7 +2,7 @@
 
 React 18 + TypeScript + Vite, with Cytoscape.js (MIT) for the graph. No UI framework or router dependency: a few shared components, a hash router and CSS design tokens (light, dark, or follow the system).
 
-Flow: a signed-in user (admin or user) fills in a configuration. Only the administrator sees Settings and Activity. There are no steps: six connector tabs (Jira, Confluence, GitLab, GitHub, ServiceNow, Figma) sit side by side and open in any order. **No connector is mandatory**: each tab has a "Use <connector>" switch, off by default, and only the connectors that are on are checked, sent and read (at least one must be on). Each takes what it needs, with its token (a password for ServiceNow) in a field with an eye inside it:
+Flow: a signed-in user (admin or user) fills in a configuration. Both roles reach every page for now; per-role access comes later with an access screen. There are no steps: six connector tabs (Jira, Confluence, GitLab, GitHub, ServiceNow, Figma) sit side by side and open in any order. **No connector is mandatory**: each tab has a "Use <connector>" switch, off by default, and only the connectors that are on are checked, sent and read (at least one must be on). Each takes what it needs, with its token (a password for ServiceNow) in a field with an eye inside it:
 
 - **Jira**: any number of project keys, and/or its own JQL queries.
 - **Confluence**: any number of space keys or space links.

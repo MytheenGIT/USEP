@@ -7,10 +7,6 @@ import { useSession } from "../auth/AuthContext";
  * or alarm anything else on the page. */
 export function useSchedulerEnabled(): boolean | null {
   const { session, guard } = useSession();
-  // Only the administrator may read the schedule; a user gets no banner and no request.
-  const { data } = useAsync(
-    () => (session.role !== "admin" ? Promise.resolve(null) : guard(api.getSchedulerSettings(session.token)).catch(() => null)),
-    [session.token, session.role],
-  );
+  const { data } = useAsync(() => guard(api.getSchedulerSettings(session.token)).catch(() => null), [session.token]);
   return data?.enabled ?? null;
 }

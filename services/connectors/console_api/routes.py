@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, Request, Response
 
 from usep.ingestion.ports.audit import AuditEvent
 from console_api.accounts import check_login, is_sha256_hex
-from console_api.auth import Session, bearer_token, require_admin, require_session
+from console_api.auth import Session, bearer_token, require_session
 from console_api.errors import ConsoleError
 from console_api.ids import utc_now_iso, uuid7
 from console_api.connectivity import check_connection
@@ -74,7 +74,7 @@ async def read_organization(request: Request, session: Session = Depends(require
 
 
 @router.put("/organization", response_model=Organization)
-async def save_organization(payload: OrganizationUpdate, request: Request, session: Session = Depends(require_admin)) -> Organization:
+async def save_organization(payload: OrganizationUpdate, request: Request, session: Session = Depends(require_session)) -> Organization:
     state = request.app.state
     if not await update_organization(state.session_factory, state.settings.tenant_id, payload):
         raise ConsoleError(404, "not_found", "The organization is not set up; the seed did not run")
@@ -251,7 +251,7 @@ async def get_configuration(config_id: str, request: Request, session: Session =
 
 
 @router.get("/settings/scheduler", response_model=SchedulerSettings)
-async def get_scheduler_settings(request: Request, session: Session = Depends(require_admin)) -> SchedulerSettings:
+async def get_scheduler_settings(request: Request, session: Session = Depends(require_session)) -> SchedulerSettings:
     settings = request.app.state.settings
     enabled, cron = await request.app.state.scheduler_settings.get(settings.tenant_id, list(SPECS))
     return SchedulerSettings(enabled=enabled, cron=cron)
@@ -259,7 +259,7 @@ async def get_scheduler_settings(request: Request, session: Session = Depends(re
 
 @router.put("/settings/scheduler", response_model=SchedulerSettings)
 async def save_scheduler_settings(
-    payload: SchedulerSettings, request: Request, session: Session = Depends(require_admin)
+    payload: SchedulerSettings, request: Request, session: Session = Depends(require_session)
 ) -> SchedulerSettings:
     cron, errors = resolve_cron_settings(payload.enabled, payload.cron, list(SPECS))
     if errors:
@@ -306,18 +306,18 @@ def _json_rows(rows: list[dict]) -> list[dict]:
 
 
 @router.get("/data/connectors")
-async def list_registered_connectors(request: Request, session: Session = Depends(require_admin)) -> list[dict]:
+async def list_registered_connectors(request: Request, session: Session = Depends(require_session)) -> list[dict]:
     state = request.app.state
     return _json_rows(await state.connector_registry.list_connectors(state.settings.tenant_id))
 
 
 @router.get("/data/activities")
-async def list_connector_activities(request: Request, limit: int = 50, session: Session = Depends(require_admin)) -> list[dict]:
+async def list_connector_activities(request: Request, limit: int = 50, session: Session = Depends(require_session)) -> list[dict]:
     state = request.app.state
     return _json_rows(await state.connector_registry.list_activities(state.settings.tenant_id, max(1, min(limit, 200))))
 
 
 @router.get("/data/audit")
-async def list_audit_log(request: Request, limit: int = 50, session: Session = Depends(require_admin)) -> list[dict]:
+async def list_audit_log(request: Request, limit: int = 50, session: Session = Depends(require_session)) -> list[dict]:
     state = request.app.state
     return _json_rows(await state.connector_registry.list_audit(state.settings.tenant_id, max(1, min(limit, 200))))

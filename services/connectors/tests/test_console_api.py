@@ -205,16 +205,17 @@ def test_admin_and_user_sign_in_with_their_role(client) -> None:
     assert _login(client, "usr-pw", "admin").status_code == 401  # the user's password is not the admin's
 
 
-def test_user_can_build_but_not_reach_administration(client) -> None:
+def test_user_and_admin_have_the_same_pages_for_now(client) -> None:
+    # Until the access screen defines per-role access, both roles reach every page.
     user = _auth(client, "user", "usr-pw")
     assert client.get("/api/configurations", headers=user).status_code == 200
-    assert client.get("/api/organization", headers=user).status_code == 200  # the name is shown to everyone
-    assert client.put("/api/organization", headers=user, json={"name": "X"}).status_code == 403
-    assert client.get("/api/settings/scheduler", headers=user).status_code == 403
-    assert client.put("/api/settings/scheduler", headers=user, json={"enabled": False, "cron": {}}).status_code == 403
-    assert client.get("/api/data/activities", headers=user).status_code == 403
-    assert client.get("/api/data/audit", headers=user).status_code == 403
-    assert client.get("/api/data/connectors", headers=user).status_code == 403
+    assert client.get("/api/organization", headers=user).status_code == 200
+    assert client.put("/api/organization", headers=user, json={"name": "Acme"}).status_code == 200
+    assert client.get("/api/settings/scheduler", headers=user).status_code == 200
+    assert client.put("/api/settings/scheduler", headers=user, json={"enabled": True, "cron": {}}).status_code != 403
+    assert client.get("/api/data/activities", headers=user).status_code == 200
+    assert client.get("/api/data/audit", headers=user).status_code == 200
+    assert client.get("/api/data/connectors", headers=user).status_code == 200
 
 
 def test_admin_can_edit_the_organization(client) -> None:

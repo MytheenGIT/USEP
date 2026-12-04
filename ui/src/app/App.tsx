@@ -23,9 +23,6 @@ function Routes() {
   const route = useRoute();
   const { theme, setTheme } = useTheme();
   if (!session) return <LoginPage />;
-  // Activity and Settings are for the administrator; a user who opens the address gets this instead.
-  const adminOnly = route.name === "activity" || route.name === "settings";
-  const forbidden = adminOnly && session.role !== "admin";
   return (
     <>
     <ConfigurationsProvider>
@@ -37,9 +34,8 @@ function Routes() {
       {route.name === "processing" && <ProcessingPage key={route.id} id={route.id} />}
       {route.name === "agent" && <AgentPage key={route.id ?? "latest"} id={route.id} />}
       {route.name === "profile" && <ProfilePage theme={theme} onTheme={setTheme} />}
-      {forbidden && <EmptyState title="Only an administrator can open this page" action={<Link to={paths.configurations()}>Go to connectors</Link>} />}
-      {!forbidden && route.name === "settings" && <SettingsPage />}
-      {!forbidden && route.name === "activity" && <ActivityPage />}
+      {route.name === "settings" && <SettingsPage />}
+      {route.name === "activity" && <ActivityPage />}
       {route.name === "graph" && (
         <Suspense fallback={<Spinner label="Loading graph view" />}>
           <GraphPage key={route.id} id={route.id} themeKey={theme} />

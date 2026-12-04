@@ -5,7 +5,7 @@ SET search_path TO esl;
 SET client_min_messages = warning;
 
 -- Users belong to a group; the console's built-in admin is recorded under ADMIN.
-INSERT INTO groups (role_type) VALUES ('ADMIN') ON CONFLICT (role_type) DO NOTHING;
+INSERT INTO groups (role_type) VALUES ('ADMIN'),('USER') ON CONFLICT (role_type) DO NOTHING;
 
 -- Kinds of configuration (cf_type).
 INSERT INTO config_type (cf_type) VALUES ('INGESTION'), ('LLM'), ('DATA') , ('RAG') , ('ONTOLOGY') ON CONFLICT (cf_type) DO NOTHING;

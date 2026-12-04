@@ -22,11 +22,6 @@ const sessions = new Map<string, "admin" | "user">();
 function auth(token: string) {
   if (!sessions.has(token)) throw new ApiError(401, "Not signed in");
 }
-/** Administration only: a user's token gets 403, as the server answers. */
-function admin(token: string) {
-  auth(token);
-  if (sessions.get(token) !== "admin") throw new ApiError(403, "Only an administrator can do that");
-}
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -240,18 +235,18 @@ export const mockApi: Api = {
   async logout(token) { sessions.delete(token); },
   async connectorDefaults(token) { auth(token); return DEFAULTS; },
   async listConnectorRows(token) {
-    admin(token);
+    auth(token);
     return [{ id: 1, type: "JIRA", name: "Jira", url: "https://example.atlassian.net", project_id: "PAY", query: null, user_email: "admin@example.com", repo_list: ["PAY"], has_token: true, activities: 2, last_activity_at: "2026-11-25T09:00:00Z" }];
   },
   async listActivities(token) {
-    admin(token);
+    auth(token);
     return [
       { id: 2, connector_id: 1, connector_type: "JIRA", url: "https://example.atlassian.net", started_at: "2026-11-25T09:00:00Z", ended_at: "2026-11-25T09:00:04Z", status: "PASSED", details: null, size: 20480, hash_key: "raw/demo/jira/PAY/issue/PAY-2/abc.json", ingestion_type: "DELTA_INGESTION" },
       { id: 1, connector_id: 1, connector_type: "JIRA", url: "https://example.atlassian.net", started_at: "2026-11-24T09:00:00Z", ended_at: "2026-11-24T09:00:31Z", status: "PASSED", details: null, size: 512000, hash_key: "raw/demo/jira/PAY/issue/PAY-1/def.json", ingestion_type: "FULL_DATA_INGESTION" },
     ];
   },
   async listAudit(token) {
-    admin(token);
+    auth(token);
     return [
       { id: 2, created_at: "2026-11-25T09:00:04Z", trace_type: "CONNECTOR_ACTIVITY", trace_id: 2, details: "PASSED", version: "1.0.0" },
       { id: 1, created_at: "2026-11-24T09:00:31Z", trace_type: "CONNECTOR_ACTIVITY", trace_id: 1, details: "PASSED", version: "1.0.0" },
@@ -259,13 +254,13 @@ export const mockApi: Api = {
   },
   async getOrganization(token) { auth(token); return { ...organization }; },
   async saveOrganization(token, input) {
-    admin(token);
+    auth(token);
     organization = { name: input.name.trim(), address: input.address || null, website: input.website || null };
     return { ...organization };
   },
-  async getSchedulerSettings(token) { admin(token); return { ...scheduler, cron: { ...scheduler.cron } }; },
+  async getSchedulerSettings(token) { auth(token); return { ...scheduler, cron: { ...scheduler.cron } }; },
   async saveSchedulerSettings(token, settings) {
-    admin(token);
+    auth(token);
     await wait(400);
     scheduler = { ...settings, cron: { ...settings.cron } };
     return { ...scheduler, cron: { ...scheduler.cron } };
