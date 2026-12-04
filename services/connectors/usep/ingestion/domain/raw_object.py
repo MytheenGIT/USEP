@@ -1,12 +1,11 @@
-"""`RawObjectRef` and the canonical-JSON hashing and key scheme."""
+"""The canonical-JSON hashing and key scheme for raw objects."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
-from datetime import datetime
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID
 
 
@@ -19,52 +18,22 @@ def content_hash(canonical_bytes: bytes) -> str:
     return hashlib.sha256(canonical_bytes).hexdigest()
 
 
-def object_key(
-    tenant_id: UUID,
-    source: str,
-    scope_id: str,
-    object_type: str,
-    object_id: str,
-    content_hash_hex: str,
+def index_key(
+    tenant_id: UUID, source: str, scope_id: str, object_type: str, object_id: str, content_hash_hex: str
 ) -> str:
-    """`raw/{tenant_id}/{source}/{scope_id}/{object_type}/{object_id}/{content_hash}.json`.
+    """`raw_data/{tenant_id}/_index/{source}/{scope}/{object_type}/{object_id}/{content_hash}.json`.
 
-    No `connector_activity_id` in the key — the same object fetched again in a later run resolves
-    to the same prefix; only a changed content hash produces a new, distinct key,
-    so the old object is kept rather than silently overwritten, and "skip if
-    unchanged" dedupes across runs.
+    A small marker, not the data: its content is the data object's key. An object whose marker exists has these exact
+    bytes already stored, so the writer skips it. Scope and object id are percent-encoded to one path segment each.
     """
-    return f"raw/{tenant_id}/{source}/{scope_id}/{object_type}/{object_id}/{content_hash_hex}.json"
+    return (
+        f"raw_data/{tenant_id}/_index/{source}/{quote(scope_id, safe='')}/{object_type}/"
+        f"{quote(object_id, safe='')}/{content_hash_hex}.json"
+    )
 
 
-def raw_data_key(
-    connector_id: int, connector_activity_id: int, object_type: str, object_id: str, content_hash_hex: str
-) -> str:
-    """`raw_data/{connector_id}/{connector_activity_id}/{object_type}-{object id hash}-{content_hash}.json`.
-
-    The layout of the new data model: one folder per connector, one per read of it. Not used by the writer yet; it
-    switches over when connectors and their activities are rows in Postgres. The object id is hashed because a
-    source's id may hold `/` or be very long, and it is in the name so two objects read in one activity never share
-    a key.
-    """
-    id_hash = hashlib.sha256(object_id.encode("utf-8")).hexdigest()[:16]
-    return f"raw_data/{connector_id}/{connector_activity_id}/{object_type}-{id_hash}-{content_hash_hex}.json"
-
-
-@dataclass(frozen=True, slots=True)
-class RawObjectRef:
-    tenant_id: UUID
-    source: str
-    object_type: str
-    object_id: str
-    content_hash: str
-    scope_id: str
-    object_key: str
-    byte_size: int
-    connector_activity_id: UUID
-    imported_at: datetime
-    published_at: datetime | None
-    wrapped_dek: bytes | None
-    kek_id: str
-    tombstoned_at: datetime | None = None
-    first_seen_extra_at: datetime | None = None
+def raw_key(tenant_id: UUID, connector_id: object, activity_id: object, object_id: str) -> str:
+    """`raw_id/{tenant_id}/{connector_id}/{activity_id}/{object_id}.json`: one folder per connector and activity (the
+    activity is one sync run). ``connector_id`` is ``none`` outside the console. The object id is percent-encoded, so
+    a source id holding ``/`` stays one file name."""
+    return f"raw_id/{tenant_id}/{connector_id}/{activity_id}/{quote(object_id, safe='')}.json"

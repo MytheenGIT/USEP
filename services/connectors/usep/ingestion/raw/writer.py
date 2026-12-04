@@ -13,7 +13,9 @@ hash. `tenant_id` and `connector_activity_id` are bound at construction, not pas
 from __future__ import annotations
 
 import contextlib
+import json
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -22,20 +24,14 @@ import structlog
 
 from usep.core.clock import Clock
 from usep.ingestion.domain.events import QuarantineRecord, RawObjectPublished
-from usep.ingestion.domain.raw_object import (
-    RawObjectRef,
-    canonicalize,
-    content_hash,
-    object_key,
-    raw_data_key,
-)
+from usep.ingestion.domain.raw_object import canonicalize, content_hash, index_key, raw_key
+from usep.ingestion.normalize.redact import mask_payload
 from usep.ingestion.ports.audit import AuditEvent, AuditPort
 from usep.ingestion.ports.event_bus import EventPublisherPort
 from usep.ingestion.ports.key_store import KeyEncryptionPort
 from usep.ingestion.ports.object_store import ObjectStorePort
 from usep.ingestion.ports.quarantine import QuarantinePort
-from usep.ingestion.ports.raw_index import RawIndexPort
-from usep.ingestion.raw.crypto import encrypt, generate_data_key, pack
+from usep.ingestion.raw.sealed import seal
 from usep.sensitive.detector import detect as _default_detect
 from usep.sensitive.detector import payload_text
 from usep.sensitive.result import DetectionResult
@@ -90,7 +86,6 @@ class WriteResult:
 class RawPayloadWriter:
     def __init__(
         self,
-        raw_index: RawIndexPort,
         object_store: ObjectStorePort,
         key_store: KeyEncryptionPort,
         event_bus: EventPublisherPort,
@@ -103,7 +98,6 @@ class RawPayloadWriter:
         connector_row_id: int | None = None,
         activity_row_id: int | None = None,
     ) -> None:
-        self._raw_index = raw_index
         self._object_store = object_store
         self._key_store = key_store
         self._event_bus = event_bus
@@ -113,12 +107,11 @@ class RawPayloadWriter:
         self._tenant_id = tenant_id
         self._connector_activity_id = connector_activity_id
         self._detect = detector
-        # The new data model's S3 layout (db/connector_registry.py): raw_data/<connector_id>/<activity_id>/*.json.
-        # Both are None outside the console (the env-driven /sync route, the scheduler), where there is no
-        # connector row to mirror into. When set, every object this run handles -- written or unchanged -- gets a
-        # second copy here, so one activity's folder always holds everything that activity read.
+        # Data goes to raw_id/<tenant>/<connector>/<activity>/<object id>.json. The connector is "none" outside the
+        # console (no connector row), and the activity falls back to this run's own id.
         self._connector_row_id = connector_row_id
         self._activity_row_id = activity_row_id
+        self._keys_this_run: set[str] = set()
         # shortcut: a per-run total for connector_activity_size/hash_key (db/connector_registry.py), not a
         # per-object breakdown; upgrade when that table needs the real figures.
         self.bytes_written = 0
@@ -214,11 +207,26 @@ class RawPayloadWriter:
         digest = content_hash(canonical)
         self.bytes_written += len(canonical)
 
-        # Step 3: sensitive scan before any write or publish. Restricted personal data is withheld; a secret is
-        # stored encrypted and masked later by the normalize step, so the object is kept and the hit is audited.
+        # Step 3: sensitive scan before any write or publish. Personal data (card, Aadhaar, PAN, SSN) is masked before
+        # the object is stored, so it is never written, not even encrypted; the rest of the object, code included, is
+        # kept. A secret alone is stored encrypted, as before, and the normalize step masks it in the readable copy.
         detection = self._detect(payload_text(raw_payload))
         secret_reason = ""
-        if detection.matched and "Q-PII" not in detection.counts:
+        if "Q-PII" in detection.counts:
+            masked_counts: Counter[str] = Counter()
+            raw_payload = mask_payload(raw_payload, masked_counts)
+            canonical = canonicalize(raw_payload)
+            digest = content_hash(canonical)
+            await self._audit.record(
+                AuditEvent(
+                    source=source,
+                    action="object.redacted",
+                    status="ok",
+                    at=now,
+                    details={"object_id": object_id, "counts": dict(masked_counts)},
+                )
+            )
+        elif detection.matched:
             secret_reason = STORED_SECRET
             await self._audit.record(
                 AuditEvent(
@@ -229,30 +237,51 @@ class RawPayloadWriter:
                     details={"object_id": object_id, "counts": detection.counts},
                 )
             )
-        elif detection.matched:
-            reason_code = "Q-PII"
-            await self._quarantine.quarantine(
-                tenant_id,
-                source,
-                scope_id,
-                object_type,
-                object_id,
-                QuarantineRecord(reason_code=reason_code, detector_counts=detection.counts),
-            )
-            await self._audit.record(
-                AuditEvent(
-                    source=source,
-                    action="object.quarantined",
-                    status=reason_code,
-                    at=now,
-                    details={"object_id": object_id, "counts": detection.counts},
-                )
-            )
-            return WriteResult(Outcome.QUARANTINED, reason=reason_code)
 
-        # Step 4: dedupe on (tenant, source, object_type, object_id, content_hash).
-        ref = await self._raw_index.find(tenant_id, source, object_type, object_id, digest)
-        if ref is not None and ref.published_at is not None:
+        # Step 4: the key is derived from the content hash, so an existing key already holds these exact bytes.
+        # Such an object is not written again, but its event is still published: the store keeps no publish
+        # record, and a crash between the write and the publish must not lose the event.
+        index = index_key(tenant_id, source, scope_id, object_type, object_id, digest)
+        already_stored = await self._object_store.exists(index)
+        if already_stored:
+            key = json.loads(await self._object_store.get(index))["object_key"]  # where the earlier copy is
+        else:
+            key = self._new_data_key(object_id)
+            # Step 5: write the object. Encrypted under a fresh data key only when a secret was found.
+            # Clean objects are stored as plain canonical JSON. An object with a secret inside stays encrypted, so the
+            # secret is not readable in the store (the normalize step masks it in the readable copy).
+            stored = await seal(canonical, key, tenant_id, self._key_store) if secret_reason else canonical
+            await self._object_store.put(key, stored)
+            await self._object_store.put(index, json.dumps({"object_key": key}).encode())
+
+        # Step 6: publish the reference-only event once per object. A marker object (published/<event_id>) is written
+        # after the publish, so an unchanged object is not announced again on every run. A crash between the publish
+        # and the marker only repeats the event, with the same event_id (consumers dedupe on it).
+        event_id = _derive_event_id(tenant_id, source, object_type, object_id, digest)
+        marker = f"published/{event_id}"
+        if not (already_stored and await self._object_store.exists(marker)):
+            event = RawObjectPublished(
+                event_id=event_id,
+                schema_version=SCHEMA_VERSION,
+                tenant_id=tenant_id,
+                source=source,
+                scope_id=scope_id,
+                object_type=object_type,
+                object_id=object_id,
+                object_key=key,
+                content_hash=digest,
+                connector_activity_id=connector_activity_id,
+                checkpoint=checkpoint,
+                source_version=envelope.get("source_version"),
+                extracted_at=envelope.get("extracted_at"),
+                source_acl=envelope.get("acl") or {},
+            )
+            await self._event_bus.publish_raw(event)
+            await self._object_store.put(marker, b"")
+        self.landed.append((key, envelope.get("acl") or {}))
+
+        # Step 7: audit the import.
+        if already_stored:
             await self._audit.record(
                 AuditEvent(
                     source=source,
@@ -262,74 +291,7 @@ class RawPayloadWriter:
                     details={"object_id": object_id},
                 )
             )
-            self.landed.append((ref.object_key, envelope.get("acl") or {}))
-            await self._mirror_to_activity_path(ref.object_key, object_type, object_id, digest)
-            return WriteResult(Outcome.SKIPPED_UNCHANGED, object_key=ref.object_key, reason=secret_reason)
-
-        key = object_key(tenant_id, source, scope_id, object_type, object_id, digest)
-
-        aad = key.encode("utf-8") + str(tenant_id).encode("utf-8")
-        just_inserted = False
-        if ref is None:
-            # Step 5: generate a data key and wrap it. The index row is written FIRST and holds the
-            # wrapped key, so the key an object was encrypted with can never be lost or overwritten
-            # by a crash or by a second writer racing on the same object.
-            data_key = generate_data_key()
-            wrapped_dek, kek_id = await self._key_store.wrap(tenant_id, data_key)
-            new_ref = RawObjectRef(
-                tenant_id=tenant_id,
-                source=source,
-                object_type=object_type,
-                object_id=object_id,
-                content_hash=digest,
-                scope_id=scope_id,
-                object_key=key,
-                byte_size=len(canonical),
-                connector_activity_id=connector_activity_id,
-                imported_at=now,
-                published_at=None,
-                wrapped_dek=wrapped_dek,
-                kek_id=kek_id,
-            )
-            just_inserted = await self._raw_index.insert_if_absent(new_ref)
-            if just_inserted:
-                ref = new_ref
-            else:  # another writer got there first: use its row and its key
-                ref = await self._raw_index.find(tenant_id, source, object_type, object_id, digest)
-        if ref is None or ref.wrapped_dek is None:
-            raise RuntimeError("raw object was erased or its index row is missing")
-        if not just_inserted:
-            data_key = await self._key_store.unwrap(tenant_id, ref.wrapped_dek, ref.kek_id)
-
-        # Step 6: put the ciphertext, unless it is already there (a retry after a crash, or a racing
-        # writer). Any writer encrypts with the key in the index row, so every copy decrypts.
-        if just_inserted or not await self._object_store.exists(key):
-            await self._object_store.put(key, pack(encrypt(canonical, data_key, aad=aad)))
-        await self._mirror_to_activity_path(key, object_type, object_id, digest)
-
-        # Step 7: publish the reference-only event. event_id is deterministic, so a
-        # retried publish after a lost ack reuses the same idempotency key.
-        event = RawObjectPublished(
-            event_id=_derive_event_id(tenant_id, source, object_type, object_id, digest),
-            schema_version=SCHEMA_VERSION,
-            tenant_id=tenant_id,
-            source=source,
-            scope_id=scope_id,
-            object_type=object_type,
-            object_id=object_id,
-            object_key=key,
-            content_hash=digest,
-            connector_activity_id=connector_activity_id,
-            checkpoint=checkpoint,
-            source_version=envelope.get("source_version"),
-            extracted_at=envelope.get("extracted_at"),
-            source_acl=envelope.get("acl") or {},
-        )
-        await self._event_bus.publish_raw(event)
-        await self._raw_index.mark_published(ref)
-        self.landed.append((key, envelope.get("acl") or {}))
-
-        # Step 8: audit the import.
+            return WriteResult(Outcome.SKIPPED_UNCHANGED, object_key=key, reason=secret_reason)
         await self._audit.record(
             AuditEvent(
                 source=source,
@@ -341,16 +303,15 @@ class RawPayloadWriter:
         )
         return WriteResult(Outcome.WRITTEN, object_key=key, reason=secret_reason)
 
-    async def _mirror_to_activity_path(self, canonical_key: str, object_type: str, object_id: str, digest: str) -> None:
-        """Copies the same ciphertext bytes to ``raw_data/<connector_id>/<activity_id>/...`` (no-op outside the
-        console). The copy decrypts only with the canonical key above, because the AAD is bound to it -- this is a
-        second address for the same encrypted file, not a second encryption. Never fails the run: a storage hiccup
-        here is logged, and the canonical object (already written) is unaffected."""
-        if self._connector_row_id is None or self._activity_row_id is None:
-            return
-        mirror_key = raw_data_key(self._connector_row_id, self._activity_row_id, object_type, object_id, digest)
-        try:
-            data = await self._object_store.get(canonical_key)
-            await self._object_store.put(mirror_key, data)
-        except Exception as exc:  # noqa: BLE001 -- bookkeeping only; the canonical object already exists
-            logger.warning("raw_data_path.mirror_failed", key=mirror_key, error=type(exc).__name__)
+    def _new_data_key(self, object_id: str) -> str:
+        """This run's key for an object. Two objects of one run that map to the same name get -2, -3 ... so neither
+        overwrites the other."""
+        base = raw_key(
+            self._tenant_id, self._connector_row_id or "none", self._activity_row_id or self._connector_activity_id, object_id,
+        )
+        key, n = base, 1
+        while key in self._keys_this_run:
+            n += 1
+            key = base.removesuffix(".json") + f"-{n}.json"
+        self._keys_this_run.add(key)
+        return key

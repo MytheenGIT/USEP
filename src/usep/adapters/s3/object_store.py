@@ -22,7 +22,12 @@ class S3ObjectStore:
 
     async def get(self, key: str) -> bytes:
         def _get() -> bytes:
-            return bytes(self._client.get_object(Bucket=self._bucket, Key=key)["Body"].read())
+            try:
+                return bytes(self._client.get_object(Bucket=self._bucket, Key=key)["Body"].read())
+            except ClientError as exc:
+                if exc.response.get("Error", {}).get("Code") in {"NoSuchKey", "404"}:
+                    raise FileNotFoundError(key) from exc
+                raise
 
         return await asyncio.to_thread(_get)
 
@@ -34,6 +39,18 @@ class S3ObjectStore:
                 return False
             raise
         return True
+
+    async def list_keys(self, prefix: str) -> list[str]:
+        def _list() -> list[str]:
+            keys: list[str] = []
+            for page in self._client.get_paginator("list_objects_v2").paginate(Bucket=self._bucket, Prefix=prefix):
+                keys.extend(item["Key"] for item in page.get("Contents", []))
+            return keys
+
+        return await asyncio.to_thread(_list)
+
+    async def delete(self, key: str) -> None:
+        await asyncio.to_thread(self._client.delete_object, Bucket=self._bucket, Key=key)
 
     async def check(self) -> list[str]:
         """Fail fast if the bucket cannot be used; return warnings about write-once protection.

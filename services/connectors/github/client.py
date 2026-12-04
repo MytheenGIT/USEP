@@ -1,9 +1,9 @@
 from __future__ import annotations
 
+import base64
 from typing import Any
 
 import httpx
-
 from common.client_base import BaseAPIClient, ClientRuntime
 from common.timeutil import parse_ts
 
@@ -40,6 +40,24 @@ class GitHubClient(BaseAPIClient):
             if not next_url:
                 return items
             response = await self.get_response(next_url)
+
+    async def get_default_head(self, full_name: str) -> str:
+        """The commit id at the head of the repository's default branch."""
+        repo = await self.get_repo(full_name)
+        commit = await self.get_json(f"/repos/{full_name}/commits/{repo['default_branch']}")
+        return str(commit["sha"])
+
+    async def list_tree(self, full_name: str, sha: str) -> list[dict[str, Any]]:
+        """Every entry in the commit's tree (folders, files, links), with path, mode, size and blob id. GitHub cuts the
+        list at 100,000 entries; a cut list is raised, not used partly."""
+        tree = await self.get_json(f"/repos/{full_name}/git/trees/{sha}", {"recursive": "1"})
+        if tree.get("truncated"):
+            raise RuntimeError("repository tree is too large to snapshot through the API (GitHub truncated it)")
+        return tree["tree"]
+
+    async def get_blob(self, full_name: str, sha: str) -> bytes:
+        blob = await self.get_json(f"/repos/{full_name}/git/blobs/{sha}")
+        return base64.b64decode(blob["content"])  # GitHub wraps the base64 in newlines; b64decode skips them
 
     async def get_current_user(self) -> dict[str, Any]:
         return await self.get_json("/user")

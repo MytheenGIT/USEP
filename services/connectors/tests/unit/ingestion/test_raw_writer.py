@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from uuid import uuid4
 
 import pytest
@@ -9,8 +10,8 @@ from tests.fakes.event_bus import InMemoryEventBus
 from tests.fakes.key_store import InMemoryKeyEncryption
 from tests.fakes.object_store import InMemoryObjectStore
 from tests.fakes.quarantine import InMemoryQuarantine
-from tests.fakes.raw_index import InMemoryRawIndex
 
+from usep.ingestion.raw.sealed import open_stored
 from usep.ingestion.raw.writer import STORED_SECRET, EnvelopeError, RawPayloadWriter
 
 TENANT = uuid4()
@@ -21,59 +22,53 @@ def _envelope(object_type: str = "issue", scope_id: str = "PROJ", checkpoint: st
     return {"_usep": {"object_type": object_type, "scope_id": scope_id, "checkpoint": checkpoint}}
 
 
-def _writer() -> tuple[
-    RawPayloadWriter,
-    InMemoryRawIndex,
-    InMemoryObjectStore,
-    InMemoryEventBus,
-    InMemoryQuarantine,
-    InMemoryAudit,
-]:
-    raw_index = InMemoryRawIndex()
+def _writer():
     object_store = InMemoryObjectStore()
     event_bus = InMemoryEventBus()
     quarantine = InMemoryQuarantine()
     audit = InMemoryAudit()
+    keys = InMemoryKeyEncryption()
     writer = RawPayloadWriter(
-        raw_index,
-        object_store,
-        InMemoryKeyEncryption(),
-        event_bus,
-        quarantine,
-        audit,
-        FakeClock(),
-        TENANT,
-        RUN,
+        object_store, keys, event_bus, quarantine, audit, FakeClock(), TENANT, RUN,
     )
-    return writer, raw_index, object_store, event_bus, quarantine, audit
+    return writer, object_store, keys, event_bus, quarantine, audit
+
+
+def _raw(object_store) -> dict:
+    return {k: v for k, v in object_store.objects.items() if k.startswith("raw_id/") and "/_index/" not in k}
+
+
+async def _read_back(keys, object_store) -> dict:
+    [key] = list(_raw(object_store))
+    return json.loads(await open_stored(object_store.objects[key], key, TENANT, keys))
 
 
 @pytest.mark.asyncio
 async def test_overlap_window_single_write_after_dedupe() -> None:
-    writer, raw_index, *_ = _writer()
+    writer, object_store, *_ = _writer()
     payload = {"summary": "Example", **_envelope()}
     ref1 = await writer.write("jira", "PROJ-1", payload)
     ref2 = await writer.write("jira", "PROJ-1", payload)
-    assert ref1.outcome == "written" and ref1.object_key.startswith("raw/")
+    assert ref1.outcome == "written" and ref1.object_key.startswith("raw_id/")
     assert ref2.outcome == "skipped_unchanged"
     assert ref2.object_key == ref1.object_key  # skipped_unchanged resolves to the same reference
-    assert len(raw_index.all_refs()) == 1
+    assert len(_raw(object_store)) == 1
 
 
 @pytest.mark.asyncio
 async def test_out_of_order_events_are_idempotent() -> None:
-    writer, raw_index, _, event_bus, *_ = _writer()
+    writer, object_store, _, event_bus, *_ = _writer()
     payload = {"summary": "Example", **_envelope(object_type="commit", scope_id="grp/proj")}
 
     await writer.write("gitlab", "abc123", payload)
     await writer.write("gitlab", "abc123", payload)
-    assert len(raw_index.all_refs()) == 1
-    assert len(event_bus.published) == 1  # same event_id both times; not duplicated
+    assert len(_raw(object_store)) == 1
+    assert len(event_bus.published) == 1  # an unchanged object is announced once, not on every run
 
 
 @pytest.mark.asyncio
 async def test_schema_drift_quarantined_not_dropped() -> None:
-    writer, _, object_store, event_bus, quarantine, audit = _writer()
+    writer, object_store, _, event_bus, quarantine, audit = _writer()
 
     class NotJsonSerializable:
         pass
@@ -104,10 +99,10 @@ async def test_envelope_incomplete_is_rejected() -> None:
 async def test_metadata_only_change_does_not_create_a_new_version() -> None:
     """The _usep envelope is stripped before hashing, so a changed checkpoint
     alone is not a new content version."""
-    writer, raw_index, *_ = _writer()
+    writer, object_store, *_ = _writer()
     await writer.write("jira", "PROJ-1", {"summary": "same", **_envelope(checkpoint="c1")})
     await writer.write("jira", "PROJ-1", {"summary": "same", **_envelope(checkpoint="c2")})
-    assert len(raw_index.all_refs()) == 1
+    assert len(_raw(object_store)) == 1
 
 
 @pytest.mark.asyncio
@@ -130,23 +125,21 @@ async def test_publish_reference_only_no_payload_bytes() -> None:
 
 
 @pytest.mark.asyncio
-async def test_pii_payload_quarantined_before_any_write() -> None:
-    writer, raw_index, object_store, event_bus, quarantine, audit = _writer()
+async def test_pii_is_masked_before_the_write_and_the_card_number_is_never_stored() -> None:
+    writer, object_store, _, event_bus, quarantine, audit = _writer()
     ref = await writer.write(
         "jira", "PROJ-3", {"summary": "Card on file: 4111 1111 1111 1111", **_envelope()}
     )
-    assert (ref.outcome, ref.reason) == ("quarantined", "Q-PII")
-    assert raw_index.all_refs() == []
-    assert object_store.objects == {}
-    assert event_bus.published == []
-    assert quarantine.entries[0].record.detector_counts == {"Q-PII": 1}
+    assert ref.outcome == "written"
+    [stored] = [v for k, v in object_store.objects.items() if k.startswith("raw_id/") and not k.count("/_index/")]
+    assert b"4111" not in stored and b"[REDACTED:CARD]" in stored  # the readable copy omits the number
+    assert quarantine.entries == []
     assert "4111" not in repr(audit.entries)
-    assert "4111" not in repr(quarantine.entries)
 
 
 @pytest.mark.asyncio
 async def test_source_version_and_acl_go_on_the_event_and_default_to_owners_only() -> None:
-    writer, raw_index, _, event_bus, *_ = _writer()
+    writer, _, _, event_bus, *_ = _writer()
     envelope = _envelope()
     envelope["_usep"].update(source_version="2026-01-01T00:00:00Z", acl={"project_key": "ABC"})
 
@@ -158,20 +151,9 @@ async def test_source_version_and_acl_go_on_the_event_and_default_to_owners_only
     assert event.acl_ref == "owners-only"  # LLD 4.4: unmapped permission is visible to owners only
 
 
-async def _read_back(writer, raw_index, object_store) -> dict:
-    import json
-
-    from usep.ingestion.raw.crypto import decrypt, unpack
-
-    [ref] = raw_index.all_refs()
-    data_key = await writer._key_store.unwrap(TENANT, ref.wrapped_dek, ref.kek_id)
-    aad = ref.object_key.encode() + str(TENANT).encode()
-    return json.loads(decrypt(unpack(object_store.objects[ref.object_key]), data_key, aad=aad))
-
-
 @pytest.mark.asyncio
-async def test_retry_after_a_failed_put_reuses_the_stored_key_so_the_object_decrypts() -> None:
-    writer, raw_index, object_store, *_ = _writer()
+async def test_retry_after_a_failed_put_writes_the_object_and_it_decrypts() -> None:
+    writer, object_store, keys, *_ = _writer()
     real_put = object_store.put
 
     async def failing_put(key: str, data: bytes) -> None:
@@ -180,34 +162,12 @@ async def test_retry_after_a_failed_put_reuses_the_stored_key_so_the_object_decr
     object_store.put = failing_put  # type: ignore[method-assign]
     first = await writer.write("jira", "PROJ-1", {"summary": "s", **_envelope()})
     assert first.outcome == "failed" and object_store.objects == {}
-    assert [r.published_at for r in raw_index.all_refs()] == [None]  # the key is already safe in the index
 
     object_store.put = real_put  # type: ignore[method-assign]
     second = await writer.write("jira", "PROJ-1", {"summary": "s", **_envelope()})
 
     assert second.outcome == "written"
-    assert await _read_back(writer, raw_index, object_store) == {"summary": "s"}
-
-
-@pytest.mark.asyncio
-async def test_a_writer_that_loses_the_insert_race_uses_the_winners_key() -> None:
-    import dataclasses
-
-    from usep.ingestion.raw.crypto import generate_data_key
-
-    writer, raw_index, object_store, *_ = _writer()
-    real_insert = raw_index.insert_if_absent
-
-    async def racing_insert(ref):  # a competing writer inserts its own row, with its own key, first
-        wrapped, kek_id = await writer._key_store.wrap(TENANT, generate_data_key())
-        await real_insert(dataclasses.replace(ref, wrapped_dek=wrapped, kek_id=kek_id))
-        return False
-
-    raw_index.insert_if_absent = racing_insert  # type: ignore[method-assign]
-    result = await writer.write("jira", "PROJ-1", {"summary": "s", **_envelope()})
-
-    assert result.outcome == "written"
-    assert await _read_back(writer, raw_index, object_store) == {"summary": "s"}  # decrypts with the stored key
+    assert await _read_back(keys, object_store) == {"summary": "s"}
 
 
 @pytest.mark.asyncio
@@ -230,12 +190,29 @@ async def test_a_failing_audit_sink_does_not_hide_a_failed_write() -> None:
 
 @pytest.mark.asyncio
 async def test_secret_payload_is_stored_marked_and_never_leaks_its_value() -> None:
-    writer, raw_index, object_store, event_bus, quarantine, audit = _writer()
+    writer, object_store, _, event_bus, quarantine, audit = _writer()
     token = "glpat-" + "x" * 20
     ref = await writer.write("jira", "PROJ-4", {"summary": f"deploy with {token}", **_envelope()})
     assert (ref.outcome, ref.reason) == ("written", STORED_SECRET)
-    assert len(object_store.objects) == 1
+    assert len(_raw(object_store)) == 1
     assert len(event_bus.published) == 1
     assert quarantine.entries == []
     assert any(e.action == "object.secret_detected" for e in audit.entries)
     assert token not in repr(audit.entries)
+
+
+@pytest.mark.asyncio
+async def test_a_publish_that_failed_is_retried_on_the_next_write() -> None:
+    writer, object_store, _, event_bus, *_ = _writer()
+    real_publish = event_bus.publish_raw
+
+    async def failing_publish(event) -> None:
+        raise OSError("bus down")
+
+    event_bus.publish_raw = failing_publish  # type: ignore[method-assign]
+    first = await writer.write("jira", "PROJ-1", {"summary": "s", **_envelope()})
+    assert first.outcome == "failed"
+
+    event_bus.publish_raw = real_publish  # type: ignore[method-assign]
+    second = await writer.write("jira", "PROJ-1", {"summary": "s", **_envelope()})
+    assert second.outcome == "skipped_unchanged" and len(event_bus.published) == 1

@@ -16,18 +16,16 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urlparse
 
 import structlog
-
 from common.client_base import error_detail
 from common.connector_base import ObjectError, ScopeCheck, ScopeFetch, SourceCheck
 from common.scopes import repo_path_from_link
+from common.snapshot import RepoSnapshot, stage_snapshot
 from common.source_document import SourceType
 from common.timeutil import to_utc_iso
 from gitlab.client import GitLabClient
 from gitlab.models import GitLabApproval, GitLabCommit, GitLabDiff, GitLabDocument, GitLabNote
-
 
 logger = structlog.get_logger(__name__)
 
@@ -51,8 +49,10 @@ class GitLabConnector:
         mr_concurrency: int = 4,
         all_member_projects: bool = False,
         max_member_projects: int = 500,
+        snapshot_max_file_bytes: int | None = None,
     ) -> None:
         self._client = client
+        self._snapshot_max_file_bytes = snapshot_max_file_bytes  # None: no snapshot
         self._explicit = list(dict.fromkeys(str(p).strip() for p in project_ids if str(p).strip()))
         self._page_size = page_size
         self._mr_concurrency = max(1, mr_concurrency)
@@ -194,6 +194,17 @@ class GitLabConnector:
             self._client.get_mr_diffs(pid, iid),
         )
         return self._normalize_mr(scope, project, mr, commits, notes, approvals, diffs)
+
+    async def snapshot(self, scope: str, cursor: str | None) -> RepoSnapshot | None:
+        """The project's files at the head of its default branch, or None when that head is ``cursor``."""
+        if self._snapshot_max_file_bytes is None:
+            return None
+        project_id, head = await self._client.get_default_head(project_ref_from_scope(scope))
+        if head == cursor:
+            return None
+        return await stage_snapshot(
+            lambda path: self._client.download_archive(project_id, head, path), head, self._snapshot_max_file_bytes
+        )
 
     async def fetch_scope(self, scope: str, cursor: str | None) -> ScopeFetch:
         project = await self._client.get_project(project_ref_from_scope(scope))

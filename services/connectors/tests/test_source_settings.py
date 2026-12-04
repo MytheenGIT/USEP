@@ -9,9 +9,9 @@ JIRA = {"enabled": True, "base_url": "https://x.atlassian.net", "email": "a@b.c"
 
 
 def test_lists_can_be_comma_separated_or_json_and_repeats_are_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("USEP_INGESTION_JIRA_PROJECT_KEYS", "ENG, OPS ,ENG;;DOCS")
-    monkeypatch.setenv("USEP_INGESTION_CONFLUENCE_SPACE_KEYS", '["ENG", "OPS"]')
-    monkeypatch.setenv("USEP_INGESTION_GITLAB_PROJECT_IDS", "group/a\ngroup/b,42")
+    monkeypatch.setenv("INGESTION_JIRA_PROJECT_KEYS", "ENG, OPS ,ENG;;DOCS")
+    monkeypatch.setenv("INGESTION_CONFLUENCE_SPACE_KEYS", '["ENG", "OPS"]')
+    monkeypatch.setenv("INGESTION_GITLAB_PROJECT_IDS", "group/a\ngroup/b,42")
 
     assert JiraSettings().project_keys == ["ENG", "OPS", "DOCS"]
     assert ConfluenceSettings().space_keys == ["ENG", "OPS"]
@@ -19,7 +19,7 @@ def test_lists_can_be_comma_separated_or_json_and_repeats_are_dropped(monkeypatc
 
 
 def test_jql_queries_are_one_per_line_so_commas_inside_a_query_survive(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("USEP_INGESTION_JIRA_JQL_QUERIES", "project in (ENG, OPS) AND type = Bug\nlabels = release")
+    monkeypatch.setenv("INGESTION_JIRA_JQL_QUERIES", "project in (ENG, OPS) AND type = Bug\nlabels = release")
 
     assert JiraSettings().jql_queries == ["project in (ENG, OPS) AND type = Bug", "labels = release"]
 
@@ -90,7 +90,7 @@ def test_servicenow_needs_an_instance_a_login_and_tables() -> None:
 
     assert ServiceNowSettings(**full).problems() == [] and ServiceNowSettings(**full).tables == ["incident", "change_request"]
     assert {p.split(" ")[0] for p in ServiceNowSettings(enabled=True).problems()} == {
-        "USEP_INGESTION_SERVICENOW_BASE_URL", "USEP_INGESTION_SERVICENOW_USERNAME", "USEP_INGESTION_SERVICENOW_PASSWORD", "USEP_INGESTION_SERVICENOW_TABLES",
+        "INGESTION_SERVICENOW_BASE_URL", "INGESTION_SERVICENOW_USERNAME", "INGESTION_SERVICENOW_PASSWORD", "INGESTION_SERVICENOW_TABLES",
     }
     assert any("not a ServiceNow table" in p for p in ServiceNowSettings(**{**full, "tables": ["incident;drop"]}).problems())
 

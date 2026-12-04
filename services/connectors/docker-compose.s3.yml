@@ -19,9 +19,9 @@ services:
 
   connectors:
     environment:
-      USEP_INGESTION_RAW_STORE: s3
-      USEP_INGESTION_S3_BUCKET: usep-raw
-      USEP_INGESTION_S3_REGION: us-east-1
+      INGESTION_RAW_STORE: s3
+      INGESTION_S3_BUCKET: usep-raw
+      INGESTION_S3_REGION: us-east-1
       AWS_ENDPOINT_URL_S3: http://s3mock:9090
       AWS_ACCESS_KEY_ID: local
       AWS_SECRET_ACCESS_KEY: local

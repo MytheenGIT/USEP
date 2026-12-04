@@ -13,6 +13,7 @@ from typing import Any
 
 from usep.sensitive import patterns as p
 
+
 def _is_card(text: str) -> bool:
     digits = "".join(ch for ch in text if ch.isdigit())
     return 13 <= len(digits) <= 19 and p.luhn_is_valid(digits)

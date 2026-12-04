@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import hashlib
 from uuid import uuid4
 
-from usep.ingestion.domain.raw_object import canonicalize, content_hash, object_key, raw_data_key
+from usep.ingestion.domain.raw_object import canonicalize, content_hash, index_key, raw_key
 
 TENANT = uuid4()
 
@@ -22,26 +21,19 @@ def test_content_hash_changes_when_payload_changes() -> None:
     assert len(h1) == 64  # sha256 hex
 
 
-def test_object_key_has_no_run_id_and_is_stable_across_runs() -> None:
-    """D11: the same (tenant, source, scope, type, id, hash) always resolves to the
-    same key, regardless of which run produced it — fixes the PoC's connector_activity_id-in-key bug."""
-    key1 = object_key(TENANT, "jira", "PROJ", "issue", "PROJ-1", "deadbeef")
-    key2 = object_key(TENANT, "jira", "PROJ", "issue", "PROJ-1", "deadbeef")
-    assert key1 == key2
-    assert "connector_activity_id" not in key1
-    assert key1 == f"raw/{TENANT}/jira/PROJ/issue/PROJ-1/deadbeef.json"
+def test_index_key_is_stable_and_changes_with_the_content_hash() -> None:
+    key = index_key(TENANT, "jira", "PROJ", "issue", "PROJ-1", "deadbeef")
+    assert key == index_key(TENANT, "jira", "PROJ", "issue", "PROJ-1", "deadbeef")
+    assert key == f"raw_data/{TENANT}/_index/jira/PROJ/issue/PROJ-1/deadbeef.json"
+    assert index_key(TENANT, "jira", "PROJ", "issue", "PROJ-1", "hash2") != key
 
 
-def test_raw_data_key_is_one_folder_per_connector_and_activity() -> None:
-    key = raw_data_key(7, 42, "issue", "PROJ-1", "deadbeef")
-    assert key == f"raw_data/7/42/issue-{hashlib.sha256(b'PROJ-1').hexdigest()[:16]}-deadbeef.json"
-    assert key.count("/") == 3  # an object id holding "/" must not add folders
-    assert raw_data_key(7, 42, "issue", "a/b", "deadbeef").count("/") == 3
-    # two objects with the same content, read in one activity, must not overwrite each other
-    assert raw_data_key(7, 42, "issue", "PROJ-2", "deadbeef") != key
+def test_index_key_keeps_a_scope_or_id_with_slashes_in_one_segment() -> None:
+    assert index_key(TENANT, "gitlab", "acme/checkout", "mr", "7", "h").count("/") == 7  # no extra folders
+    assert "acme%2Fcheckout" in index_key(TENANT, "gitlab", "acme/checkout", "mr", "7", "h")
 
 
-def test_object_key_changes_when_content_hash_changes() -> None:
-    key1 = object_key(TENANT, "jira", "PROJ", "issue", "PROJ-1", "hash1")
-    key2 = object_key(TENANT, "jira", "PROJ", "issue", "PROJ-1", "hash2")
-    assert key1 != key2
+def test_raw_key_is_one_folder_per_connector_and_activity() -> None:
+    key = raw_key(TENANT, "c1", "a1", "PROJ-1")
+    assert key == f"raw_id/{TENANT}/c1/a1/PROJ-1.json"
+    assert raw_key(TENANT, "c1", "a1", "a/b") == f"raw_id/{TENANT}/c1/a1/a%2Fb.json"

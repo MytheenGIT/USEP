@@ -16,6 +16,9 @@ Q_PII = "Q-PII"
 
 # ---- secrets (Q-SECRET) -----------------------------------------------------------
 GITLAB_PAT_RE = re.compile(r"glpat-[A-Za-z0-9_-]{20,}")
+# GitHub: classic tokens (ghp_ personal, gho_ OAuth, ghu_ user-to-server, ghs_ server-to-server, ghr_ refresh) and
+# fine-grained personal access tokens (github_pat_). Matched by prefix and length, like the GitLab pattern.
+GITHUB_TOKEN_RE = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})\b")
 ATLASSIAN_TOKEN_RE = re.compile(r"ATATT3[A-Za-z0-9+/_=-]{20,}")
 AWS_ACCESS_KEY_RE = re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b")
 PEM_PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
@@ -23,6 +26,7 @@ BEARER_TOKEN_RE = re.compile(r"Bearer\s+[A-Za-z0-9\-_.=]{20,}")
 
 SECRET_PATTERNS: dict[str, re.Pattern[str]] = {
     "gitlab_pat": GITLAB_PAT_RE,
+    "github_token": GITHUB_TOKEN_RE,
     "atlassian_token": ATLASSIAN_TOKEN_RE,
     "aws_access_key": AWS_ACCESS_KEY_RE,
     "pem_private_key": PEM_PRIVATE_KEY_RE,

@@ -6,9 +6,6 @@ from typing import Annotated, ClassVar, Literal
 from uuid import UUID
 
 from apscheduler.triggers.cron import CronTrigger
-from pydantic import BeforeValidator, Field, field_validator
-from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
-
 from common.infisical import load_settings_into_environ
 from common.scopes import (
     confluence_scope_problem,
@@ -18,7 +15,8 @@ from common.scopes import (
     servicenow_table_problem,
     valid_project_key,
 )
-
+from pydantic import BeforeValidator, Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 APP_VERSION = "0.1.0"
 
@@ -71,7 +69,7 @@ class _Source(BaseSettings):
 
 
 class AdoSettings(_Source):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_ADO_", env_ignore_empty=True)
+    model_config = SettingsConfigDict(env_prefix="INGESTION_ADO_", env_ignore_empty=True)
     _fields: ClassVar[tuple[str, ...]] = ("pat", "project_names")
 
     base_url: str = ""  # e.g., https://dev.azure.com/myorganization
@@ -87,7 +85,7 @@ class AdoSettings(_Source):
 
 
 class JiraSettings(_Source):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_JIRA_", env_ignore_empty=True)
+    model_config = SettingsConfigDict(env_prefix="INGESTION_JIRA_", env_ignore_empty=True)
     _fields: ClassVar[tuple[str, ...]] = ("email", "api_token", "jql", "jql_queries", "project_keys")
 
     base_url: str = ""
@@ -118,7 +116,7 @@ class JiraSettings(_Source):
 
 
 class GitLabSettings(_Source):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_GITLAB_", env_ignore_empty=True)
+    model_config = SettingsConfigDict(env_prefix="INGESTION_GITLAB_", env_ignore_empty=True)
     _fields: ClassVar[tuple[str, ...]] = ("private_token", "project_ids", "all_member_projects")
 
     base_url: str = "https://gitlab.com"
@@ -143,10 +141,13 @@ class GitLabSettings(_Source):
             out.append(f"give {self._env('project_ids')} or set {self._env('all_member_projects')}=true")
         out += [f"{self._env('project_ids')}: {p}" for s in self.project_ids if (p := gitlab_scope_problem(s))]
         return out
+    # Whole-repository snapshot: the default branch's files, one raw object per file (see GitHubSettings).
+    snapshot_enabled: bool = True
+    snapshot_max_file_bytes: int = 10 * 1024**3
 
 
 class ConfluenceSettings(_Source):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_CONFLUENCE_", env_ignore_empty=True)
+    model_config = SettingsConfigDict(env_prefix="INGESTION_CONFLUENCE_", env_ignore_empty=True)
     _fields: ClassVar[tuple[str, ...]] = ("email", "api_token", "space_keys")
 
     base_url: str = ""
@@ -169,7 +170,7 @@ class ConfluenceSettings(_Source):
 
 
 class GitHubSettings(_Source):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_GITHUB_", env_ignore_empty=True)
+    model_config = SettingsConfigDict(env_prefix="INGESTION_GITHUB_", env_ignore_empty=True)
     _fields: ClassVar[tuple[str, ...]] = ("token", "repositories", "all_member_projects")
 
     # https://api.github.com, or https://<host>/api/v3 for GitHub Enterprise.
@@ -183,6 +184,10 @@ class GitHubSettings(_Source):
     max_member_projects: int = 500
     page_size: int = 50
     requests_per_second: float = 10.0
+    # Whole-repository snapshot: the default branch's files, one raw object per file. A file over this many bytes
+    # is skipped and recorded. Binary files are always skipped.
+    snapshot_enabled: bool = True
+    snapshot_max_file_bytes: int = 10 * 1024**3
 
     def _check(self) -> list[str]:
         out = self._required("base_url", "token")
@@ -195,7 +200,7 @@ class GitHubSettings(_Source):
 
 
 class ServiceNowSettings(_Source):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_SERVICENOW_", env_ignore_empty=True)
+    model_config = SettingsConfigDict(env_prefix="INGESTION_SERVICENOW_", env_ignore_empty=True)
     _fields: ClassVar[tuple[str, ...]] = ("username", "password", "tables")
 
     base_url: str = ""  # https://<instance>.service-now.com
@@ -217,7 +222,7 @@ class ServiceNowSettings(_Source):
 
 
 class FigmaSettings(_Source):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_FIGMA_", env_ignore_empty=True)
+    model_config = SettingsConfigDict(env_prefix="INGESTION_FIGMA_", env_ignore_empty=True)
     _fields: ClassVar[tuple[str, ...]] = ("access_token", "file_keys")
 
     base_url: str = "https://api.figma.com"
@@ -241,7 +246,7 @@ class SchedulerSettings(BaseSettings):
     # real, intentional value ("use the interval instead"), and that flag would silently replace it with the
     # field's default cron string instead. ``enabled`` and the interval fields keep the ordinary crash-on-blank
     # behavior as a tradeoff for that.
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_SCHEDULER_")
+    model_config = SettingsConfigDict(env_prefix="INGESTION_SCHEDULER_")
 
     enabled: bool = True
     jira_interval_minutes: int = 30
@@ -270,9 +275,9 @@ class SchedulerSettings(BaseSettings):
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="USEP_INGESTION_", extra="ignore", env_ignore_empty=True)
+    model_config = SettingsConfigDict(env_prefix="INGESTION_", extra="ignore", env_ignore_empty=True)
 
-    database_url: str = "postgresql+asyncpg://usep:usep@localhost:5432/usep_ingestion"
+    database_url: str = "postgresql+asyncpg://usep:usep@localhost:5432/usep"
     log_level: str = "INFO"
     output_dir: str = "output"
     # For checking while S3 is not connected: also write every run, with its documents, as readable JSON under
@@ -296,12 +301,11 @@ class Settings(BaseSettings):
     ssh_known_hosts: str = ""
     ssh_known_hosts_file: str = ""
 
-    # Where raw objects land, encrypted: ``file`` (a folder under ``output_dir``, for checking now), ``postgres``
-    # (the raw_blob table, for checking now without S3) or ``s3``.
-    raw_store: Literal["file", "postgres", "s3"] = "file"
+    # Where raw objects land, encrypted: ``file`` (a folder under ``output_dir``, for checking now) or ``s3``.
+    raw_store: Literal["file", "s3"] = "file"
     raw_store_dir: str = ""  # default: <output_dir>/raw
     # Where the audit trail lands: ``file`` (JSON lines under ``audit_dir``, kept in the repo's output folder for now),
-    # ``postgres`` (the append-only audit_event table) or ``s3`` (one object per event, needs the s3 settings below).
+    # ``postgres`` (the append-only audit_log table) or ``s3`` (one object per event, needs the s3 settings below).
     audit_store: Literal["file", "postgres", "s3"] = "file"
     audit_dir: str = ""  # default: <output_dir>/audit
     # Used when raw_store is ``s3`` (boto3 finds credentials the usual way: environment or role).
@@ -354,5 +358,5 @@ def enabled_sources(settings: Settings) -> list[str]:
 
 
 def get_settings() -> Settings:
-    load_settings_into_environ()  # fills in USEP_INGESTION_* from the vault when it is configured; otherwise nothing
+    load_settings_into_environ()  # fills in INGESTION_* from the vault when it is configured; otherwise nothing
     return Settings()

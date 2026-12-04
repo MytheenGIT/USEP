@@ -11,8 +11,10 @@ selected one was read. Typed credentials are held in memory only and dropped whe
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from uuid import UUID
 from datetime import UTC, datetime
 from typing import Any
 
@@ -37,14 +39,29 @@ from usep.ingestion.ports.audit import AuditEvent, AuditPort
 logger = structlog.get_logger(__name__)
 
 
+class _ConfigBlobs:
+    """One configuration's saved file texts, read and written one blob at a time (see ConfigurationStore.save_blob)."""
+
+    def __init__(self, store: ConfigurationStore, config_id: str) -> None:
+        self._store = store
+        self._config_id = config_id
+
+    def get(self, blob_sha: str) -> dict[str, Any] | None:
+        return self._store.load_blob(self._config_id, blob_sha)
+
+    def put(self, blob_sha: str, record: dict[str, Any]) -> None:
+        self._store.save_blob(self._config_id, blob_sha, record)
+
+
 @dataclass
 class _Plan:
     key: str  # connector key: jira, confluence, gitlab or figma (also the source name)
     connector: object | None = None
     client: object | None = None
     skip_reason: str | None = None
-    connector_row_id: int | None = None  # db/connector_registry.py's connector.id, when the registry is active
-    configuration_row_id: int | None = None  # db/connector_registry.py's configuration.id, same condition
+    connector_row_id: UUID | None = None  # db/connector_registry.py's connector.id, when the registry is active
+    configuration_row_id: UUID | None = None  # db/connector_registry.py's configuration.id, same condition
+    executed_by: UUID | None = None  # the console user who started this read (users.id), same condition
 
 
 def _short(message: str) -> str:
@@ -72,6 +89,19 @@ class ConfigProcessor:
         self._registry = registry
         self._encrypt_token = encrypt_token
 
+    def _progress_for(self, config: Configuration, key: str) -> Callable[[str], None]:
+        """Writes what a source is doing into the configuration, so the processing page can show it while it runs.
+        Saved at most once a second: the file is rewritten each time, so a busy run would otherwise write it hundreds of times."""
+        last_saved = [0.0]
+
+        def report(text: str) -> None:
+            config.status_detail = f"{key}: {text}"
+            now = time.monotonic()
+            if now - last_saved[0] >= 1.0:
+                last_saved[0] = now
+                self._store.save(config)
+        return report
+
     async def _credentials(self, config: Configuration, key: str) -> Credentials | None:
         mode = config.connectors[key].credentials
         if mode == "server":
@@ -80,8 +110,19 @@ class ConfigProcessor:
             return await self._secrets.get(config.id, key)
         return None
 
-    async def _plan(self, config: Configuration) -> list[_Plan]:
+    async def _actor_row(self, actor: str) -> UUID | None:
+        """The console user who started this read, as a users row. Bookkeeping only: never fails the read."""
+        if self._registry is None:
+            return None
+        try:
+            return await self._registry.get_or_create_user(self._s.tenant_id, actor)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("connector_registry.actor_failed", error=type(exc).__name__)
+            return None
+
+    async def _plan(self, config: Configuration, actor: str) -> list[_Plan]:
         plans: list[_Plan] = []
+        executed_by = await self._actor_row(actor)
         for key, summary in config.connectors.items():
             if not summary.enabled:
                 continue  # not selected: nothing to read, nothing to report
@@ -95,9 +136,11 @@ class ConfigProcessor:
                 all_member_projects=summary.all_member_projects, settings=self._s,
                 auth_method=summary.auth_method, encoded_query=summary.encoded_query,
                 runtime=self._runtime_for(key, base) if self._runtime_for else None,
+                blob_cache=_ConfigBlobs(self._store, config.id) if key == "github" else None,
+                on_progress=self._progress_for(config, key),
             )
             connector_row_id, configuration_row_id = await self._register_connector(config, key, base, creds, summary)
-            plans.append(_Plan(key, connector, client, connector_row_id=connector_row_id, configuration_row_id=configuration_row_id))
+            plans.append(_Plan(key, connector, client, connector_row_id=connector_row_id, configuration_row_id=configuration_row_id, executed_by=executed_by))
         return plans
 
     async def _register_connector(
@@ -152,7 +195,7 @@ class ConfigProcessor:
             blocked: dict[str, str] = {p.key: f"Could not list what to read: {lookup_failed[p.key]}" for p in runnable if p.key in lookup_failed}
             blocked |= {p.key: "Nothing to read: no repositories were found for this token" for p in runnable if p.key not in blocked and not p.connector.scopes}  # type: ignore[union-attr]
             to_run = [p for p in runnable if p.key not in blocked]
-            results = await asyncio.gather(*(service.sync_source(p.key) for p in to_run))
+            results = await asyncio.gather(*(service.sync_source(p.key, executed_by=p.executed_by) for p in to_run))
         finally:
             for p in runnable:
                 await p.client.aclose()  # type: ignore[union-attr]
@@ -174,12 +217,12 @@ class ConfigProcessor:
                     statuses.append(SourceStatus(source=plan.key, state="failed", detail=_short("; ".join(result.errors))))
         return statuses, documents
 
-    async def run(self, config: Configuration) -> None:
+    async def run(self, config: Configuration, actor: str) -> None:
         """Process one configuration and persist its final status. Never raises."""
         try:
             config.status = "processing"
             self._store.save(config)
-            statuses, documents = await self._read(config, await self._plan(config))
+            statuses, documents = await self._read(config, await self._plan(config, actor))
             for source, items in documents.items():
                 self._store.save_documents(config.id, source, items)  # kept, so another connector can be added later
 
@@ -203,7 +246,7 @@ class ConfigProcessor:
         self._store.save(config)
         await self._record(config, "configuration.process")
 
-    async def run_added(self, config: Configuration, added: list[str]) -> None:
+    async def run_added(self, config: Configuration, added: list[str], actor: str) -> None:
         """Add connectors to a configuration that is already ready. Never raises.
 
         Only the new connectors are read. The earlier ones are not read again: their tokens are not kept, so the graph is
@@ -221,7 +264,7 @@ class ConfigProcessor:
                     return await self._finish_added(config, old_statuses)
                 saved[key] = items
 
-            plans = await self._plan(config)
+            plans = await self._plan(config, actor)
             for unused in (p for p in plans if p.key not in added and p.client is not None):
                 await unused.client.aclose()  # type: ignore[union-attr] -- an earlier connector that uses the server's credentials
             statuses, documents = await self._read(config, [p for p in plans if p.key in added])
@@ -242,7 +285,7 @@ class ConfigProcessor:
         finally:
             await self._secrets.release(config.id)
 
-    async def refetch(self, config: Configuration, key: str) -> None:
+    async def refetch(self, config: Configuration, key: str, actor: str) -> None:
         """Read one connector of a ready configuration again. Never raises.
 
         The configuration stays ready whatever happens. The read starts from the connector's cursor, so it returns only
@@ -257,7 +300,7 @@ class ConfigProcessor:
                 note = f"The saved results for {SPECS[key].label} are missing, so the changes cannot be added. Use Edit and resubmit to read everything again."
             else:
                 only = config.model_copy(update={"connectors": {key: config.connectors[key]}})  # builds one client, not all
-                statuses, documents = await self._read(only, await self._plan(only))
+                statuses, documents = await self._read(only, await self._plan(only, actor))
                 status = statuses[0]
                 if status.state == "success":
                     merged = merge_documents(before, documents[key])

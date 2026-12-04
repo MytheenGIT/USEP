@@ -159,6 +159,11 @@ export interface AuditRow {
   id: number; created_at: string; trace_type: string | null; trace_id: number | null; details: string | null; version: string;
 }
 
+export interface FileText {
+  content?: string | null;
+  content_skipped?: string | null;
+}
+
 export interface Api {
   connectorDefaults(token: string): Promise<Record<string, ConnectorDefault>>;
   testConnector(token: string, key: ConnectorKey, input: ConnectorInput): Promise<ConnectionCheck>;
@@ -174,6 +179,8 @@ export interface Api {
   refetchConnector(token: string, id: string, key: ConnectorKey): Promise<Configuration>;
   getConfiguration(token: string, id: string): Promise<Configuration>;
   getGraph(token: string, id: string): Promise<GraphDto>;
+  /** The whole text of one changed file (the graph holds only its diff). */
+  getFile(token: string, configId: string, blobSha: string): Promise<FileText>;
   getSchedulerSettings(token: string): Promise<SchedulerSettings>;
   saveSchedulerSettings(token: string, settings: SchedulerSettings): Promise<SchedulerSettings>;
   /** The database's connector, connector_activity and audit_log tables, newest first. */

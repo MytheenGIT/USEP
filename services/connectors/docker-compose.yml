@@ -1,40 +1,23 @@
 # Local stack: Postgres for the indexes and the audit trail, and the ingestion service.
-# Raw objects land as encrypted files in ./output/raw (git-ignored) by default; set USEP_INGESTION_RAW_STORE=postgres
+# Raw objects land as encrypted files in ./output/raw (git-ignored) by default; set INGESTION_RAW_STORE=postgres
 # in .env to keep them in this Postgres instead (no S3 needed), or =s3 once a bucket is connected.
 #   docker compose up --build   # reads the values from .env in this folder
 services:
   postgres:
-    image: postgres:16
+    image: postgres:18
     environment:
       POSTGRES_USER: usep
       POSTGRES_PASSWORD: usep
-      POSTGRES_DB: usep_ingestion
+      POSTGRES_DB: usep
     ports:
       - "5432:5432"
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - pgdata18:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U usep -d usep_ingestion"]
+      test: ["CMD-SHELL", "pg_isready -U usep -d usep"]
       interval: 5s
       timeout: 3s
       retries: 10
-
-  # Creates the platform's tables (db/init/*.sql) at every start. The scripts are safe to run again, so this also
-  # works on a data volume that already exists, which /docker-entrypoint-initdb.d would skip.
-  db-init:
-    image: postgres:16
-    environment:
-      PGPASSWORD: usep
-    volumes:
-      - ./db/init:/init:ro
-    # Runs every script in db/init in name order: 000 renames legacy names, 001 creates the data model.
-    command:
-      - sh
-      - -c
-      - 'for f in /init/*.sql; do echo "applying $$f"; psql -h postgres -U usep -d usep_ingestion -v ON_ERROR_STOP=1 -f "$$f" || exit 1; done'
-    depends_on:
-      postgres:
-        condition: service_healthy
 
   connectors:
     build:
@@ -44,8 +27,8 @@ services:
       - path: .env
         required: false
     environment:
-      USEP_INGESTION_DATABASE_URL: postgresql+asyncpg://usep:usep@postgres:5432/usep_ingestion
-      USEP_INGESTION_OUTPUT_DIR: /app/output
+      INGESTION_DATABASE_URL: postgresql+asyncpg://usep:usep@postgres:5432/usep
+      INGESTION_OUTPUT_DIR: /app/output
       # Telemetry is off unless this is set. Docker Desktop reaches a host collector as host.docker.internal.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       DEPLOY_ENV: ${DEPLOY_ENV:-poc}
@@ -56,8 +39,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      db-init:
-        condition: service_completed_successfully
 
 volumes:
+  pgdata18:
   pgdata:

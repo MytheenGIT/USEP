@@ -16,6 +16,7 @@ from console_api.documents import dump_documents, load_documents
 from console_api.models import Configuration, Graph
 
 _ID = re.compile(r"^[0-9a-f-]{36}$")
+_BLOB = re.compile(r"^[0-9a-f]{7,64}$")
 
 
 class ConfigurationStore:
@@ -79,6 +80,23 @@ class ConfigurationStore:
             return load_documents(source, json.loads(path.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             return None
+
+    def _blob_path(self, config_id: str, blob_sha: str) -> Path:
+        if not _BLOB.match(blob_sha):
+            raise KeyError(blob_sha)
+        return self.directory(config_id) / "blobs" / f"{blob_sha}.json"
+
+    def save_blob(self, config_id: str, blob_sha: str, record: dict) -> None:
+        """One file's text, kept once per blob id: the same file in many pull requests, or read again later, is stored once."""
+        path = self._blob_path(config_id, blob_sha)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+
+    def load_blob(self, config_id: str, blob_sha: str) -> dict | None:
+        path = self._blob_path(config_id, blob_sha)
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
     def save_graph(self, graph: Graph) -> None:
         directory = self.directory(graph.configuration_id)

@@ -30,7 +30,7 @@ def test_degraded_also_pauses() -> None:
 
 def test_invalid_state_transition_rejected_and_audited() -> None:
     """The 'audited' half of this requirement is the caller's job (it wraps this
-    call and writes an audit_event on the raised exception, PR 5's orchestration);
+    call and writes an audit_log entry on the raised exception, PR 5's orchestration);
     this test covers the raising half."""
     with pytest.raises(InvalidStateTransitionError):
         transition(ConnectorState.DISABLED, TransitionEvent.RESUME)

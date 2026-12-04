@@ -11,62 +11,29 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, Integer, LargeBinary, String, Text, Uuid
+from db.base import Base
+from sqlalchemy import JSON, DateTime, Integer, String, Text, Uuid
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-from db.base import Base
+from usep.core.ids import new_id
 
 
 class SyncRunRecord(Base):
     __tablename__ = "ingestion_sync_runs"
 
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    id: Mapped[uuid.UUID] = mapped_column("isr_id", UUID(as_uuid=True), primary_key=True, default=new_id)
     # Nullable so rows written before tenants were recorded can exist; they never match a tenant query.
-    tenant_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True, index=True)
-    connector_activity_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
-    source: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
-    status: Mapped[str] = mapped_column(String(16), nullable=False)
-    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    documents_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column("isr_tenant_id", Uuid, nullable=True, index=True)
+    connector_activity_id: Mapped[str | None] = mapped_column("isr_ca_id", String(64), nullable=True, index=True)
+    source: Mapped[str] = mapped_column("isr_source", String(32), nullable=False, index=True)
+    status: Mapped[str] = mapped_column("isr_status", String(16), nullable=False)
+    started_at: Mapped[datetime] = mapped_column("isr_started_at", DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime] = mapped_column("isr_finished_at", DateTime(timezone=True), nullable=False)
+    documents_count: Mapped[int] = mapped_column("isr_documents_count", Integer, nullable=False, default=0)
     # JSON object of scope -> cursor after the run.
-    cursor: Mapped[str | None] = mapped_column(Text, nullable=True)
-    errors: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
-
-
-class RawObjectRow(Base):
-    """Index of raw objects in the object store (``RawIndexPort``). One row per content version."""
-
-    __tablename__ = "raw_object"
-
-    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
-    source: Mapped[str] = mapped_column(String(32), primary_key=True)
-    object_type: Mapped[str] = mapped_column(String(64), primary_key=True)
-    object_id: Mapped[str] = mapped_column(String(512), primary_key=True)
-    content_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
-    scope_id: Mapped[str] = mapped_column(Text, nullable=False, index=True)
-    object_key: Mapped[str] = mapped_column(Text, nullable=False)
-    byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
-    connector_activity_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False)
-    imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    wrapped_dek: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)  # None once crypto-shredded
-    kek_id: Mapped[str] = mapped_column(String(128), nullable=False)
-    tombstoned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    first_seen_extra_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-
-
-class RawBlobRow(Base):
-    """The encrypted bytes of one raw object (``ObjectStorePort``), keyed the same way a file path or an S3 key
-    would be. Used when ``raw_store=postgres``: a stand-in for S3 that needs nothing beyond the database you
-    already have. ``RawObjectRow`` is the index (hash, size, who can decrypt it); this table is only the bytes."""
-
-    __tablename__ = "raw_blob"
-
-    key: Mapped[str] = mapped_column(String(1024), primary_key=True)
-    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    cursor: Mapped[str | None] = mapped_column("isr_cursor", Text, nullable=True)
+    errors: Mapped[list] = mapped_column("isr_errors", JSON, nullable=False, default=list)
 
 
 class CursorRow(Base):
@@ -74,10 +41,10 @@ class CursorRow(Base):
 
     __tablename__ = "sync_cursor"
 
-    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
-    key: Mapped[str] = mapped_column(String(1024), primary_key=True)
-    cursor: Mapped[str] = mapped_column(Text, nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    tenant_id: Mapped[uuid.UUID] = mapped_column("sc_tenant_id", Uuid, primary_key=True)
+    key: Mapped[str] = mapped_column("sc_key", String(1024), primary_key=True)
+    cursor: Mapped[str] = mapped_column("sc_cursor", Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column("sc_updated_at", DateTime(timezone=True), nullable=False)
 
 
 class QuarantineRow(Base):
@@ -85,35 +52,35 @@ class QuarantineRow(Base):
 
     __tablename__ = "quarantine_record"
 
-    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
-    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
-    source: Mapped[str] = mapped_column(String(32), nullable=False)
-    scope_id: Mapped[str] = mapped_column(Text, nullable=False)
-    object_type: Mapped[str] = mapped_column(String(64), nullable=False)
-    object_id: Mapped[str] = mapped_column(String(512), nullable=False)
-    reason_code: Mapped[str] = mapped_column(String(16), nullable=False)
-    detector_counts: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    id: Mapped[uuid.UUID] = mapped_column("qr_id", Uuid, primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column("qr_tenant_id", Uuid, nullable=False, index=True)
+    source: Mapped[str] = mapped_column("qr_source", String(32), nullable=False)
+    scope_id: Mapped[str] = mapped_column("qr_scope_id", Text, nullable=False)
+    object_type: Mapped[str] = mapped_column("qr_object_type", String(64), nullable=False)
+    object_id: Mapped[str] = mapped_column("qr_object_id", String(512), nullable=False)
+    reason_code: Mapped[str] = mapped_column("qr_reason_code", String(16), nullable=False)
+    detector_counts: Mapped[dict] = mapped_column("qr_detector_counts", JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column("qr_created_at", DateTime(timezone=True), nullable=False)
 
 
-class AuditEventRow(Base):
-    """Append-only audit trail (spec 7.5). Each row stores the hash of the previous row in its
-    trace, so a changed or removed row breaks the chain. UPDATE and DELETE are blocked by a
-    trigger on Postgres (see ``db.base.create_tables``)."""
+class AuditLogRow(Base):
+    """The audit_log table (see init_usep_schema.sql). The app writes its trail here: each row stores the hash of
+    the previous row in its trace, so a changed or removed row breaks the chain. UPDATE and DELETE are blocked by
+    a trigger on Postgres. The sheet's own columns (created_by, version, ...) are not mapped here."""
 
-    __tablename__ = "audit_event"
+    __tablename__ = "audit_log"
 
-    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
-    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
-    trace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True, index=True)
-    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    source: Mapped[str] = mapped_column(String(32), nullable=False)
-    action: Mapped[str] = mapped_column(String(64), nullable=False)
-    status: Mapped[str] = mapped_column(String(32), nullable=False)
-    details: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
-    app_version: Mapped[str] = mapped_column(String(32), nullable=False)
-    prev_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    id: Mapped[uuid.UUID] = mapped_column("al_id", Uuid, primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column("al_tenant_id", Uuid, nullable=False, index=True)
+    trace_id: Mapped[uuid.UUID | None] = mapped_column("al_trace_id", Uuid, nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column("al_created_at", DateTime(timezone=True), nullable=False)
+    source: Mapped[str] = mapped_column("al_source", String(32), nullable=False)
+    action: Mapped[str] = mapped_column("al_action", String(64), nullable=False)
+    status: Mapped[str] = mapped_column("al_status", String(32), nullable=False)
+    details: Mapped[dict] = mapped_column("al_details", JSON, nullable=False, default=dict)
+    app_version: Mapped[str] = mapped_column("al_app_version", String(32), nullable=False)
+    prev_hash: Mapped[str | None] = mapped_column("al_prev_hash", String(64), nullable=True)
+    hash: Mapped[str] = mapped_column("al_hash", String(64), nullable=False)
 
 
 class SchedulerSettingsRow(Base):
@@ -122,10 +89,10 @@ class SchedulerSettingsRow(Base):
 
     __tablename__ = "console_scheduler_settings"
 
-    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
-    enabled: Mapped[bool] = mapped_column(nullable=False, default=False)
-    cron: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    tenant_id: Mapped[uuid.UUID] = mapped_column("cs_tenant_id", Uuid, primary_key=True)
+    enabled: Mapped[bool] = mapped_column("cs_enabled", nullable=False, default=False)
+    cron: Mapped[dict] = mapped_column("cs_cron", JSON, nullable=False, default=dict)
+    updated_at: Mapped[datetime] = mapped_column("cs_updated_at", DateTime(timezone=True), nullable=False)
 
 
 class RunSnapshotRow(Base):
@@ -133,9 +100,9 @@ class RunSnapshotRow(Base):
 
     __tablename__ = "run_snapshot"
 
-    connector_activity_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
-    tenant_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
-    source: Mapped[str] = mapped_column(String(32), nullable=False)
-    taken_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    config: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
-    config_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    connector_activity_id: Mapped[uuid.UUID] = mapped_column("rs_ca_id", Uuid, primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column("rs_tenant_id", Uuid, nullable=False, index=True)
+    source: Mapped[str] = mapped_column("rs_source", String(32), nullable=False)
+    taken_at: Mapped[datetime] = mapped_column("rs_taken_at", DateTime(timezone=True), nullable=False)
+    config: Mapped[dict] = mapped_column("rs_config", JSON, nullable=False, default=dict)
+    config_hash: Mapped[str] = mapped_column("rs_config_hash", String(64), nullable=False)

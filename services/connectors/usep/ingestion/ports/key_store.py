@@ -1,10 +1,9 @@
 """`KeyEncryptionPort`: wraps/unwraps a per-object AES-256-GCM data key with a
 per-tenant key-encryption key held in KMS (D2).
 
-No `destroy` method: erasure of a single object is `RawIndexPort.tombstone()`
-clearing that object's own `wrapped_dek` row — the tenant's key-encryption key
-itself is never destroyed by an object-level erasure, since other objects still
-depend on it.
+No `destroy` method: erasure of a single object is deleting that object, which takes its
+own wrapped data key with it — the tenant's key-encryption key itself is never destroyed
+by an object-level erasure, since other objects still depend on it.
 """
 
 from __future__ import annotations

@@ -96,11 +96,11 @@ Key documents:
 |---|---|---|---|
 | Jira | `jira/` | project keys, and/or JQL queries | Descriptions converted from Atlassian Document Format (`adf.py`) |
 | Confluence | `confluence/` | space keys | |
-| GitLab | `gitlab/` | project ids or paths, or all member projects | Token or SSH key. Archived projects are skipped; member projects are re-discovered on the refresh interval |
-| GitHub | `github/` | repositories, or all member repositories | Token or SSH key; GitHub Enterprise through the base URL |
-| ServiceNow | `servicenow/` | tables (for example `incident`, `change_request`), optional encoded query | One scope per table; read-only integration user |
-| Figma | `figma/` | file keys (or URLs with `?node-id=`) | Off until the DPIA is approved (`USEP_INGESTION_FIGMA_DPIA_APPROVED=true`, ADR-025, O-05) |
-| Azure DevOps | `ado/` | project names | Registered when enabled; there is no dedicated `POST /sync/ado` route |
+| GitLab | `gitlab/` | project ids or paths, or all member projects | Sign in with a token or SSH key |
+| GitHub | `github/` | repositories, or all member repositories | Token or SSH key; GitHub Enterprise via base URL |
+| ServiceNow | `servicenow/` | tables (for example `incident`, `change_request`), optional encoded query | One scope per table |
+| Figma | `figma/` | file keys | Off until the DPIA is approved (`INGESTION_FIGMA_DPIA_APPROVED=true`, ADR-025, O-05) |
+| Azure DevOps | `ado/` | project names | Registered when enabled in configuration; there is no dedicated `POST /sync/ado` route |
 | Local git repository | `gitrepo/` | local path | Connector code exists; it is not registered in `container.py` |
 
 Every source is optional. Nothing is read from a source until it is selected with `USEP_INGESTION_<SOURCE>_ENABLED=true`. A selected source must be complete, or the service lists the missing values and refuses to start. Each connector has one or more scopes, and each scope has its own cursor.
@@ -117,8 +117,8 @@ Every connector follows the same contract (`common/connector_base.py`). A failur
    - scans for secrets and personal data. A **secret** is stored encrypted and audited (`object.secret_detected`), and it is masked later. **Restricted personal data** (card numbers, Aadhaar, PAN, SSN) is quarantined;
    - skips content that has not changed;
    - encrypts each object with AES-256-GCM, using one data key per object;
-   - stores it on disk, in Postgres or in S3, under keys such as `raw/<tenant>/<source>/<scope>/<type>/<id>/<hash>.json`, and mirrors the same ciphertext under `raw_data/<connector_id>/<activity_id>/`;
-   - publishes a reference-only event with the source version, extraction time and access attributes.
+   - stores it under `raw_data/<tenant>/<connector>/<activity>/<run>/<id>.json` (encrypted), with an index marker under `raw_data/<tenant>/_index/` so an unchanged object is skipped, on disk or in S3;
+   - publishes a reference-only event that carries the source version, extraction time and access attributes.
    `acl_ref` is `owners-only` until a permission mapping exists (LLD 4.4).
 4. The cursor moves only after the writes succeed. It never moves past an object whose write failed, so that object is fetched again on the next run.
 5. After a successful run, the **normalize** step (`normalize_job.py`) decrypts each object, masks secrets and identifiers, applies a sensitivity label, and writes the result under `normalized/<normalize_id>/` with the same encryption. It records one `normalize` row whose hash covers the sorted file hashes.
@@ -132,27 +132,21 @@ Every connector follows the same contract (`common/connector_base.py`). A failur
 
 ### Storage and audit
 
-- **Raw store**: `USEP_INGESTION_RAW_STORE` is `file` (default, under `output/`), `postgres` (the `raw_blob` table) or `s3`. All three hold the same encrypted bytes.
-- **Audit**: `USEP_INGESTION_AUDIT_STORE` is `file` (default, JSON lines, hash-chained), `postgres` (the `audit_event` table, with UPDATE and DELETE blocked by a trigger) or `s3` (one object per event).
-- **Readable output**: with `USEP_INGESTION_JSON_SINK_ENABLED=true` (the default for now), each run writes `output/<source>/<run>.json` and a summary. These files are not encrypted.
+- **Raw store**: `INGESTION_RAW_STORE=file` (default, under `output/`) or `s3`. Both use the same keys and the same encrypted bytes.
+- **Database**: Postgres, through `db/` (`INGESTION_DATABASE_URL`). The service will not start if the database or the raw store cannot be used.
+- **Audit**: `INGESTION_AUDIT_STORE` is `file` (default, JSON lines, hash-chained), `postgres` (the `audit_event` table, with UPDATE and DELETE blocked by a trigger) or `s3` (one object per event).
+- **Readable output**: with `INGESTION_JSON_SINK_ENABLED=true`, each run writes `output/<source>/<run>.json` and a summary. These files are not encrypted; turn them off before real data.
 - `tools/read_raw.py` lists raw objects and decrypts one with the key in `.env`.
 
 ### Schedulers
 
 Two schedulers run in the same process:
 
-- `IngestionScheduler` (`scheduler.py`, APScheduler) runs the sources configured in `.env`, one interval job per source and scope. The default interval is 60 minutes, set per source or per scope. `USEP_INGESTION_SCHEDULER_ENABLED=false` runs only on demand.
-- `ConsoleScheduler` (`console_api/scheduling.py`) runs the Settings page's cron schedule. Each job re-reads one connector for every ready configuration that uses it, as the Refetch button does, so only changes since the last cursor are fetched. The choices are stored in Postgres (`scheduler_store.py`).
-
-The console scheduler keeps its jobs in one process, so run a single service instance.
-
-### Webhooks
-
-`POST /webhooks/gitlab` accepts a GitLab push or merge-request event. GitLab sends the secret in `X-Gitlab-Token`, and the route compares it in constant time. Without a configured secret the route answers 503 (fails closed). Matching scopes are synced.
+`scheduler.py` (APScheduler) runs one interval job per source and scope. The default interval is 60 minutes, set per source (`*_interval_minutes`) or per scope. Set `INGESTION_SCHEDULER_ENABLED=false` to run only on demand.
 
 ### HTTP API
 
-The `api` routes need `Authorization: Bearer <USEP_INGESTION_API_TOKEN>`, except `GET /health` and the GitLab webhook.
+Every route except `/health` needs `Authorization: Bearer <INGESTION_API_TOKEN>`.
 
 | Method and path | Purpose |
 |---|---|
@@ -185,14 +179,13 @@ Every path is under `/api` and uses the session from `POST /api/auth/login`. The
 
 Security controls in the console and ingestion code:
 
-- Private or internal source hosts are refused unless `USEP_INGESTION_ALLOW_PRIVATE_SOURCE_HOSTS=true` (`console_api/netguard.py`).
-- Typed credentials are held in memory until processing finishes. With Infisical configured they are kept there instead (`console_api/secrets_store.py`).
-- SSH access to GitLab or GitHub needs known host keys (`USEP_INGESTION_SSH_KNOWN_HOSTS` or a file). The public github.com and gitlab.com keys are built in.
+- Private or internal source hosts are refused unless `INGESTION_ALLOW_PRIVATE_SOURCE_HOSTS=true` (`console_api/netguard.py`).
+- SSH access to GitLab or GitHub needs known host keys (`INGESTION_SSH_KNOWN_HOSTS` or a file). Public github.com and gitlab.com keys are built in.
 - Secret values are kept out of run snapshots, logs and responses.
 
 ### Configuration
 
-Settings are environment variables with the `USEP_INGESTION_` prefix. `services/connectors/.env.example` lists every one with its meaning. Copy it to `.env`; `.env` is git-ignored. The groups are:
+All settings are environment variables with the `INGESTION_` prefix. `services/connectors/.env.example` lists every one with its meaning. The main groups are:
 
 - **Required**: tenant id, development key-encryption key, API token, admin username and password.
 - **Storage**: raw store, audit store, database URL, S3 bucket and region.
@@ -214,7 +207,7 @@ uvicorn main:app --port 8000 --env-file .env              # without Docker; need
 ```
 
 ```powershell
-curl -X POST "http://localhost:8000/sync/jira" -H "Authorization: Bearer $env:USEP_INGESTION_API_TOKEN"
+curl -X POST "http://localhost:8000/sync/jira" -H "Authorization: Bearer $env:INGESTION_API_TOKEN"
 ```
 
 Development-only items, to replace before real data (decisions pending in `docs/ingestion-open-decisions.html`):
@@ -324,7 +317,7 @@ Python 3.12 is required (`requires-python` in `pyproject.toml`). Install depende
 - `CODEOWNERS` lists roles, not people. Replace each role with a team handle when owners are named.
 - Before sharing the folder, check `git status --ignored`. Share through Git, not a zip copy.
 - Runtime data (the stores, evidence, events), secrets, keys and run state are never committed. `.gitignore` blocks them. Empty folders carry a `.gitkeep`.
-- Connections are config keys plus Vault references. Configuration keys use the `USEP_INGESTION_` prefix, and come from the shared catalogue `config/defaults.yaml` outside this repository.
+- Connections are config keys plus Vault references. Configuration keys use lower_snake_case with a service prefix (for example `INGESTION_`) and come from the shared catalogue `config/defaults.yaml`, which sits outside this repository, next to it. Connection definitions are in `config/connections.yaml` in the same sibling folder.
 
 Architecture rules (from `docs/claude-project/` and the HLD):
 
