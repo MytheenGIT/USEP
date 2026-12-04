@@ -1,16 +1,19 @@
 import { FormEvent, useEffect, useState } from "react";
-import { api, usingMock } from "../../shared/api/client";
+import { api } from "../../shared/api/client";
 import { CONNECTOR_KEYS, CONNECTOR_META } from "../../shared/api/connectors";
-import { ApiError, Organization, SchedulerSettings } from "../../shared/api/types";
+import { ApiError, Organization, SchedulerSettings, UserRow } from "../../shared/api/types";
 import { useAsync } from "../../shared/hooks/useAsync";
-import { BrandLogo, Button, Card, ErrorMessage, Field, Spinner, Switch, useToast } from "../../shared/ui";
+import { BrandLogo, Button, Card, ErrorMessage, Field, Icon, Spinner, Switch, useToast } from "../../shared/ui";
 import { useSession } from "../auth/AuthContext";
 
-type Tab = "overview" | "organization" | "scheduler";
+type Tab = "overview" | "organization" | "users" | "scheduler" | "datastore" | "llm";
 const TABS: { id: Tab; label: string }[] = [
   { id: "overview", label: "Overview" },
   { id: "organization", label: "Organization" },
+  { id: "users", label: "Users" },
   { id: "scheduler", label: "Scheduler" },
+  { id: "datastore", label: "Data Store" },
+  { id: "llm", label: "LLM" },
 ];
 
 /** A loose check (5 space-separated fields, each digits/`*`/`/`/`,`/`-`) so a typo shows up before Save; the
@@ -77,6 +80,9 @@ export function SettingsPage() {
         {loaded.error && <ErrorMessage onRetry={loaded.reload}>{loaded.error.message}</ErrorMessage>}
         {loaded.data && tab === "overview" && <Overview scheduler={loaded.data} onOpenScheduler={() => setTab("scheduler")} />}
         {tab === "organization" && <OrganizationPanel />}
+        {tab === "users" && <UsersPanel />}
+        {tab === "datastore" && <PlaceholderPanel title="Data Store" />}
+        {tab === "llm" && <PlaceholderPanel title="LLM" />}
         {loaded.data && tab === "scheduler" && <SchedulerPanel initial={loaded.data} onSaved={loaded.reload} />}
       </div>
     </div>
@@ -91,7 +97,6 @@ function Overview({ scheduler, onOpenScheduler }: { scheduler: SchedulerSettings
         <dl className="profile-facts">
           <div><dt>Platform</dt><dd>Universal Semantic Engineering Platform (UST)</dd></div>
           <div><dt>Signed in as</dt><dd>{session.username}, Administrator</dd></div>
-          <div><dt>Data source</dt><dd>{usingMock ? "Built-in demo data (no backend)" : "Live backend API"}</dd></div>
           <div><dt>Connectors available</dt><dd>{CONNECTOR_KEYS.map((k) => CONNECTOR_META[k].label).join(", ")}</dd></div>
         </dl>
       </Card>
@@ -105,18 +110,65 @@ function Overview({ scheduler, onOpenScheduler }: { scheduler: SchedulerSettings
   );
 }
 
+/** The accounts of this platform. Editing is not wired yet: the pencil is shown for the layout only. */
+function UsersPanel() {
+  const { session, guard } = useSession();
+  const loaded = useAsync(() => guard(api.listUsers(session.token)), [session.token]);
+  if (loaded.loading && !loaded.data) return <Spinner label="Loading users" />;
+  if (loaded.error) return <ErrorMessage onRetry={loaded.reload}>{loaded.error.message}</ErrorMessage>;
+  const users: UserRow[] = loaded.data ?? [];
+  return (
+    <Card title="Users">
+      <table className="data-table">
+        <thead><tr><th>Name</th><th>Email</th><th>Role</th><th><span className="sr-only">Edit</span></th></tr></thead>
+        <tbody>
+          {users.map((u) => {
+            const name = [u.first_name, u.last_name].filter(Boolean).join(" ");
+            return (
+              <tr key={u.email}>
+                <td>{name}</td>
+                <td className="wrap">{u.email}</td>
+                <td>{u.role === "admin" ? "Administrator" : "User"}</td>
+                <td className="num"><button type="button" className="icon-btn" aria-label={`Edit ${name}`}><Icon name="pencil" size={16} /></button></td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </Card>
+  );
+}
+
+/** A tab that is in place for details to be added later. */
+function PlaceholderPanel({ title }: { title: string }) {
+  return (
+    <Card title={title}>
+      <p className="muted small">Details for {title} will be added here.</p>
+    </Card>
+  );
+}
+
 /** The organization this platform runs for. Everyone can read the name; only the administrator can save it. */
 function OrganizationPanel() {
   const { session, guard } = useSession();
   const toast = useToast();
   const loaded = useAsync(() => guard(api.getOrganization(session.token)), [session.token]);
+  const [saved, setSaved] = useState<Organization | null>(null);
   const [draft, setDraft] = useState<Organization | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    if (loaded.data) setDraft(loaded.data);
+    if (loaded.data) {
+      setSaved(loaded.data);
+      setDraft(loaded.data);
+    }
   }, [loaded.data]);
+
+  // Save is only enabled when a field differs from what is saved (an empty field and a missing value are the same).
+  const dirty = !!saved && !!draft && (
+    draft.name.trim() !== saved.name.trim() || (draft.address ?? "") !== (saved.address ?? "") || (draft.website ?? "") !== (saved.website ?? "")
+  );
 
   if (loaded.loading && !loaded.data) return <Spinner label="Loading organization" />;
   if (loaded.error) return <ErrorMessage onRetry={loaded.reload}>{loaded.error.message}</ErrorMessage>;
@@ -127,7 +179,9 @@ function OrganizationPanel() {
     setBusy(true);
     setError("");
     try {
-      setDraft(await guard(api.saveOrganization(session.token, draft)));
+      const next = await guard(api.saveOrganization(session.token, draft));
+      setSaved(next);
+      setDraft(next);
       toast.show("Organization saved", "success");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save the organization");
@@ -144,7 +198,7 @@ function OrganizationPanel() {
         <Field label="Address" value={draft.address ?? ""} onChange={(e) => setDraft({ ...draft, address: e.target.value })} maxLength={500} />
         <Field label="Website" type="url" value={draft.website ?? ""} onChange={(e) => setDraft({ ...draft, website: e.target.value })} maxLength={300} />
         {error && <ErrorMessage>{error}</ErrorMessage>}
-        <Button variant="primary" type="submit" loading={busy}>Save</Button>
+        <Button variant="primary" type="submit" loading={busy} disabled={!dirty || busy}>Save</Button>
       </form>
     </Card>
   );
@@ -194,7 +248,7 @@ function SchedulerPanel({ initial, onSaved }: { initial: SchedulerSettings; onSa
     <div className="settings-grid">
       <Card title="Scheduler" className="settings-card">
         <p className="muted">Choose how often the platform re-reads each source so the knowledge graph stays up to date.</p>
-        {!usingMock && <p className="muted small">Applies as soon as you save, to every ready connector. At each time the source is read again and only what changed since the last read is fetched. A connector with a typed-in token is refetched only while the secrets vault is on.</p>}
+        <p className="muted small">Applies as soon as you save, to every ready connector. At each time the source is read again and only what changed since the last read is fetched. A connector with a typed-in token is refetched only while the secrets vault is on.</p>
         <div className="settings-switch">
           <Switch label="Update sources automatically" hint="When off, a source is only read when you start a run yourself." checked={draft.enabled} onChange={(enabled) => setDraft({ ...draft, enabled })} />
         </div>

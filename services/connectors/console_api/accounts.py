@@ -91,6 +91,24 @@ async def set_startup_accounts(
         await set_account(session_factory, tenant_id, user_username, ROLE_USER, user_password)
 
 
+async def list_accounts(session_factory, tenant_id: UUID) -> list[dict]:
+    """Every account of the tenant, for the Users table. Never includes a password or its hash."""
+    async with session_factory() as session:
+        rows = (
+            await session.execute(
+                text(
+                    "SELECT u.u_firstname, u.u_lastname, u.u_email, g.role_type FROM users u "
+                    "JOIN groups g ON g.id = u.u_role WHERE u.u_tenant_id = :tenant ORDER BY u.u_email"
+                ),
+                {"tenant": tenant_id},
+            )
+        ).all()
+    return [
+        {"first_name": r.u_firstname or "", "last_name": r.u_lastname, "email": r.u_email, "role": str(r.role_type).lower()}
+        for r in rows
+    ]
+
+
 async def check_login(session_factory, tenant_id: UUID, username: str, digest: str) -> str | None:
     """The role ("admin" or "user") when the digest matches the account's stored hash, else None."""
     async with session_factory() as session:

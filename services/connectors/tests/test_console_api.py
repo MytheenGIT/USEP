@@ -136,6 +136,12 @@ def _make_client(tmp_path, monkeypatch, **extra_env):
                 return role
         return None
 
+    async def fake_users(*_args, **_kwargs):
+        return [
+            {"first_name": "admin", "last_name": None, "email": "admin@console.local", "role": "admin"},
+            {"first_name": "user", "last_name": None, "email": "user@console.local", "role": "user"},
+        ]
+
     async def fake_organization(*_args, **_kwargs):
         return Organization(name=ORG["name"], address=ORG["address"], website=ORG["website"])
 
@@ -146,6 +152,7 @@ def _make_client(tmp_path, monkeypatch, **extra_env):
     monkeypatch.setattr(main, "set_startup_accounts", no_db_set)
     monkeypatch.setattr(console_routes, "check_login", configured_login)
     monkeypatch.setattr(console_routes, "get_organization", fake_organization)
+    monkeypatch.setattr(console_routes, "list_accounts", fake_users)
     monkeypatch.setattr(console_routes, "update_organization", fake_update_organization)
     ORG.update(name="UST", address="TRIVANDRUM", website="https://www.ust.com")
     return TestClient(main.create_app())
@@ -216,6 +223,17 @@ def test_user_and_admin_have_the_same_pages_for_now(client) -> None:
     assert client.get("/api/data/activities", headers=user).status_code == 200
     assert client.get("/api/data/audit", headers=user).status_code == 200
     assert client.get("/api/data/connectors", headers=user).status_code == 200
+
+
+def test_the_organization_has_no_graph_until_a_connection_is_ready(client) -> None:
+    assert client.get("/api/graph", headers=_auth(client, "user", "usr-pw")).json() is None
+
+
+def test_the_users_table_lists_accounts_without_passwords(client) -> None:
+    r = client.get("/api/users", headers=_auth(client, "user", "usr-pw"))
+    assert r.status_code == 200
+    assert [u["email"] for u in r.json()] == ["admin@console.local", "user@console.local"]
+    assert all("password" not in u for u in r.json())
 
 
 def test_admin_can_edit_the_organization(client) -> None:
@@ -369,7 +387,7 @@ def test_server_credentials_option_needs_server_credentials(client) -> None:
 # ----- processing -----------------------------------------------------------------------------------------------
 
 
-def test_a_single_selected_source_gives_a_ready_graph_without_the_others(client) -> None:
+def test_a_single_selected_source_is_ready_without_the_others(client) -> None:
     headers = _auth(client)
     cfg = client.post("/api/configurations", json=_only(jira=JIRA), headers=headers).json()
 
@@ -378,11 +396,9 @@ def test_a_single_selected_source_gives_a_ready_graph_without_the_others(client)
     assert done["status"] == "ready" and done["status_detail"] is None
     assert [(s["source"], s["state"]) for s in done["sources"]] == [("jira", "success")]  # nothing about the others
     assert sorted(PLANNED) == ["jira"]
-    graph = client.get(f"/api/configurations/{cfg['id']}/graph", headers=headers).json()
-    assert {n["id"]: n["concept"] for n in graph["nodes"]} == {"jira:PAY-12": "Requirement"}
 
 
-def test_every_selected_source_read_gives_the_full_graph_and_never_leaks_secrets(client, tmp_path) -> None:
+def test_every_selected_source_read_is_ready_and_never_leaks_secrets(client, tmp_path) -> None:
     headers = _auth(client)
     created = client.post("/api/configurations", json=ALL, headers=headers)
     assert created.status_code == 201
@@ -397,11 +413,7 @@ def test_every_selected_source_read_gives_the_full_graph_and_never_leaks_secrets
     assert {s["source"]: s["state"] for s in done["sources"]} == {"jira": "success", "confluence": "success", "gitlab": "success", "figma": "success"}
     assert PLANNED["confluence"].fetched == ["PAY", "OPS"] and PLANNED["gitlab"].fetched == ["acme/checkout", "acme/billing"]  # every entry read
 
-    graph = client.get(f"/api/configurations/{cfg['id']}/graph", headers=headers).json()
-    assert {n["id"]: n["concept"] for n in graph["nodes"]} == {"jira:PAY-12": "Requirement", "gitlab:acme/checkout!7": "Change"}
-    assert [(e["relation"], e["source"], e["target"]) for e in graph["edges"]] == [("implements", "gitlab:acme/checkout!7", "jira:PAY-12")]
-
-    everything = (created.text + json.dumps(done) + json.dumps(graph)).encode()
+    everything = (created.text + json.dumps(done)).encode()
     for path in tmp_path.rglob("*"):  # every saved file, the raw objects and the database included
         if path.is_file():
             everything += path.read_bytes()
@@ -424,7 +436,7 @@ def test_a_console_run_lands_the_raw_objects_through_the_real_pipeline(client, t
 
 
 @pytest.mark.parametrize("behaviour", ["fail", "skip"])
-def test_one_unreadable_selected_source_means_not_ready_and_no_graph(client, behaviour) -> None:
+def test_one_unreadable_selected_source_means_not_ready(client, behaviour) -> None:
     headers = _auth(client)
     BEHAVIOUR["figma"] = behaviour
     cfg = client.post("/api/configurations", json=ALL, headers=headers).json()
@@ -432,7 +444,6 @@ def test_one_unreadable_selected_source_means_not_ready_and_no_graph(client, beh
     assert done["status"] == "failed"
     assert {s["source"]: s["state"] for s in done["sources"]}["figma"] == ("failed" if behaviour == "fail" else "skipped")
     assert "Figma" in done["status_detail"] and "Jira" not in done["status_detail"]
-    assert client.get(f"/api/configurations/{cfg['id']}/graph", headers=headers).status_code == 409
 
 
 def test_a_source_that_is_not_selected_never_makes_a_configuration_fail(client) -> None:
@@ -460,7 +471,6 @@ def test_a_failed_or_empty_repository_lookup_is_a_failure_not_an_empty_success(c
     assert done["status"] == "failed" and expected in done["status_detail"] and "Jira" not in done["status_detail"]
     states = {s["source"]: s["state"] for s in done["sources"]}
     assert states == {"jira": "success", "gitlab": "failed"}  # Jira was still read; only GitLab failed
-    assert client.get(f"/api/configurations/{cfg['id']}/graph", headers=headers).status_code == 409
 
 
 # ----- GitHub, ServiceNow, SSH keys, token naming ---------------------------------------------------------------
@@ -601,7 +611,7 @@ def _add(client, headers, config_id, **sections):
     return client.post(f"/api/configurations/{config_id}/connectors", json={"connectors": sections}, headers=headers)
 
 
-def test_another_connector_can_be_added_and_the_graph_keeps_what_was_read_before(client, tmp_path) -> None:
+def test_another_connector_can_be_added_and_only_the_new_one_is_read(client, tmp_path) -> None:
     headers = _auth(client)
     cfg = _ready(client, headers, _only(jira=JIRA, gitlab=GITLAB))
     PLANNED.clear()
@@ -614,9 +624,6 @@ def test_another_connector_can_be_added_and_the_graph_keeps_what_was_read_before
     assert done["status"] == "ready" and done["status_detail"] is None
     assert {s["source"]: s["state"] for s in done["sources"]} == {"jira": "success", "gitlab": "success", "confluence": "success"}
     assert PLANNED["confluence"].fetched and not PLANNED["jira"].fetched and not PLANNED["gitlab"].fetched  # only the new one was read
-    graph = client.get(f"/api/configurations/{cfg['id']}/graph", headers=headers).json()
-    assert {n["id"] for n in graph["nodes"]} == {"jira:PAY-12", "gitlab:acme/checkout!7"}  # rebuilt from the saved results
-    assert [e["relation"] for e in graph["edges"]] == ["implements"]
     assert (tmp_path / "configurations" / cfg["id"] / "sources" / "jira.json").is_file()
 
 
@@ -634,10 +641,9 @@ def test_the_token_of_the_new_connector_is_not_kept_or_shown(client, tmp_path) -
     assert asyncio.run(client.app.state.secrets.get(cfg["id"], "confluence")) is None
 
 
-def test_a_connector_that_cannot_be_read_is_taken_out_again_and_the_graph_stays(client) -> None:
+def test_a_connector_that_cannot_be_read_is_taken_out_again_and_the_configuration_stays_ready(client) -> None:
     headers = _auth(client)
     cfg = _ready(client, headers, _only(jira=JIRA))
-    before = client.get(f"/api/configurations/{cfg['id']}/graph", headers=headers).json()
     BEHAVIOUR["confluence"] = "fail"
 
     _add(client, headers, cfg["id"], confluence=CONFLUENCE)
@@ -645,7 +651,6 @@ def test_a_connector_that_cannot_be_read_is_taken_out_again_and_the_graph_stays(
 
     assert done["status"] == "ready" and "Could not add Confluence" in done["status_detail"]
     assert done["connectors"]["confluence"]["enabled"] is False and [s["source"] for s in done["sources"]] == ["jira"]
-    assert client.get(f"/api/configurations/{cfg['id']}/graph", headers=headers).json()["nodes"] == before["nodes"]
 
 
 def test_one_new_connector_can_succeed_while_another_fails(client) -> None:
@@ -659,19 +664,6 @@ def test_one_new_connector_can_succeed_while_another_fails(client) -> None:
     assert done["status"] == "ready" and "Could not add GitLab" in done["status_detail"] and "Confluence" not in done["status_detail"]
     assert [k for k, v in done["connectors"].items() if v["enabled"]] == ["jira", "confluence"]
     assert {s["source"] for s in done["sources"]} == {"jira", "confluence"}
-
-
-def test_adding_is_refused_when_it_would_leave_the_graph_incomplete(client, tmp_path) -> None:
-    headers = _auth(client)
-    cfg = _ready(client, headers, _only(jira=JIRA))
-    (tmp_path / "configurations" / cfg["id"] / "sources" / "jira.json").unlink()  # a configuration made before results were saved
-    PLANNED.clear()
-
-    _add(client, headers, cfg["id"], confluence=CONFLUENCE)
-    done = _wait_done(client, headers, cfg["id"])
-
-    assert done["status"] == "ready" and "saved results for Jira are missing" in done["status_detail"]
-    assert done["connectors"]["confluence"]["enabled"] is False and PLANNED == {}  # the new token was never used
 
 
 def test_what_can_and_cannot_be_added(client) -> None:
@@ -710,14 +702,11 @@ def test_one_connector_can_be_refreshed_and_only_that_one_is_read(client) -> Non
     done = _wait_done(client, headers, cfg["id"])
     assert done["status"] == "ready" and done["status_detail"] is None
     assert PLANNED["jira"].fetched and "gitlab" not in PLANNED
-    graph = client.get(f"/api/configurations/{cfg['id']}/graph", headers=headers).json()
-    assert {n["id"] for n in graph["nodes"]} == {"jira:PAY-12", "gitlab:acme/checkout!7"}  # gitlab kept from its saved results
 
 
-def test_a_refresh_that_fails_keeps_the_results_and_the_graph(client) -> None:
+def test_a_refresh_that_fails_keeps_the_results(client) -> None:
     headers = _auth(client)
     cfg = _ready(client, headers, _only(jira=JIRA, gitlab=GITLAB))
-    before = client.get(f"/api/configurations/{cfg['id']}/graph", headers=headers).json()
     BEHAVIOUR["jira"] = "fail"
 
     _refresh(client, headers, cfg["id"], "jira")
@@ -725,7 +714,6 @@ def test_a_refresh_that_fails_keeps_the_results_and_the_graph(client) -> None:
 
     assert done["status"] == "ready" and "Could not refresh Jira" in done["status_detail"]
     assert {s["source"]: s["state"] for s in done["sources"]} == {"jira": "success", "gitlab": "success"}
-    assert client.get(f"/api/configurations/{cfg['id']}/graph", headers=headers).json()["nodes"] == before["nodes"]
 
 
 def test_refresh_needs_a_session_and_a_connector_that_is_in_the_configuration(client) -> None:

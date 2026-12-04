@@ -5,7 +5,6 @@ from datetime import UTC, datetime
 from common.source_document import SourceType
 from confluence.models import ConfluenceDocument, ConfluenceVersion
 from console_api.documents import dump_documents, load_documents
-from console_api.graph import build_graph
 from console_api.store import ConfigurationStore
 from figma.models import FigmaDocument
 from github.models import GitHubCommit, GitHubDocument
@@ -40,17 +39,6 @@ def test_every_kind_of_document_survives_being_saved_and_loaded(tmp_path) -> Non
         loaded = store.load_documents(cid, source)
         assert loaded is not None and [type(d) for d in loaded] == [type(d) for d in items]
         assert dump_documents(loaded) == dump_documents(items)
-
-
-def test_the_graph_is_the_same_from_saved_documents_as_from_fresh_ones(tmp_path) -> None:
-    store = ConfigurationStore(str(tmp_path))
-    cid = "01a21b20-a20e-75be-8f9b-80bc8d845006"
-    docs = _docs()
-    for source, items in docs.items():
-        store.save_documents(cid, source, items)
-    fresh = build_graph(cid, [d for items in docs.values() for d in items])
-    saved = build_graph(cid, [d for s in docs for d in store.load_documents(cid, s) or []])
-    assert [n.id for n in saved.nodes] == [n.id for n in fresh.nodes] and [e.id for e in saved.edges] == [e.id for e in fresh.edges]
 
 
 def test_missing_or_unreadable_saved_results_are_none_not_a_partial_list(tmp_path) -> None:

@@ -68,4 +68,4 @@ async def test_a_sync_is_recorded_across_the_connector_tables(engine) -> None:
     assert newest["status"] == "IN_PROGRESS"
     assert (finished["status"], finished["ingestion_type"]) == ("SUCCESS", "FULL_INGESTION")
     assert await verify_audit_chain(sf, tenant, activity)
-    assert [a["trace_type"] for a in await registry.list_audit(tenant)] == ["CONNECTOR_ACTIVITY"]
+    assert [a["trace_type"] for a in (await registry.list_audit(tenant))["items"]] == ["CONNECTOR_ACTIVITY"]

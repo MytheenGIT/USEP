@@ -77,6 +77,7 @@ class AuditLogRow(Base):
     source: Mapped[str] = mapped_column("al_source", String(32), nullable=False)
     action: Mapped[str] = mapped_column("al_action", String(64), nullable=False)
     status: Mapped[str] = mapped_column("al_status", String(32), nullable=False)
+    trace_type_id: Mapped[uuid.UUID | None] = mapped_column("al_trace_type", Uuid, nullable=True)
     details: Mapped[dict] = mapped_column("al_details", JSON, nullable=False, default=dict)
     app_version: Mapped[str] = mapped_column("al_app_version", String(32), nullable=False)
     prev_hash: Mapped[str | None] = mapped_column("al_prev_hash", String(64), nullable=True)

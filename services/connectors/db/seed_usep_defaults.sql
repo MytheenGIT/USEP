@@ -17,9 +17,12 @@ INSERT INTO trace_type (tt_type, tt_name) VALUES
 ON CONFLICT (tt_type) DO NOTHING;
 
 -- The states a connector or an activity can be in (status_type, status_name).
+-- The states an event or a connector can be in (status_type is the stored code, status_name the label the UI shows).
+-- The Logs page's Status dropdown is this table, so every status the platform writes has a row here.
 INSERT INTO status (status_type, status_name) VALUES
-    ('SUCCESS', 'SUCCESS'), ('FAILED', 'FAILED'), ('IN_PROGRESS', 'IN_PROGRESS')
-ON CONFLICT (status_type) DO NOTHING;
+    ('SUCCESS', 'Success'), ('FAILED', 'Failed'), ('IN_PROGRESS', 'In progress'), ('PARTIAL', 'Partial'),
+    ('DENIED', 'Denied'), ('OK', 'OK'), ('READY', 'Ready')
+ON CONFLICT (status_type) DO UPDATE SET status_name = EXCLUDED.status_name;
 
 -- The sources the platform can read (ct_type, ct_name). The type is the code, the name is the label.
 INSERT INTO connector_type (ct_type, ct_name) VALUES

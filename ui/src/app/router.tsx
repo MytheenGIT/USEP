@@ -1,8 +1,9 @@
 import { AnchorHTMLAttributes, useEffect, useState } from "react";
 
 /**
- * Tiny hash router (no dependency): #/configurations, #/configurations/new[?from=:id], #/configurations/:id,
- * #/configurations/:id/add, #/configurations/:id/processing, #/configurations/:id/graph, #/agent[/:id], #/profile, #/settings, #/activity
+ * Tiny hash router (no dependency): #/graph (the organization's knowledge graph, the landing page), #/configurations,
+ * #/configurations/new[?from=:id], #/configurations/:id, #/configurations/:id/add, #/configurations/:id/processing,
+ * #/profile, #/settings, #/logs
  */
 export type Route =
   | { name: "configurations" }
@@ -10,11 +11,10 @@ export type Route =
   | { name: "configuration"; id: string }
   | { name: "add"; id: string }
   | { name: "processing"; id: string }
-  | { name: "graph"; id: string }
-  | { name: "agent"; id?: string }
+  | { name: "knowledge" }
   | { name: "profile" }
   | { name: "settings" }
-  | { name: "activity" }
+  | { name: "logs" }
   | { name: "notfound" };
 
 export function parseRoute(hash: string): Route {
@@ -24,15 +24,14 @@ export function parseRoute(hash: string): Route {
     const from = new URLSearchParams(query).get("from");
     return from ? { name: "new", from } : { name: "new" };
   }
-  if (parts.length === 0 || (parts.length === 1 && parts[0] === "configurations")) return { name: "configurations" };
+  if (parts.length === 0 || (parts.length === 1 && parts[0] === "graph")) return { name: "knowledge" };
+  if (parts.length === 1 && parts[0] === "configurations") return { name: "configurations" };
   if (parts[0] === "configurations" && parts.length === 2) return { name: "configuration", id: parts[1] };
-  if (parts[0] === "configurations" && parts.length === 3 && parts[2] === "graph") return { name: "graph", id: parts[1] };
   if (parts[0] === "configurations" && parts.length === 3 && parts[2] === "add") return { name: "add", id: parts[1] };
   if (parts[0] === "configurations" && parts.length === 3 && parts[2] === "processing") return { name: "processing", id: parts[1] };
-  if (parts[0] === "agent" && parts.length <= 2) return parts[1] ? { name: "agent", id: parts[1] } : { name: "agent" };
   if (parts.length === 1 && parts[0] === "profile") return { name: "profile" };
   if (parts.length === 1 && parts[0] === "settings") return { name: "settings" };
-  if (parts.length === 1 && parts[0] === "activity") return { name: "activity" };
+  if (parts.length === 1 && parts[0] === "logs") return { name: "logs" };
   return { name: "notfound" };
 }
 
@@ -42,11 +41,10 @@ export const paths = {
   configuration: (id: string) => `#/configurations/${encodeURIComponent(id)}`,
   addConnectors: (id: string) => `#/configurations/${encodeURIComponent(id)}/add`,
   processing: (id: string) => `#/configurations/${encodeURIComponent(id)}/processing`,
-  graph: (id: string) => `#/configurations/${encodeURIComponent(id)}/graph`,
-  agent: (id?: string) => (id ? `#/agent/${encodeURIComponent(id)}` : "#/agent"),
+  knowledge: () => "#/graph",
   profile: () => "#/profile",
   settings: () => "#/settings",
-  activity: () => "#/activity",
+  logs: () => "#/logs",
 };
 
 export function useRoute(): Route {

@@ -1,5 +1,5 @@
 """A Refetch reads from the connector's cursor, so it returns only what changed. It must add that to the saved
-results, not replace them: replacing would shrink the graph to the last few changes."""
+results, not replace them: replacing would shrink the saved results to the last few changes."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from common.source_document import SourceType
 from common.sync_models import SyncResult, SyncStatus
 from config import Settings
 from console_api.documents import merge_documents
-from console_api.graph import build_graph
 from console_api.models import Configuration, ConnectorSummary
 from console_api.processor import ConfigProcessor
 from console_api.secrets_store import Credentials, SecretStore
@@ -81,11 +80,10 @@ def _ready_config(store: ConfigurationStore, saved: list[JiraDocument] | None) -
     store.save(config)
     if saved is not None:
         store.save_documents(config.id, "jira", saved)
-        store.save_graph(build_graph(config.id, saved))
     return config
 
 
-async def test_a_refetch_adds_what_changed_to_what_was_saved_and_keeps_the_graph_whole(tmp_path, monkeypatch) -> None:
+async def test_a_refetch_adds_what_changed_to_what_was_saved_and_keeps_it_whole(tmp_path, monkeypatch) -> None:
     service = _Service([_issue("A", "edited"), _issue("C")])
     processor, store = _processor(tmp_path, monkeypatch, service)
     config = _ready_config(store, [_issue("A", "old"), _issue("B")])
@@ -94,7 +92,6 @@ async def test_a_refetch_adds_what_changed_to_what_was_saved_and_keeps_the_graph
 
     saved = store.load_documents(config.id, "jira")
     assert [(d.source_object_id, d.title) for d in saved] == [("A", "edited"), ("B", "s"), ("C", "s")]
-    assert {n.id for n in store.get_graph(config.id).nodes} >= {"jira:A", "jira:B", "jira:C"}
     assert config.status == "ready" and config.status_detail is None
     assert config.sources[0].documents_count == 3  # what the connector now holds, not only what changed
 

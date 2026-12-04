@@ -45,11 +45,27 @@ export const httpApi: Api = {
   getConfiguration: (t, id) => call("GET", `/configurations/${encodeURIComponent(id)}`, t),
   getSchedulerSettings: (t) => call("GET", "/settings/scheduler", t),
   saveSchedulerSettings: (t, settings) => call("PUT", "/settings/scheduler", t, settings),
+  listUsers: (t) => call("GET", "/users", t),
   getOrganization: (t) => call("GET", "/organization", t),
   saveOrganization: (t, organization) => call("PUT", "/organization", t, organization),
-  getGraph: (t, id) => call("GET", `/configurations/${encodeURIComponent(id)}/graph`, t),
   getFile: (t, id, sha) => call("GET", `/configurations/${encodeURIComponent(id)}/files/${encodeURIComponent(sha)}`, t),
   listConnectorRows: (t) => call("GET", "/data/connectors", t),
   listActivities: (t) => call("GET", "/data/activities", t),
-  listAudit: (t) => call("GET", "/data/audit", t),
+  listStatuses: (t) => call("GET", "/data/statuses", t),
+  getTenantGraph: (t) => call("GET", "/graph", t),
+  listAudit: (t, q) => {
+    const params = new URLSearchParams({ page: String(q.page), page_size: String(q.pageSize) });
+    const set = (key: string, value: string | undefined) => value && params.set(key, value);
+    set("sort", q.sort);
+    set("direction", q.descending === false ? "asc" : "desc");
+    set("connector", q.connector);
+    set("authentication", q.authentication ? "true" : undefined);
+    set("when_from", q.whenFrom);
+    set("when_to", q.whenTo);
+    set("event", q.event);
+    set("status", q.status);
+    set("created_by", q.createdBy);
+    set("details", q.details);
+    return call("GET", `/data/audit?${params.toString()}`, t);
+  },
 };

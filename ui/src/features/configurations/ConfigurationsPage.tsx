@@ -28,7 +28,7 @@ function ConfigRow({ c, showLastRead }: { c: Configuration; showLastRead: boolea
         ))}
       </div>
       <StatusBadge status={c.status} />
-      <Button onClick={() => navigate(paths.graph(c.id))} disabled={c.status !== "ready"}>View graph</Button>
+      <Button onClick={() => navigate(paths.knowledge())}>View knowledge graph</Button>
     </li>
   );
 }

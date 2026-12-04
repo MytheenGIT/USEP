@@ -1,6 +1,6 @@
 """Configuration store on local JSON files until Postgres lands (ontology-registry migrations own the real schema).
 
-Layout: <output_dir>/configurations/<id>/{configuration.json,graph.json,runs/<source>/*.json}.
+Layout: <output_dir>/configurations/<id>/{configuration.json,sources/<source>.json,blobs/...}.
 Swap this class for a Postgres-backed one behind the same methods; callers do not change.
 """
 
@@ -13,7 +13,7 @@ from pathlib import Path
 
 from common.source_document import SourceDocument
 from console_api.documents import dump_documents, load_documents
-from console_api.models import Configuration, Graph
+from console_api.models import Configuration
 
 _ID = re.compile(r"^[0-9a-f-]{36}$")
 _BLOB = re.compile(r"^[0-9a-f]{7,64}$")
@@ -98,19 +98,10 @@ class ConfigurationStore:
         path = self._blob_path(config_id, blob_sha)
         return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
-    def save_graph(self, graph: Graph) -> None:
-        directory = self.directory(graph.configuration_id)
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / "graph.json").write_text(graph.model_dump_json(indent=2), encoding="utf-8")
-
-    def get_graph(self, config_id: str) -> Graph | None:
-        path = self.directory(config_id) / "graph.json"
-        return Graph.model_validate_json(path.read_text(encoding="utf-8")) if path.is_file() else None
-
     def mark_interrupted(self) -> None:
         """A restart kills in-flight jobs: show them as failed instead of processing forever. The exception is a
-        configuration that already has its graph and the saved results of every connector it uses: it was only being
-        refetched (by the admin or on schedule), so it goes back to ready, its results untouched."""
+        configuration that already has the saved results of every connector it uses: it was only being refetched
+        (by the admin or on schedule), so it goes back to ready, its results untouched."""
         for path in self._root.glob("*/configuration.json") if self._root.is_dir() else []:
             try:
                 config = Configuration.model_validate_json(path.read_text(encoding="utf-8"))
@@ -128,4 +119,4 @@ class ConfigurationStore:
     def _has_results(self, config: Configuration) -> bool:
         directory = self.directory(config.id)
         enabled = [key for key, c in config.connectors.items() if c.enabled]
-        return (directory / "graph.json").is_file() and all((directory / "sources" / f"{key}.json").is_file() for key in enabled)
+        return all((directory / "sources" / f"{key}.json").is_file() for key in enabled)

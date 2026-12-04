@@ -27,7 +27,6 @@ from common.sync_models import SyncStatus
 from config import Settings
 from console_api.connectors import build_connector
 from console_api.documents import merge_documents
-from console_api.graph import build_graph
 from console_api.ids import utc_now_iso
 from console_api.models import Configuration, ConnectorSummary, SourceStatus
 from console_api.secrets_store import Credentials, SecretStore
@@ -230,8 +229,6 @@ class ConfigProcessor:
             self._stamp(config, [x.source for x in statuses if x.state == "success"], first_read=True)
             problems = [f"{SPECS[x.source].label}: {x.detail}" for x in statuses if x.state != "success"]
             if not problems:
-                # every selected connector was read: only then is the context complete enough for a graph
-                self._store.save_graph(build_graph(config.id, [d for items in documents.values() for d in items]))
                 config.status = "ready"
                 config.status_detail = None
             else:
@@ -249,21 +246,12 @@ class ConfigProcessor:
     async def run_added(self, config: Configuration, added: list[str], actor: str) -> None:
         """Add connectors to a configuration that is already ready. Never raises.
 
-        Only the new connectors are read. The earlier ones are not read again: their tokens are not kept, so the graph is
-        rebuilt from what they returned the first time. A new connector that cannot be read is taken out again, and the
-        configuration stays ready with the graph it had, plus a note saying what could not be added.
+        Only the new connectors are read. The earlier ones are not read again: their tokens are not kept. A new connector that
+        cannot be read is taken out again, and the configuration stays ready, plus a note saying what could not be added.
         """
         previous = [k for k, c in config.connectors.items() if c.enabled and k not in added]
         old_statuses = [s for s in (config.sources or []) if s.source in previous]
         try:
-            saved: dict[str, list[SourceDocument]] = {}
-            for key in previous:
-                items = self._store.load_documents(config.id, key)
-                if items is None:
-                    self._revert(config, added, f"The saved results for {SPECS[key].label} are missing, so the graph cannot include it. Use Edit and resubmit to read everything again.")
-                    return await self._finish_added(config, old_statuses)
-                saved[key] = items
-
             plans = await self._plan(config, actor)
             for unused in (p for p in plans if p.key not in added and p.client is not None):
                 await unused.client.aclose()  # type: ignore[union-attr] -- an earlier connector that uses the server's credentials
@@ -275,10 +263,8 @@ class ConfigProcessor:
                 self._revert(config, [s.source for s in failed], "; ".join(f"Could not add {SPECS[s.source].label}: {s.detail}" for s in failed))
             kept = [s for s in statuses if s.state == "success"]
             self._stamp(config, [s.source for s in kept], first_read=True)
-            if kept:
-                self._store.save_graph(build_graph(config.id, [d for items in (saved | documents).values() for d in items]))
             return await self._finish_added(config, old_statuses + kept)
-        except Exception as exc:  # fail closed: the graph it had stays, nothing half-added
+        except Exception as exc:  # fail closed: nothing half-added
             logger.error("config.add_failed", configuration_id=config.id, error=type(exc).__name__)
             self._revert(config, added, "Adding a connector failed unexpectedly. See the service log.")
             return await self._finish_added(config, old_statuses)
@@ -289,9 +275,8 @@ class ConfigProcessor:
         """Read one connector of a ready configuration again. Never raises.
 
         The configuration stays ready whatever happens. The read starts from the connector's cursor, so it returns only
-        what changed since the last one: that is added to the saved results (a changed object replaces its old copy), and
-        the graph is rebuilt from all saved results. If the read does not work, the saved results and the graph stay as
-        they were and ``status_detail`` says why.
+        what changed since the last one: that is added to the saved results (a changed object replaces its old copy). If the
+        read does not work, the saved results stay as they were and ``status_detail`` says why.
         """
         note: str | None = None
         try:
@@ -307,11 +292,6 @@ class ConfigProcessor:
                     self._store.save_documents(config.id, key, merged)
                     self._stamp(config, [key], first_read=False)
                     status = status.model_copy(update={"documents_count": len(merged)})  # all it holds, not only what changed
-                    saved = {k: self._store.load_documents(config.id, k) for k, c in config.connectors.items() if c.enabled}
-                    if all(items is not None for items in saved.values()):
-                        self._store.save_graph(build_graph(config.id, [d for items in saved.values() for d in items or []]))
-                    else:
-                        note = "Refetched, but the saved results of another connector are missing, so the graph was not rebuilt."
                     config.sources = [status if s.source == key else s for s in config.sources or []] or [status]
                 else:
                     # shortcut: "Could not refresh" (not "refetch") stays exactly as it was: tests/test_console_api.py

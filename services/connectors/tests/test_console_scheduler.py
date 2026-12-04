@@ -9,7 +9,7 @@ import uuid
 import pytest
 from apscheduler.triggers.cron import CronTrigger
 
-from console_api.models import Configuration, ConnectorSummary, Graph
+from console_api.models import Configuration, ConnectorSummary
 from console_api.scheduler_store import SchedulerSettingsStore
 from console_api.scheduling import JOB_PREFIX, ConsoleScheduler
 from console_api.store import ConfigurationStore
@@ -182,15 +182,11 @@ async def test_a_slow_configuration_does_not_delay_an_unrelated_configuration(ma
 
 def test_a_restart_during_a_refetch_puts_a_finished_configuration_back_to_ready(tmp_path) -> None:
     store = ConfigurationStore(str(tmp_path))
-    empty = Graph(configuration_id="", generated_at="x", ontology_version="x", nodes=[], edges=[])
-
     refetching = _config(store, status="processing", jira="server")  # was ready, and being refetched
     store.save_documents(refetching.id, "jira", [])
-    store.save_graph(empty.model_copy(update={"configuration_id": refetching.id}))
-    first_read = _config(store, status="processing", jira="server")  # never finished: no graph
+    first_read = _config(store, status="processing", jira="server")  # never finished: no saved results
     adding = _config(store, status="processing", jira="server", github="server")  # a new connector had no results yet
     store.save_documents(adding.id, "jira", [])
-    store.save_graph(empty.model_copy(update={"configuration_id": adding.id}))
 
     store.mark_interrupted()
 

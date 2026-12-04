@@ -1,5 +1,5 @@
 import { FormEvent, useState } from "react";
-import { usingMock } from "../../shared/api/client";
+import { navigate, paths } from "../../app/router";
 import { Button, ErrorMessage, Field } from "../../shared/ui";
 import { useAuth } from "./AuthContext";
 
@@ -16,6 +16,7 @@ export function LoginPage() {
     setError("");
     try {
       await signIn(username, password);
+      navigate(paths.knowledge());
     } catch (err) {
       setError(err instanceof Error ? err.message : "Sign-in failed");
       setPassword("");
@@ -33,7 +34,6 @@ export function LoginPage() {
         <Field label="Password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
         {error && <ErrorMessage>{error}</ErrorMessage>}
         <Button variant="primary" type="submit" loading={busy} className="btn-block">{busy ? "Signing in" : "Sign in"}</Button>
-        {usingMock && <p className="muted small">Mock API (development only): admin / admin, or user / user</p>}
       </form>
     </div>
   );

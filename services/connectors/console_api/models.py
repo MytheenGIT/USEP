@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -28,6 +28,21 @@ class Organization(BaseModel):
     name: str
     address: str | None = None
     website: str | None = None
+
+
+class TenantGraphRef(BaseModel):
+    """The organization's knowledge graph: which stored graph it is, or null on the route when there is none yet."""
+
+    configuration_id: str
+
+
+class UserRow(BaseModel):
+    """One account in the Users table. The login password is never sent."""
+
+    first_name: str
+    last_name: str | None = None
+    email: str
+    role: Literal["admin", "user"]
 
 
 class OrganizationUpdate(BaseModel):
@@ -88,36 +103,6 @@ class ConnectorDefault(BaseModel):
 class ConnectionCheck(BaseModel):
     ok: bool
     message: str
-
-
-class GraphNode(BaseModel):
-    id: str
-    concept: str
-    name: str
-    labels: list[str] = []
-    properties: dict[str, Any] = {}
-    source_system: str | None = None
-    source_id: str | None = None
-    confidence: float | None = None
-    ontology_version: str | None = None
-
-
-class GraphEdge(BaseModel):
-    id: str
-    source: str
-    target: str
-    relation: str
-    confidence: float
-    evidence_ref: str | None = None
-    source_system: str | None = None
-
-
-class Graph(BaseModel):
-    configuration_id: str
-    generated_at: str
-    ontology_version: str
-    nodes: list[GraphNode]
-    edges: list[GraphEdge]
 
 
 class RepositoryChoice(BaseModel):
