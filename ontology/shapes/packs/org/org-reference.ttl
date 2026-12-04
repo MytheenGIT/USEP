@@ -1,0 +1,6 @@
+# Organization pack org.org-reference: subclass triples for the concepts it adds (packs/org/org-reference/concepts.yml).
+# KPI is a subclass of Control (OI-58, handoff decision O2).
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix usep: <https://usep.invalid/ontology/core#> .
+
+usep:KPI rdfs:subClassOf usep:Control .

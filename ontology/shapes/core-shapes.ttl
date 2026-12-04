@@ -8,7 +8,7 @@
 
 # ---- Mandatory attributes, allowed values and temporal validity on every core concept ----
 usep:EntityShape a sh:NodeShape ;
-    sh:targetClass usep:Capability, usep:Application, usep:Service, usep:API, usep:DataAsset,
+    sh:targetClass usep:Capability, usep:Service, usep:API, usep:DataAsset,
                    usep:Team, usep:Person, usep:Requirement, usep:Change, usep:Incident,
                    usep:Decision, usep:Policy, usep:Control, usep:Environment, usep:Release, usep:Test ;
     sh:property [
@@ -19,7 +19,7 @@ usep:EntityShape a sh:NodeShape ;
     sh:property [
         sh:path usep:entity_id ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:string ;
         sh:pattern "^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$" ;
-        sh:message "entity_id is required and must be a UUID v5 (derived from the source record)"
+        sh:message "entity_id is required and must be a UUID v5 made from the source record (ADR-38; architect decision 30 Nov 2026)"
     ] ;
     sh:property [
         sh:path usep:domain ; sh:minCount 1 ; sh:maxCount 1 ;
@@ -59,11 +59,8 @@ usep:ServiceShape a sh:NodeShape ;
     sh:property [ sh:path usep:criticality ; sh:maxCount 1 ; sh:in ( "tier_1" "tier_2" "tier_3" ) ] ;
     sh:property [ sh:path usep:lifecycle_state ; sh:maxCount 1 ; sh:in ( "planned" "active" "deprecated" "retired" ) ] .
 
-usep:ApplicationShape a sh:NodeShape ;
-    sh:targetClass usep:Application ;
-    sh:property [ sh:path usep:name ; sh:minCount 1 ] ;
-    sh:property [ sh:path usep:criticality ; sh:maxCount 1 ; sh:in ( "tier_1" "tier_2" "tier_3" ) ] ;
-    sh:property [ sh:path usep:lifecycle_state ; sh:maxCount 1 ; sh:in ( "planned" "active" "deprecated" "retired" ) ] .
+# Application is not a core concept since core 0.3.0 (OI-106): it is a Service subclass in the application pack
+# (shapes/packs/app/app-reference.ttl) and the Service rules above reach it through rdfs:subClassOf.
 
 usep:APIShape a sh:NodeShape ;
     sh:targetClass usep:API ;

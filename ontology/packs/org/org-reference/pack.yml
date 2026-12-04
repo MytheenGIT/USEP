@@ -13,7 +13,9 @@ requires_core: ">=0.1.0 <1.0.0"
 additive_only: true
 reference_only: true
 files:
+  concepts: concepts.yml             # KPI, a subclass of Control (OI-58, handoff decision O2) [P]
   glossary: glossary.yml
   precedence: precedence.yml
   policies: policies.yml
   approval_matrix: approval-matrix.yml
+  system_scopes: system-scopes.yml   # adds regulatory scopes to registered systems, never removes (OI-63; S5-40) [P]

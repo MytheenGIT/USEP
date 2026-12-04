@@ -1,0 +1,18 @@
+# Ontology release trust store (C-06, C-07; LLD 2.3 Table 3; HLD 6.1). Proposal [P], build record S5-24.
+# The public keys whose signatures the registry client accepts on an ontology or pack release. Verification is
+# offline: the client never calls the key service. Changing this file is a reviewed pull request (owner: lead ontology
+# engineer with the security lead).
+#
+# Each row:
+#   key_id:         the id written in the signature document (for KMS, an alias or the key ARN)
+#   algorithm:      ECDSA_P256_SHA256 (the only one accepted; KMS key spec ECC_NIST_P256, ECDSA_SHA_256)
+#   status:         active | revoked   (a revoked key verifies nothing; revoke, never delete, so the history stays)
+#   not_after:      UTC ISO 8601 with milliseconds, or null; after it the key verifies nothing (counter-sign first)
+#   purpose:        ontology-release
+#   public_key_pem: the PEM public key (`python -m usep.registry keygen` prints a row for a development key;
+#                   `KmsReleaseSigner.public_key_pem()` gives the row for the KMS key)
+#
+# No key is listed yet: the KMS key named by pack.signing_key_ref is not created (OI-128 b). With this file empty,
+# ontology.require_signed: true refuses every release (fail closed). Never put a private key here.
+format: usep.registry.trust/1
+keys: []

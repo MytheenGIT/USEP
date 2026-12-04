@@ -1,32 +1,57 @@
-"""The clock port and its default, real-time implementation.
+"""Clock port. Time and sleeping go through here so tests run instantly and deterministically.
 
-Every timestamp USEP records is UTC, ISO-8601, millisecond precision (ground rule,
-section 1). Domain and runtime code never call `datetime.now()` directly — they take
-a `Clock` so tests can inject a fake and assert on exact, reproducible timestamps
-(for example the back-off delay sequence, or the 5-minute/10-minute state-machine
-timers in section 5.3).
+Timestamps are UTC ISO 8601 with milliseconds (LLD 1).
 """
-
 from __future__ import annotations
 
-import datetime as dt
+import time
+from datetime import datetime, timezone
 from typing import Protocol
 
 
-def _truncate_to_milliseconds(value: dt.datetime) -> dt.datetime:
-    """Drop sub-millisecond precision so every stored or compared timestamp is exact to 1ms."""
-    microsecond = (value.microsecond // 1000) * 1000
-    return value.replace(microsecond=microsecond)
+def to_iso(epoch_seconds: float) -> str:
+    dt = datetime.fromtimestamp(epoch_seconds, tz=timezone.utc)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
+
+
+def from_iso(value: str) -> float:
+    """Inverse of to_iso for UTC values ending in Z."""
+    return datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc).timestamp()
 
 
 class Clock(Protocol):
-    """A source of the current UTC time, millisecond precision."""
-
-    def now(self) -> dt.datetime: ...
+    def time(self) -> float: ...
+    def iso(self) -> str: ...
+    def sleep(self, seconds: float) -> None: ...
 
 
 class SystemClock:
-    """The real wall clock. The only `Clock` implementation used outside tests."""
+    def time(self) -> float:
+        return time.time()
 
-    def now(self) -> dt.datetime:
-        return _truncate_to_milliseconds(dt.datetime.now(dt.UTC))
+    def iso(self) -> str:
+        return to_iso(time.time())
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+
+class FakeClock:
+    """Manual clock: sleep() advances time and records the delay."""
+
+    def __init__(self, start: float = 1_700_000_000.0) -> None:
+        self._now = start
+        self.sleeps: list[float] = []
+
+    def time(self) -> float:
+        return self._now
+
+    def iso(self) -> str:
+        return to_iso(self._now)
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self._now += seconds
+
+    def advance(self, seconds: float) -> None:
+        self._now += seconds

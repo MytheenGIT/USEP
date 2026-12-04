@@ -9,19 +9,14 @@ signed: false
 signature_ref: null
 owner_role: application-architect
 owner_name: null
-requires_core: ">=0.1.0 <1.0.0"
+requires_core: ">=0.3.0 <1.0.0"   # this pack defines Application, which the core held before 0.3.0 (OI-106)
 additive_only: true
 reference_only: true
 files:
-  concepts: concepts.yml
+  concepts: concepts.yml               # Application, a subclass of Service (OI-106, handoff decision O1) [P]
+  change_targets: change-targets.yml   # path and component to Service, for `modifies` edges (OI-59) [P]
   systems: systems.yml
   mappings:
     - mappings/git.yml
     - mappings/jira.yml
     - mappings/confluence.yml
-    - mappings/figma.yml
-    - mappings/servicenow.yml
-    - mappings/ado.yml
-  templates:
-    - templates/app_references_of.yml
-    - templates/app_documents_of.yml
