@@ -280,10 +280,6 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://usep:usep@localhost:5432/usep"
     log_level: str = "INFO"
     output_dir: str = "output"
-    # For checking while S3 is not connected: also write every run, with its documents, as readable JSON under
-    # ``output_dir``. Documents the writer quarantined are left out, but the files are not encrypted, so turn this
-    # off before real data. ``output/`` is git-ignored.
-    json_sink_enabled: bool = True
 
     # Single-tenant pilot: every row, key and event carries this id. Required; the service will not start without it.
     tenant_id: UUID | None = None

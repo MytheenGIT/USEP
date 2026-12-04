@@ -17,7 +17,6 @@ from uuid import UUID
 import structlog
 from common.client_base import ClientRuntime
 from common.event_publisher import LogEventPublisher
-from common.json_file_sink import JsonFileSink
 from common.observer import StructlogObserver
 from config import APP_VERSION, Settings, public_settings
 from db.base import create_engine, create_session_factory, create_tables
@@ -147,8 +146,7 @@ class Container:
                 },
             )
 
-        readable = Path(settings.output_dir) / "normalized" if settings.json_sink_enabled else None
-        self._normalizer = NormalizeJob(self.connector_registry, object_store, key_store, tenant_id, readable_dir=readable)
+        self._normalizer = NormalizeJob(self.connector_registry, object_store, key_store, tenant_id)
         self.sync_service = SyncService(
             connectors=connectors,
             cursor_manager=CursorManager(
@@ -158,7 +156,6 @@ class Container:
             audit_writer_factory=audit_factory,
             record_snapshot=record_snapshot,
             sync_run_repository=self.sync_run_repository,
-            json_sink=JsonFileSink(settings.output_dir) if settings.json_sink_enabled else None,
             connector_registry=self.connector_registry,
             tenant_id=tenant_id,
             normalizer=self._normalizer,
@@ -174,10 +171,10 @@ class Container:
         connectors: dict[str, Any],
         *,
         config_id: str,
-        json_sink: JsonFileSink | None = None,
         snapshot_extra: dict[str, dict[str, Any]] | None = None,
         connector_ids: dict[str, UUID] | None = None,
         configuration_ids: dict[str, UUID] | None = None,
+        full_read: bool = False,
     ) -> SyncService:
         """A service for one console configuration: the same writer, raw store and audit as everything else, and the
         same persistent, per-scope cursor as a scheduled run (keyed by configuration, source and scope, e.g. one
@@ -193,14 +190,13 @@ class Container:
         return SyncService(
             connectors=connectors,
             cursor_manager=CursorManager(
-                ConfigScopedCursorStore(SqlCursorStore(self._session_factory, self._tenant_id), config_id),
+                ConfigScopedCursorStore(SqlCursorStore(self._session_factory, self._tenant_id), config_id, full_read=full_read),
                 overlap_seconds=self.settings.cursor_overlap_seconds,
             ),
             writer_factory=self._writer_factory,
             audit_writer_factory=self._audit_factory,
             record_snapshot=record_snapshot,
             sync_run_repository=self._sync_run_repository,
-            json_sink=json_sink,
             connector_registry=self.connector_registry,
             connector_ids=connector_ids,
             configuration_ids=configuration_ids,

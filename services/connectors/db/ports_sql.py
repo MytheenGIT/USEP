@@ -63,11 +63,14 @@ class ConfigScopedCursorStore:
     generations of the same one, "Edit and resubmit" included -- never share a cursor even
     when they read the same scope (the same Jira project, the same GitHub repository)."""
 
-    def __init__(self, inner: CursorStorePort, config_id: str) -> None:
+    def __init__(self, inner: CursorStorePort, config_id: str, *, full_read: bool = False) -> None:
         self._inner = inner
         self._prefix = f"{config_id}:"
+        self._full_read = full_read  # an edited connector is read in full: no cursor to start from
 
     async def get_cursor(self, source: str) -> str | None:
+        if self._full_read:
+            return None
         return await self._inner.get_cursor(self._prefix + source)
 
     async def set_cursor(self, source: str, cursor: str) -> None:

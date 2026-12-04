@@ -207,6 +207,9 @@ export interface Api {
   createConfiguration(token: string, input: ConfigInput): Promise<Configuration>;
   /** Add connectors to a configuration that is ready. Only the new ones are read; the graph is rebuilt from saved results. */
   addConnectors(token: string, id: string, connectors: ConfigInput["connectors"]): Promise<Configuration>;
+  /** Edit one connector of a ready configuration: its settings are updated in place and it is read again in full.
+   *  The configuration is not copied: the same one answers, "processing" until the read finishes. */
+  updateConnector(token: string, id: string, key: ConnectorKey, connector: ConnectorInput): Promise<Configuration>;
   /** Read one connector of a ready configuration again, now. Answers at once with the configuration "processing". */
   refetchConnector(token: string, id: string, key: ConnectorKey): Promise<Configuration>;
   getConfiguration(token: string, id: string): Promise<Configuration>;

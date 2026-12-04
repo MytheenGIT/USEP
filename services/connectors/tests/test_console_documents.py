@@ -4,17 +4,18 @@ from datetime import UTC, datetime
 
 from common.source_document import SourceType
 from confluence.models import ConfluenceDocument, ConfluenceVersion
-from console_api.documents import dump_documents, load_documents
-from console_api.store import ConfigurationStore
+from console_api.documents import dump_documents
 from figma.models import FigmaDocument
 from github.models import GitHubCommit, GitHubDocument
 from gitlab.models import GitLabCommit, GitLabDocument
 from gitrepo.models import GitCommitDocument, GitFileChange
 from jira.models import JiraDocument
 from servicenow.models import ServiceNowDocument
+from tests.fakes.config_store import sqlite_store
 
 NOW = datetime.now(UTC)
 COMMON = dict(retrieved_at=NOW, raw_payload={"k": 1}, source_url="https://x", title="t")
+CID = "01a21b20-a20e-75be-8f9b-80bc8d845006"
 
 
 def _docs():
@@ -31,21 +32,15 @@ def _docs():
     }
 
 
-def test_every_kind_of_document_survives_being_saved_and_loaded(tmp_path) -> None:
-    store = ConfigurationStore(str(tmp_path))
-    cid = "01a21b20-a20e-75be-8f9b-80bc8d845006"
+async def test_every_kind_of_document_survives_being_saved_and_loaded(tmp_path) -> None:
+    store = await sqlite_store(tmp_path)
     for source, items in _docs().items():
-        store.save_documents(cid, source, items)
-        loaded = store.load_documents(cid, source)
+        await store.save_documents(CID, source, items)
+        loaded = await store.load_documents(CID, source)
         assert loaded is not None and [type(d) for d in loaded] == [type(d) for d in items]
         assert dump_documents(loaded) == dump_documents(items)
 
 
-def test_missing_or_unreadable_saved_results_are_none_not_a_partial_list(tmp_path) -> None:
-    store = ConfigurationStore(str(tmp_path))
-    cid = "01a21b20-a20e-75be-8f9b-80bc8d845006"
-    assert store.load_documents(cid, "jira") is None
-    (tmp_path / "configurations" / cid / "sources").mkdir(parents=True)
-    (tmp_path / "configurations" / cid / "sources" / "jira.json").write_text("not json")
-    assert store.load_documents(cid, "jira") is None
-    assert load_documents("jira", [{"source_type": "issue", "nonsense": True}]) is None
+async def test_missing_saved_results_are_none_not_a_partial_list(tmp_path) -> None:
+    store = await sqlite_store(tmp_path)
+    assert await store.load_documents(CID, "jira") is None

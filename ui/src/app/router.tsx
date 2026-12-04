@@ -7,7 +7,7 @@ import { AnchorHTMLAttributes, useEffect, useState } from "react";
  */
 export type Route =
   | { name: "configurations" }
-  | { name: "new"; from?: string }
+  | { name: "new"; from?: string; tab?: string }
   | { name: "configuration"; id: string }
   | { name: "add"; id: string }
   | { name: "processing"; id: string }
@@ -21,8 +21,10 @@ export function parseRoute(hash: string): Route {
   const [pathPart, query = ""] = hash.replace(/^#\/?/, "").split("?");
   const parts = pathPart.split("/").filter(Boolean).map(decodeURIComponent);
   if (parts.length === 2 && parts[0] === "configurations" && parts[1] === "new") {
-    const from = new URLSearchParams(query).get("from");
-    return from ? { name: "new", from } : { name: "new" };
+    const params = new URLSearchParams(query);
+    const from = params.get("from") ?? undefined;
+    const tab = params.get("tab") ?? undefined;
+    return { name: "new", ...(from && { from }), ...(tab && { tab }) };
   }
   if (parts.length === 0 || (parts.length === 1 && parts[0] === "graph")) return { name: "knowledge" };
   if (parts.length === 1 && parts[0] === "configurations") return { name: "configurations" };
@@ -37,7 +39,14 @@ export function parseRoute(hash: string): Route {
 
 export const paths = {
   configurations: () => "#/configurations",
-  newConfiguration: (from?: string) => (from ? `#/configurations/new?from=${encodeURIComponent(from)}` : "#/configurations/new"),
+  /** The New connector page; `from` pre-fills it from a connection, `tab` opens that connector's tab. */
+  newConfiguration: (from?: string, tab?: string) => {
+    const params = new URLSearchParams();
+    if (from) params.set("from", from);
+    if (tab) params.set("tab", tab);
+    const query = params.toString();
+    return query ? `#/configurations/new?${query}` : "#/configurations/new";
+  },
   configuration: (id: string) => `#/configurations/${encodeURIComponent(id)}`,
   addConnectors: (id: string) => `#/configurations/${encodeURIComponent(id)}/add`,
   processing: (id: string) => `#/configurations/${encodeURIComponent(id)}/processing`,

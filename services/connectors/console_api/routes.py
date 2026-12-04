@@ -117,7 +117,7 @@ async def logout(request: Request, session: Session = Depends(require_session)) 
 
 @router.get("/configurations", response_model=list[Configuration])
 async def list_configurations(request: Request, session: Session = Depends(require_session)) -> list[Configuration]:
-    return request.app.state.store.list(str(request.app.state.settings.tenant_id))
+    return await request.app.state.store.list(str(request.app.state.settings.tenant_id))
 
 
 @router.get("/connector-defaults", response_model=dict[str, ConnectorDefault])
@@ -188,7 +188,7 @@ async def create_configuration(
     for key, connector in parsed.connectors.items():
         if connector.credentials is not None:
             await state.secrets.put(config.id, key, Credentials(connector.credentials.email, connector.credentials.secret, connector.credentials.ssh_key))
-    state.store.save(config)
+    await state.store.save(config)
     await _audit(
         request, "configuration.create", "success", session.username, configuration_id=config.id,
         tenant_id=config.tenant_id, connectors=[k for k, v in config.connectors.items() if v.enabled],
@@ -205,7 +205,7 @@ async def add_connectors(
 ) -> Configuration:
     """Add connectors to a configuration that is ready. Only the new ones are read; the graph is rebuilt from saved results."""
     state = request.app.state
-    config = _get_or_404(request, config_id)
+    config = await _get_or_404(request, config_id)
     if config.status != "ready":
         raise ConsoleError(409, "not_ready", "A connector can be added once the configuration is ready. Use Edit and resubmit instead.")
     sections = payload.get("connectors")
@@ -233,9 +233,43 @@ async def add_connectors(
         if parsed.credentials is not None:
             await state.secrets.put(config.id, key, Credentials(parsed.credentials.email, parsed.credentials.secret, parsed.credentials.ssh_key))
     config.status, config.status_detail = "processing", None
-    state.store.save(config)
+    await state.store.save(config)
     await _audit(request, "configuration.add_connectors", "success", session.username, configuration_id=config.id, tenant_id=config.tenant_id, connectors=list(added))
     task = asyncio.create_task(state.processor.run_added(config.model_copy(deep=True), list(added), session.username))
+    state.background_tasks.add(task)
+    task.add_done_callback(state.background_tasks.discard)
+    return config
+
+
+@router.put("/configurations/{config_id}/connectors/{source}", response_model=Configuration, status_code=202)
+async def update_connector(
+    config_id: str, source: str, payload: dict[str, Any], request: Request, session: Session = Depends(require_session)
+) -> Configuration:
+    """Edit one connector of a ready configuration: its settings are updated in place (same configuration, same
+    connector), and it is read again in full. Nothing else in the configuration is read."""
+    state = request.app.state
+    spec = SPECS.get(source)
+    config = await _get_or_404(request, config_id)
+    previous = config.connectors.get(source)
+    if spec is None or previous is None or not previous.enabled:
+        raise ConsoleError(404, "not_found", "That connector is not in this configuration")
+    if config.status != "ready":
+        raise ConsoleError(409, "not_ready", "A connector can be edited once the configuration is ready.")
+    sections = payload.get("connectors")
+    section = sections.get(source) if isinstance(sections, dict) else None
+    if not isinstance(section, dict):
+        raise ConsoleError(422, "validation_failed", "Check the highlighted fields", {"connectors": "Connector settings are required"})
+    errors: dict[str, str] = {}
+    parsed = await parse_connector(spec, {**section, "enabled": True}, state.settings, errors)
+    if errors:
+        raise ConsoleError(422, "validation_failed", "Check the highlighted fields", errors)
+    if parsed.credentials is not None:
+        await state.secrets.put(config.id, source, Credentials(parsed.credentials.email, parsed.credentials.secret, parsed.credentials.ssh_key))
+    config.connectors[source] = parsed.summary
+    config.status, config.status_detail = "processing", None
+    await state.store.save(config)
+    await _audit(request, "configuration.update_connector", "success", session.username, configuration_id=config.id, tenant_id=config.tenant_id, connector=source)
+    task = asyncio.create_task(state.processor.update_connector(config.model_copy(deep=True), source, previous.model_copy(deep=True), session.username))
     state.background_tasks.add(task)
     task.add_done_callback(state.background_tasks.discard)
     return config
@@ -247,14 +281,14 @@ async def refetch_connector(
 ) -> Configuration:
     """Read one connector of a ready configuration again, now. The rest of the configuration is not read."""
     state = request.app.state
-    config = _get_or_404(request, config_id)
+    config = await _get_or_404(request, config_id)
     summary = config.connectors.get(source)
     if summary is None or not summary.enabled:
         raise ConsoleError(404, "not_found", "That connector is not in this configuration")
     if config.status != "ready":  # no await from here to the save, so two clicks cannot both start a refetch
         raise ConsoleError(409, "not_ready", "A connector can be refetched once the configuration is ready.")
     config.status, config.status_detail = "processing", None
-    state.store.save(config)
+    await state.store.save(config)
     await _audit(request, "configuration.refetch_connector", "success", session.username, configuration_id=config.id, tenant_id=config.tenant_id, connector=source)
     task = asyncio.create_task(state.processor.refetch(config.model_copy(deep=True), source, session.username))
     state.background_tasks.add(task)
@@ -262,8 +296,8 @@ async def refetch_connector(
     return config
 
 
-def _get_or_404(request: Request, config_id: str) -> Configuration:
-    config = request.app.state.store.get(str(request.app.state.settings.tenant_id), config_id)
+async def _get_or_404(request: Request, config_id: str) -> Configuration:
+    config = await request.app.state.store.get(str(request.app.state.settings.tenant_id), config_id)
     if config is None:
         raise ConsoleError(404, "not_found", "Configuration not found")
     return config
@@ -271,7 +305,7 @@ def _get_or_404(request: Request, config_id: str) -> Configuration:
 
 @router.get("/configurations/{config_id}", response_model=Configuration)
 async def get_configuration(config_id: str, request: Request, session: Session = Depends(require_session)) -> Configuration:
-    return _get_or_404(request, config_id)
+    return await _get_or_404(request, config_id)
 
 
 @router.get("/settings/scheduler", response_model=SchedulerSettings)
@@ -298,9 +332,9 @@ async def save_scheduler_settings(
 @router.get("/configurations/{config_id}/files/{blob_sha}")
 async def get_file(config_id: str, blob_sha: str, request: Request, session: Session = Depends(require_session)) -> dict:
     """The whole text of one changed file, fetched when someone opens it in the graph (the graph itself holds only the diff)."""
-    config = _get_or_404(request, config_id)
+    config = await _get_or_404(request, config_id)
     try:
-        record = request.app.state.store.load_blob(config.id, blob_sha)
+        record = await request.app.state.store.load_blob(config.id, blob_sha)
     except KeyError:
         record = None
     if record is None:

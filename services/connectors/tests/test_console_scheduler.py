@@ -13,6 +13,7 @@ from console_api.models import Configuration, ConnectorSummary
 from console_api.scheduler_store import SchedulerSettingsStore
 from console_api.scheduling import JOB_PREFIX, ConsoleScheduler
 from console_api.store import ConfigurationStore
+from tests.fakes.config_store import sqlite_store
 from db.base import create_engine, create_session_factory, create_tables
 from tests.test_console_api import _auth, _make_client
 
@@ -35,22 +36,22 @@ class _Processor:
 
     async def refetch(self, config: Configuration, key: str, actor: str) -> None:
         self.calls.append((config.id, key))
-        self.status_while_running[config.id] = self.store.get(TENANT, config.id).status
+        self.status_while_running[config.id] = (await self.store.get(TENANT, config.id)).status
         if self.pause_for is None or config.id in self.pause_for:
             await asyncio.sleep(self.pause)
         if config.id in self.fail_for:
             raise RuntimeError("boom")
         config.status = "ready"
-        self.store.save(config)
+        await self.store.save(config)
 
 
-def _config(store, *, status="ready", **connectors: str | None) -> Configuration:
+async def _config(store, *, status="ready", **connectors: str | None) -> Configuration:
     """connectors: name -> credentials mode ("server" or "provided"), or None for a connector that is switched off."""
     config = Configuration(
         id=str(uuid.uuid4()), tenant_id=TENANT, name="c", status=status, created_at="2026-01-01T00:00:00Z", created_by="admin",
         connectors={k: ConnectorSummary(enabled=v is not None, credentials=v or "none") for k, v in connectors.items()},
     )
-    store.save(config)
+    await store.save(config)
     return config
 
 
@@ -58,8 +59,8 @@ def _config(store, *, status="ready", **connectors: str | None) -> Configuration
 async def make(tmp_path):
     started: list[ConsoleScheduler] = []
 
-    def build(secrets_persistent=True, **processor_kw):
-        store = ConfigurationStore(str(tmp_path))
+    async def build(secrets_persistent=True, **processor_kw):
+        store = await sqlite_store(tmp_path)
         processor = _Processor(store, **processor_kw)
         scheduler = ConsoleScheduler(store, processor, _Secrets(secrets_persistent), TENANT)
         scheduler.start()
@@ -80,7 +81,7 @@ def _trigger(expression: str) -> str:
 
 
 async def test_saving_a_schedule_makes_one_job_per_connector_with_that_cron(make) -> None:
-    scheduler, _, _ = make()
+    scheduler, _, _ = await make()
 
     scheduler.apply(True, {"jira": "*/15 * * * *", "github": "0 2 * * *"})
 
@@ -88,7 +89,7 @@ async def test_saving_a_schedule_makes_one_job_per_connector_with_that_cron(make
 
 
 async def test_a_new_save_replaces_the_jobs_and_turning_it_off_removes_them_all(make) -> None:
-    scheduler, _, _ = make()
+    scheduler, _, _ = await make()
     scheduler.apply(True, {"jira": "*/15 * * * *", "github": "0 2 * * *"})
 
     scheduler.apply(True, {"jira": "0 1 * * *"})
@@ -99,7 +100,7 @@ async def test_a_new_save_replaces_the_jobs_and_turning_it_off_removes_them_all(
 
 
 async def test_a_bad_expression_is_skipped_and_the_others_still_run(make) -> None:
-    scheduler, _, _ = make()
+    scheduler, _, _ = await make()
 
     scheduler.apply(True, {"jira": "not a cron", "github": "0 2 * * *"})
 
@@ -107,36 +108,36 @@ async def test_a_bad_expression_is_skipped_and_the_others_still_run(make) -> Non
 
 
 async def test_a_run_refetches_only_the_ready_configurations_that_use_that_connector(make) -> None:
-    scheduler, store, processor = make()
-    uses = _config(store, github="server", jira="server")
-    off = _config(store, github=None, jira="server")  # github is switched off in it
-    other = _config(store, jira="server")  # does not have github at all
-    busy = _config(store, status="processing", github="server")  # the admin pressed Refetch
-    failed = _config(store, status="failed", github="server")
+    scheduler, store, processor = await make()
+    uses = await _config(store, github="server", jira="server")
+    off = await _config(store, github=None, jira="server")  # github is switched off in it
+    other = await _config(store, jira="server")  # does not have github at all
+    busy = await _config(store, status="processing", github="server")  # the admin pressed Refetch
+    failed = await _config(store, status="failed", github="server")
 
     await scheduler._run("github")
 
     assert processor.calls == [(uses.id, "github")]
     assert processor.status_while_running[uses.id] == "processing"  # the Refetch button is held off while it reads
     assert {off.id, other.id, busy.id, failed.id}.isdisjoint(processor.status_while_running)
-    assert store.get(TENANT, busy.id).status == "processing"  # left exactly as it was
+    assert (await store.get(TENANT, busy.id)).status == "processing"  # left exactly as it was
 
 
 async def test_a_typed_token_is_not_used_when_the_vault_does_not_keep_it(make) -> None:
-    scheduler, store, processor = make(secrets_persistent=False)
-    config = _config(store, github="provided", jira="server")
+    scheduler, store, processor = await make(secrets_persistent=False)
+    config = await _config(store, github="provided", jira="server")
 
     await scheduler._run("github")
     assert processor.calls == []  # the token was dropped after the first run: nothing to read with
-    assert store.get(TENANT, config.id).status == "ready"  # and no warning is written on every tick
+    assert (await store.get(TENANT, config.id)).status == "ready"  # and no warning is written on every tick
 
     await scheduler._run("jira")
     assert processor.calls == [(config.id, "jira")]  # server credentials need no vault
 
 
 async def test_a_typed_token_is_used_when_the_vault_keeps_it(make) -> None:
-    scheduler, store, processor = make(secrets_persistent=True)
-    config = _config(store, github="provided")
+    scheduler, store, processor = await make(secrets_persistent=True)
+    config = await _config(store, github="provided")
 
     await scheduler._run("github")
 
@@ -144,9 +145,9 @@ async def test_a_typed_token_is_used_when_the_vault_keeps_it(make) -> None:
 
 
 async def test_one_configuration_failing_does_not_stop_the_others(make) -> None:
-    scheduler, store, processor = make()
-    first = _config(store, github="server")
-    second = _config(store, github="server")
+    scheduler, store, processor = await make()
+    first = await _config(store, github="server")
+    second = await _config(store, github="server")
     processor.fail_for = (first.id, second.id)[:1]
 
     await scheduler._run("github")
@@ -155,8 +156,8 @@ async def test_one_configuration_failing_does_not_stop_the_others(make) -> None:
 
 
 async def test_two_connectors_due_together_both_get_to_refetch_a_configuration_that_uses_both(make) -> None:
-    scheduler, store, processor = make(pause=0.02)
-    config = _config(store, github="server", jira="server")
+    scheduler, store, processor = await make(pause=0.02)
+    config = await _config(store, github="server", jira="server")
 
     await asyncio.gather(scheduler._run("jira"), scheduler._run("github"))
 
@@ -164,9 +165,9 @@ async def test_two_connectors_due_together_both_get_to_refetch_a_configuration_t
 
 
 async def test_a_slow_configuration_does_not_delay_an_unrelated_configuration(make) -> None:
-    scheduler, store, processor = make()
-    slow = _config(store, jira="server")
-    fast = _config(store, github="server")
+    scheduler, store, processor = await make()
+    slow = await _config(store, jira="server")
+    fast = await _config(store, github="server")
     processor.pause, processor.pause_for = 0.3, (slow.id,)
 
     start = time.monotonic()
@@ -180,20 +181,20 @@ async def test_a_slow_configuration_does_not_delay_an_unrelated_configuration(ma
     assert fast_elapsed < 0.3  # github's refetch of an unrelated configuration was not held up behind it
 
 
-def test_a_restart_during_a_refetch_puts_a_finished_configuration_back_to_ready(tmp_path) -> None:
-    store = ConfigurationStore(str(tmp_path))
-    refetching = _config(store, status="processing", jira="server")  # was ready, and being refetched
-    store.save_documents(refetching.id, "jira", [])
-    first_read = _config(store, status="processing", jira="server")  # never finished: no saved results
-    adding = _config(store, status="processing", jira="server", github="server")  # a new connector had no results yet
-    store.save_documents(adding.id, "jira", [])
+async def test_a_restart_during_a_refetch_puts_a_finished_configuration_back_to_ready(tmp_path) -> None:
+    store = await sqlite_store(tmp_path)
+    refetching = await _config(store, status="processing", jira="server")  # was ready, and being refetched
+    await store.save_documents(refetching.id, "jira", [])
+    first_read = await _config(store, status="processing", jira="server")  # never finished: no saved results
+    adding = await _config(store, status="processing", jira="server", github="server")  # a new connector had no results yet
+    await store.save_documents(adding.id, "jira", [])
 
-    store.mark_interrupted()
+    await store.mark_interrupted()
 
-    assert store.get(TENANT, refetching.id).status == "ready"
-    assert "unchanged" in store.get(TENANT, refetching.id).status_detail
-    assert store.get(TENANT, first_read.id).status == "failed"
-    assert store.get(TENANT, adding.id).status == "failed"
+    assert (await store.get(TENANT, refetching.id)).status == "ready"
+    assert "unchanged" in (await store.get(TENANT, refetching.id)).status_detail
+    assert (await store.get(TENANT, first_read.id)).status == "failed"
+    assert (await store.get(TENANT, adding.id)).status == "failed"
 
 
 def test_saving_in_the_settings_page_changes_the_running_jobs(tmp_path, monkeypatch) -> None:
@@ -220,7 +221,7 @@ async def test_the_saved_choice_is_applied_again_after_a_restart(make, tmp_path)
 
     engine = create_engine(url)  # and starts again: what main.py does at start-up
     enabled, cron = await SchedulerSettingsStore(create_session_factory(engine)).get(tenant, ALL)
-    scheduler, _, _ = make()
+    scheduler, _, _ = await make()
     scheduler.apply(enabled, cron)
     await engine.dispose()
 

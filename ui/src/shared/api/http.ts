@@ -40,6 +40,7 @@ export const httpApi: Api = {
   listConfigurations: (t) => call("GET", "/configurations", t),
   createConfiguration: (t, input) => call("POST", "/configurations", t, input),
   addConnectors: (t, id, connectors) => call("POST", `/configurations/${encodeURIComponent(id)}/connectors`, t, { connectors }),
+  updateConnector: (t, id, key, connector) => call("PUT", `/configurations/${encodeURIComponent(id)}/connectors/${encodeURIComponent(key)}`, t, { connectors: { [key]: connector } }),
   // the path keeps its original name ("refresh"): the backend route is unchanged, only this action's own name is
   refetchConnector: (t, id, key) => call("POST", `/configurations/${encodeURIComponent(id)}/connectors/${encodeURIComponent(key)}/refresh`, t),
   getConfiguration: (t, id) => call("GET", `/configurations/${encodeURIComponent(id)}`, t),

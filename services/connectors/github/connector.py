@@ -28,21 +28,21 @@ _BLOB_BATCH = 16  # blob requests in flight at once for a snapshot
 
 
 class BlobCache(Protocol):
-    """File text by blob id. The console keeps it on disk per configuration; a run without one keeps it in memory."""
+    """File text by blob id. The console keeps it in Postgres per configuration; a run without one keeps it in memory."""
 
-    def get(self, blob_sha: str) -> dict[str, Any] | None: ...
+    async def get(self, blob_sha: str) -> dict[str, Any] | None: ...
 
-    def put(self, blob_sha: str, record: dict[str, Any]) -> None: ...
+    async def put(self, blob_sha: str, record: dict[str, Any]) -> None: ...
 
 
 class _MemoryBlobs:
     def __init__(self) -> None:
         self._items: dict[str, dict[str, Any]] = {}
 
-    def get(self, blob_sha: str) -> dict[str, Any] | None:
+    async def get(self, blob_sha: str) -> dict[str, Any] | None:
         return self._items.get(blob_sha)
 
-    def put(self, blob_sha: str, record: dict[str, Any]) -> None:
+    async def put(self, blob_sha: str, record: dict[str, Any]) -> None:
         self._items[blob_sha] = record
 
 
@@ -206,7 +206,7 @@ class GitHubConnector:
     async def _one_file_content(self, full_name: str, file: dict[str, Any]) -> dict[str, Any]:
         if file.get("status") == "removed" or not file.get("sha"):
             return {**file, "content_skipped": "removed"}
-        known = self._blobs.get(file["sha"])
+        known = await self._blobs.get(file["sha"])
         if known is not None:  # read before (this run or an earlier one): no call to GitHub
             return {**file, **known}
         try:
@@ -214,7 +214,7 @@ class GitHubConnector:
         except Exception as exc:  # noqa: BLE001 -- one file GitHub refuses must not fail the pull request
             return {**file, "content_skipped": f"{type(exc).__name__}: {error_detail(exc)}"}  # never cached: a retry may work
         found = {"content_skipped": item.reason} if isinstance(item, SnapshotSkip) else {"content": item.text}
-        self._blobs.put(file["sha"], found)
+        await self._blobs.put(file["sha"], found)
         return {**file, **found}
 
     async def _fetch_pr(self, scope: str, repo: dict[str, Any], pr: dict[str, Any]) -> GitHubDocument:

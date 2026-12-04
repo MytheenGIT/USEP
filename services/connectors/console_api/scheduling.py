@@ -73,7 +73,7 @@ class ConsoleScheduler:
             self._scheduler.shutdown(wait=False)
 
     async def _run(self, connector: str) -> None:
-        for config in self._store.list(self._tenant_id):
+        for config in await self._store.list(self._tenant_id):
             summary = config.connectors.get(connector)
             if not (summary and summary.enabled):
                 continue  # does not use this connector: skip before touching its lock, so it is never held up by it
@@ -84,7 +84,7 @@ class ConsoleScheduler:
                     logger.error("console_scheduler.refetch_failed", configuration_id=config.id, connector=connector, error=type(exc).__name__)
 
     async def _refetch_one(self, config_id: str, connector: str) -> None:
-        config = self._store.get(self._tenant_id, config_id)  # read again: it may have changed while this waited for the lock
+        config = await self._store.get(self._tenant_id, config_id)  # read again: it may have changed while this waited for the lock
         summary = config.connectors.get(connector) if config else None
         if config is None or summary is None or not summary.enabled or config.status != "ready":
             return  # no longer using it, or busy (the admin pressed Refetch): the next time will do
@@ -93,6 +93,6 @@ class ConsoleScheduler:
             return
         # No await between the check above and this save, so the Refetch button cannot start a second read of it.
         config.status, config.status_detail = "processing", None
-        self._store.save(config)
+        await self._store.save(config)
         logger.info("console_scheduler.refetch", configuration_id=config_id, connector=connector)
         await self._processor.refetch(config, connector, "scheduler")

@@ -7,7 +7,6 @@ import { ProcessingPage } from "../features/configurations/ProcessingPage";
 import { ConfigDetailPage } from "../features/configurations/ConfigDetailPage";
 import { ConfigurationsProvider } from "../features/configurations/ConfigurationsContext";
 import { AddConnectorPage, NewConfigurationPage } from "../features/configurations/NewConfigurationPage";
-import { ConfigurationsPage } from "../features/configurations/ConfigurationsPage";
 import { KnowledgeGraphPage } from "../features/graph/KnowledgeGraphPage";
 import { EmptyState, ToastProvider } from "../shared/ui";
 import { AppShell } from "./AppShell";
@@ -24,8 +23,8 @@ function Routes() {
     <>
     <ConfigurationsProvider>
     <AppShell route={route} theme={theme} onSetTheme={setTheme}>
-      {route.name === "configurations" && <ConfigurationsPage />}
-      {route.name === "new" && <NewConfigurationPage key={route.from ?? "blank"} templateId={route.from} />}
+      {route.name === "configurations" && <NewConfigurationPage key="connectors" />}
+      {route.name === "new" && <NewConfigurationPage key={`${route.from ?? "blank"}-${route.tab ?? ""}`} templateId={route.from} initialTab={route.tab} />}
       {route.name === "configuration" && <ConfigDetailPage key={route.id} id={route.id} />}
       {route.name === "add" && <AddConnectorPage key={route.id} id={route.id} />}
       {route.name === "processing" && <ProcessingPage key={route.id} id={route.id} />}

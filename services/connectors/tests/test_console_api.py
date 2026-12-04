@@ -258,7 +258,7 @@ def test_login_is_throttled_after_repeated_failures(client) -> None:
 def test_endpoints_require_a_session(client) -> None:
     # the console's routes need an admin session; the service's own routes need the service token
     for method, path in [("get", "/api/configurations"), ("get", "/api/connector-defaults"), ("post", "/api/connectors/jira/test"),
-                         ("get", "/results/jira"), ("post", "/sync/jira"), ("get", "/sources")]:
+                         ("post", "/sync/jira"), ("get", "/sources")]:
         assert getattr(client, method)(path).status_code == 401, path
     assert client.get("/sources", headers={"Authorization": "Bearer service-token"}).status_code == 200
     assert client.get("/health").status_code == 200
@@ -624,7 +624,33 @@ def test_another_connector_can_be_added_and_only_the_new_one_is_read(client, tmp
     assert done["status"] == "ready" and done["status_detail"] is None
     assert {s["source"]: s["state"] for s in done["sources"]} == {"jira": "success", "gitlab": "success", "confluence": "success"}
     assert PLANNED["confluence"].fetched and not PLANNED["jira"].fetched and not PLANNED["gitlab"].fetched  # only the new one was read
-    assert (tmp_path / "configurations" / cfg["id"] / "sources" / "jira.json").is_file()
+    assert asyncio.run(client.app.state.store.load_documents(cfg["id"], "confluence")) is not None  # saved in Postgres, not a file
+
+
+def test_editing_a_connector_updates_it_in_place_and_reads_it_in_full(client) -> None:
+    headers = _auth(client)
+    cfg = _ready(client, headers, _only(jira=JIRA, gitlab=GITLAB))
+    PLANNED.clear()
+    edited = {**JIRA, "project_keys": ["ops"]}
+
+    r = client.put(f"/api/configurations/{cfg['id']}/connectors/jira", json={"connectors": {"jira": edited}}, headers=headers)
+
+    assert r.status_code == 202 and r.json()["id"] == cfg["id"] and r.json()["status"] == "processing"
+    done = _wait_done(client, headers, cfg["id"])
+    assert done["status"] == "ready" and done["status_detail"] is None
+    assert PLANNED["jira"].fetched and not (PLANNED.get("gitlab") and PLANNED["gitlab"].fetched)  # only the edited connector was read
+    listed = [c for c in client.get("/api/configurations", headers=headers).json() if c["id"] == cfg["id"]]
+    assert len(listed) == 1  # updated in place: no new configuration
+    assert done["connectors"]["jira"]["enabled"] is True and "gitlab" in done["connectors"]
+
+
+def test_editing_a_connector_that_is_not_in_the_configuration_is_refused(client) -> None:
+    headers = _auth(client)
+    cfg = _ready(client, headers, _only(jira=JIRA))
+
+    r = client.put(f"/api/configurations/{cfg['id']}/connectors/gitlab", json={"connectors": {"gitlab": GITLAB}}, headers=headers)
+
+    assert r.status_code == 404
 
 
 def test_the_token_of_the_new_connector_is_not_kept_or_shown(client, tmp_path) -> None:

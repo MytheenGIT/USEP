@@ -113,7 +113,7 @@ tr.sel { background: var(--accent-soft); }
 
 .step-panel { padding: 28px 32px 12px; display: grid; gap: 16px; }
 .step-panel-head h2 { margin: 0 0 2px; font-size: 1.15rem; }
-.connector-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 18px; }
+.connector-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
 .connector-fields > .field { min-width: 0; }
 .connector-fields > .field-wide { grid-column: 1 / -1; }
 .connector-test { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding-top: 4px; }
@@ -352,3 +352,17 @@ tr.sel { background: var(--accent-soft); }
 .filter-row input,
 .filter-row select { width: 100%; min-width: 90px; font: inherit; font-size: 0.85em; padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface, transparent); color: inherit; }
 .filter-dates { display: grid; gap: 4px; }
+
+/* ---- connectors page: add button and the collapsible new-connector form ---- */
+.add-connector { display: flex; justify-content: flex-end; margin-top: 16px; }
+.add-connector-form { margin-top: 20px; display: grid; gap: 12px; }
+.add-connector-form > h2 { margin: 0; }
+
+/* ---- connector tab prompt: a text link that opens the form ---- */
+
+/* ---- connector tabs: empty state, saved connections table, add button ---- */
+.connector-empty { display: grid; justify-items: center; gap: 8px; padding: 28px 24px; border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); background: var(--surface-2); text-align: center; }
+.connector-empty p { margin: 0; color: var(--muted); }
+.connections-table { margin-bottom: 12px; }
+.connector-actions { display: flex; justify-content: flex-end; margin: 4px 0 16px; }
+.connection-actions { display: flex; gap: 8px; justify-content: flex-end; white-space: nowrap; }

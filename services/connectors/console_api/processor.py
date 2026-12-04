@@ -14,14 +14,12 @@ import asyncio
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from uuid import UUID
 from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
 import structlog
-
 from common.client_base import ClientRuntime
-from common.json_file_sink import JsonFileSink
 from common.source_document import SourceDocument
 from common.sync_models import SyncStatus
 from config import Settings
@@ -33,6 +31,7 @@ from console_api.secrets_store import Credentials, SecretStore
 from console_api.store import ConfigurationStore
 from console_api.validation import SPECS, server_base_url, server_credentials
 from sync_service import SyncService
+
 from usep.ingestion.ports.audit import AuditEvent, AuditPort
 
 logger = structlog.get_logger(__name__)
@@ -45,11 +44,11 @@ class _ConfigBlobs:
         self._store = store
         self._config_id = config_id
 
-    def get(self, blob_sha: str) -> dict[str, Any] | None:
-        return self._store.load_blob(self._config_id, blob_sha)
+    async def get(self, blob_sha: str) -> dict[str, Any] | None:
+        return await self._store.load_blob(self._config_id, blob_sha)
 
-    def put(self, blob_sha: str, record: dict[str, Any]) -> None:
-        self._store.save_blob(self._config_id, blob_sha, record)
+    async def put(self, blob_sha: str, record: dict[str, Any]) -> None:
+        await self._store.save_blob(self._config_id, blob_sha, record)
 
 
 @dataclass
@@ -87,6 +86,7 @@ class ConfigProcessor:
         self._runtime_for = runtime_for
         self._registry = registry
         self._encrypt_token = encrypt_token
+        self._saves: set[asyncio.Task] = set()  # progress saves still running
 
     def _progress_for(self, config: Configuration, key: str) -> Callable[[str], None]:
         """Writes what a source is doing into the configuration, so the processing page can show it while it runs.
@@ -98,7 +98,9 @@ class ConfigProcessor:
             now = time.monotonic()
             if now - last_saved[0] >= 1.0:
                 last_saved[0] = now
-                self._store.save(config)
+                task = asyncio.get_running_loop().create_task(self._store.save(config))  # the reader is synchronous: save in the background
+                self._saves.add(task)
+                task.add_done_callback(self._saves.discard)
         return report
 
     async def _credentials(self, config: Configuration, key: str) -> Credentials | None:
@@ -173,8 +175,11 @@ class ConfigProcessor:
             logger.warning("connector_registry.record_failed", source=key, error=type(exc).__name__)
             return None, None
 
-    async def _read(self, config: Configuration, plans: list[_Plan]) -> tuple[list[SourceStatus], dict[str, list[SourceDocument]]]:
-        """Read the planned sources. Returns a status for each, and the documents of the ones that succeeded."""
+    async def _read(
+        self, config: Configuration, plans: list[_Plan], *, full: bool = False
+    ) -> tuple[list[SourceStatus], dict[str, list[SourceDocument]]]:
+        """Read the planned sources. Returns a status for each, and the documents of the ones that succeeded.
+        ``full`` reads everything, ignoring the saved cursors."""
         runnable = [p for p in plans if p.connector is not None]
         extra: dict[str, dict[str, Any]] = {
             p.key: {"configuration_id": config.id, "connector": config.connectors[p.key].model_dump()} for p in runnable
@@ -182,10 +187,10 @@ class ConfigProcessor:
         service = self._pipeline(
             {p.key: p.connector for p in runnable},
             config_id=config.id,
-            json_sink=JsonFileSink(str(self._store.directory(config.id) / "runs")) if self._s.json_sink_enabled else None,
             snapshot_extra=extra,
             connector_ids={p.key: p.connector_row_id for p in runnable if p.connector_row_id is not None},
             configuration_ids={p.key: p.configuration_row_id for p in runnable if p.configuration_row_id is not None},
+            full_read=full,
         )
         try:
             # GitLab: every repository the token's user is a member of. "Could not look" is a failure, and so is
@@ -220,10 +225,10 @@ class ConfigProcessor:
         """Process one configuration and persist its final status. Never raises."""
         try:
             config.status = "processing"
-            self._store.save(config)
+            await self._store.save(config)
             statuses, documents = await self._read(config, await self._plan(config, actor))
             for source, items in documents.items():
-                self._store.save_documents(config.id, source, items)  # kept, so another connector can be added later
+                await self._store.save_documents(config.id, source, items)  # kept, so another connector can be added later
 
             config.sources = statuses
             self._stamp(config, [x.source for x in statuses if x.state == "success"], first_read=True)
@@ -240,7 +245,7 @@ class ConfigProcessor:
             config.status_detail = "Processing failed unexpectedly. See the service log."
         finally:
             await self._secrets.release(config.id)
-        self._store.save(config)
+        await self._store.save(config)
         await self._record(config, "configuration.process")
 
     async def run_added(self, config: Configuration, added: list[str], actor: str) -> None:
@@ -258,7 +263,7 @@ class ConfigProcessor:
             statuses, documents = await self._read(config, [p for p in plans if p.key in added])
             failed = [s for s in statuses if s.state != "success"]
             for source, items in documents.items():
-                self._store.save_documents(config.id, source, items)
+                await self._store.save_documents(config.id, source, items)
             if failed:
                 self._revert(config, [s.source for s in failed], "; ".join(f"Could not add {SPECS[s.source].label}: {s.detail}" for s in failed))
             kept = [s for s in statuses if s.state == "success"]
@@ -280,7 +285,7 @@ class ConfigProcessor:
         """
         note: str | None = None
         try:
-            before = self._store.load_documents(config.id, key)
+            before = await self._store.load_documents(config.id, key)
             if before is None:  # nothing to add the changes to, and reading would move the cursor past them
                 note = f"The saved results for {SPECS[key].label} are missing, so the changes cannot be added. Use Edit and resubmit to read everything again."
             else:
@@ -289,7 +294,7 @@ class ConfigProcessor:
                 status = statuses[0]
                 if status.state == "success":
                     merged = merge_documents(before, documents[key])
-                    self._store.save_documents(config.id, key, merged)
+                    await self._store.save_documents(config.id, key, merged)
                     self._stamp(config, [key], first_read=False)
                     status = status.model_copy(update={"documents_count": len(merged)})  # all it holds, not only what changed
                     config.sources = [status if s.source == key else s for s in config.sources or []] or [status]
@@ -303,8 +308,34 @@ class ConfigProcessor:
         finally:
             await self._secrets.release(config.id)
         config.status, config.status_detail = "ready", _short(note) if note else None
-        self._store.save(config)
+        await self._store.save(config)
         await self._record(config, "configuration.refetch_connector")
+
+    async def update_connector(self, config: Configuration, key: str, previous: ConnectorSummary, actor: str) -> None:
+        """Edit: the connector's settings were changed in place. Read it again in full and replace what was saved for it.
+        If the read does not work, the earlier settings and the saved results are kept. Never raises."""
+        note: str | None = None
+        try:
+            only = config.model_copy(update={"connectors": {key: config.connectors[key]}})
+            statuses, documents = await self._read(only, await self._plan(only, actor), full=True)
+            status = statuses[0]
+            if status.state == "success":
+                await self._store.save_documents(config.id, key, documents[key])  # replaces, not merges: the read was full
+                self._stamp(config, [key], first_read=False)
+                status = status.model_copy(update={"documents_count": len(documents[key])})
+                config.sources = [status if s.source == key else s for s in config.sources or []] or [status]
+            else:
+                config.connectors[key] = previous
+                note = f"Could not update {SPECS[key].label}: {status.detail}"
+        except Exception as exc:  # fail closed: the earlier settings and results stay
+            logger.error("config.update_failed", configuration_id=config.id, connector=key, error=type(exc).__name__)
+            config.connectors[key] = previous
+            note = f"Updating {SPECS[key].label} failed unexpectedly. See the service log."
+        finally:
+            await self._secrets.release(config.id)
+        config.status, config.status_detail = "ready", _short(note) if note else None
+        await self._store.save(config)
+        await self._record(config, "configuration.update_connector")
 
     @staticmethod
     def _stamp(config: Configuration, keys: list[str], *, first_read: bool) -> None:
@@ -327,7 +358,7 @@ class ConfigProcessor:
     async def _finish_added(self, config: Configuration, statuses: list[SourceStatus]) -> None:
         config.sources = statuses
         config.status = "ready"
-        self._store.save(config)
+        await self._store.save(config)
         await self._record(config, "configuration.add_connectors")
 
     async def _record(self, config: Configuration, action: str) -> None:

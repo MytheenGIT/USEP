@@ -12,7 +12,7 @@ import uuid
 from datetime import datetime
 
 from db.base import Base
-from sqlalchemy import JSON, DateTime, Integer, String, Text, Uuid
+from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, Uuid
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -94,6 +94,44 @@ class SchedulerSettingsRow(Base):
     enabled: Mapped[bool] = mapped_column("cs_enabled", nullable=False, default=False)
     cron: Mapped[dict] = mapped_column("cs_cron", JSON, nullable=False, default=dict)
     updated_at: Mapped[datetime] = mapped_column("cs_updated_at", DateTime(timezone=True), nullable=False)
+
+
+class ConsoleConfigurationRow(Base):
+    """A connector configuration from the Connectors page: one row each. ``cc_doc`` is the configuration as saved (its
+    name, status and connector settings). Tokens are never in it; they are held by the secrets store."""
+
+    __tablename__ = "console_configuration"
+
+    id: Mapped[uuid.UUID] = mapped_column("cc_id", Uuid, primary_key=True)
+    tenant_id: Mapped[uuid.UUID] = mapped_column("cc_tenant_id", Uuid, nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column("cc_created_at", DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column("cc_status", String(32), nullable=False)
+    doc: Mapped[dict] = mapped_column("cc_doc", JSON, nullable=False)
+
+
+class ConsoleSavedResultRow(Base):
+    """What one connector returned for a configuration, so an added or refetched connector can be merged with it."""
+
+    __tablename__ = "console_saved_result"
+
+    configuration_id: Mapped[uuid.UUID] = mapped_column(
+        "csr_configuration_id", Uuid, ForeignKey("console_configuration.cc_id", ondelete="CASCADE"), primary_key=True
+    )
+    source: Mapped[str] = mapped_column("csr_source", String(32), primary_key=True)
+    documents: Mapped[list] = mapped_column("csr_documents", JSON, nullable=False)
+    saved_at: Mapped[datetime] = mapped_column("csr_saved_at", DateTime(timezone=True), nullable=False)
+
+
+class ConsoleBlobRow(Base):
+    """One file's text read for a configuration (the GitHub blob cache), stored once per blob id."""
+
+    __tablename__ = "console_blob"
+
+    configuration_id: Mapped[uuid.UUID] = mapped_column(
+        "cb_configuration_id", Uuid, ForeignKey("console_configuration.cc_id", ondelete="CASCADE"), primary_key=True
+    )
+    blob_sha: Mapped[str] = mapped_column("cb_blob_sha", String(64), primary_key=True)
+    record: Mapped[dict] = mapped_column("cb_record", JSON, nullable=False)
 
 
 class RunSnapshotRow(Base):
