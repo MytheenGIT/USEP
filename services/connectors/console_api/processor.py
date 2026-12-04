@@ -30,6 +30,7 @@ from console_api.documents import merge_documents
 from console_api.graph import build_graph
 from console_api.ids import utc_now_iso
 from console_api.models import Configuration, ConnectorSummary, SourceStatus
+from console_api.ontology import apply_ontology
 from console_api.secrets_store import Credentials, SecretStore
 from console_api.store import ConfigurationStore
 from console_api.validation import SPECS, server_base_url, server_credentials
@@ -231,12 +232,15 @@ class ConfigProcessor:
             problems = [f"{SPECS[x.source].label}: {x.detail}" for x in statuses if x.state != "success"]
             if not problems:
                 # every selected connector was read: only then is the context complete enough for a graph
-                self._store.save_graph(build_graph(config.id, [d for items in documents.values() for d in items]))
+                self._build_graph(config, [d for items in documents.values() for d in items])
                 config.status = "ready"
-                config.status_detail = None
+                config.status_detail = self._ontology_note(config)
             else:
                 config.status = "failed"
                 config.status_detail = _short("; ".join(problems))
+        except ConsoleError as exc:  # the ontology could not be loaded: nothing is shown that was not checked against it
+            config.status = "failed"
+            config.status_detail = _short(exc.message)
         except Exception as exc:  # fail closed: record, never leak internals
             logger.error("config.process_failed", configuration_id=config.id, error=type(exc).__name__)
             config.status = "failed"
@@ -276,7 +280,7 @@ class ConfigProcessor:
             kept = [s for s in statuses if s.state == "success"]
             self._stamp(config, [s.source for s in kept], first_read=True)
             if kept:
-                self._store.save_graph(build_graph(config.id, [d for items in (saved | documents).values() for d in items]))
+                self._build_graph(config, [d for items in (saved | documents).values() for d in items])
             return await self._finish_added(config, old_statuses + kept)
         except Exception as exc:  # fail closed: the graph it had stays, nothing half-added
             logger.error("config.add_failed", configuration_id=config.id, error=type(exc).__name__)
@@ -337,6 +341,19 @@ class ConfigProcessor:
             if first_read:
                 summary.first_read_at = summary.first_read_at or now
             summary.last_read_at = now
+
+    def _build_graph(self, config: Configuration, documents: list[SourceDocument]) -> None:
+        """Propose the graph from the documents, keep what the ontology allows, save it, and pin the ontology on the configuration."""
+        graph, pin = apply_ontology(self._s, build_graph(config.id, documents))
+        self._store.save_graph(graph)
+        config.ontology = pin
+
+    @staticmethod
+    def _ontology_note(config: Configuration) -> str | None:
+        pin = config.ontology
+        if pin and (pin.nodes_dropped or pin.edges_dropped):
+            return _short(f"{pin.nodes_dropped} item(s) and {pin.edges_dropped} relationship(s) were left out because the ontology does not allow them.")
+        return None
 
     @staticmethod
     def _revert(config: Configuration, keys: list[str], detail: str) -> None:

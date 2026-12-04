@@ -83,13 +83,14 @@ PLANNED: dict[str, _Fake] = {}
 
 def _make_client(tmp_path, monkeypatch, **extra_env):
     env = {
-        "INGESTION_ADMIN_USERNAME": "admin", "INGESTION_ADMIN_PASSWORD": "s3cret-test",
-        "INGESTION_OUTPUT_DIR": str(tmp_path), "INGESTION_SCHEDULER_ENABLED": "false",
-        "INGESTION_TENANT_ID": str(uuid.uuid4()), "INGESTION_API_TOKEN": "service-token",
-        "INGESTION_DEV_KEK_B64": base64.b64encode(os.urandom(32)).decode(),
-        "INGESTION_DATABASE_URL": f"sqlite+aiosqlite:///{tmp_path}/ingest.db",
-        "INGESTION_ALLOW_PRIVATE_SOURCE_HOSTS": "true",  # no DNS in tests; the guard has its own tests
-        "INGESTION_FIGMA_DPIA_APPROVED": "true",
+        "USEP_INGESTION_ADMIN_USERNAME": "admin", "USEP_INGESTION_ADMIN_PASSWORD": "s3cret-test",
+        "USEP_INGESTION_OUTPUT_DIR": str(tmp_path), "USEP_INGESTION_SCHEDULER_ENABLED": "false",
+        "USEP_INGESTION_TENANT_ID": str(uuid.uuid4()), "USEP_INGESTION_API_TOKEN": "service-token",
+        "USEP_INGESTION_DEV_KEK_B64": base64.b64encode(os.urandom(32)).decode(),
+        "USEP_INGESTION_DATABASE_URL": f"sqlite+aiosqlite:///{tmp_path}/ingest.db",
+        "USEP_INGESTION_ALLOW_PRIVATE_SOURCE_HOSTS": "true",  # no DNS in tests; the guard has its own tests
+        "USEP_INGESTION_FIGMA_DPIA_APPROVED": "true",
+        "USEP_INGESTION_ONTOLOGY_ALLOW_REFERENCE_PACKS": "true",   # the repository's packs are placeholders; the default is off
         **extra_env,
     }
     for k, v in env.items():

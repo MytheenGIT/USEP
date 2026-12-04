@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Configuration } from "../../shared/api/types";
+import { CONNECTOR_KEYS } from "../../shared/api/connectors";
 import { addableConnectors, completeCount, connectorState, emptyForm, formFromConfiguration, jqlLines, selectedCount, toPayload, validateForm } from "./formModel";
 
 const on = { enabled: true, useServerCredentials: false, jql: "", allMemberProjects: false, authMethod: "token" as const, sshKey: "", encodedQuery: "" };

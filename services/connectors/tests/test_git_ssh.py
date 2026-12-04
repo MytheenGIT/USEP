@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import stat
 import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -41,7 +42,8 @@ def test_public_hosts_are_trusted_without_set_up_and_others_need_the_operator(tm
     assert ssh_host_for("gitlab", "https://gitlab.corp.example/api") == "gitlab.corp.example"
 
 
-async def test_the_key_lives_only_for_the_command_and_only_trusts_the_known_hosts() -> None:
+async @pytest.mark.skipif(sys.platform == "win32", reason="file mode bits (0600) do not exist on Windows")
+def test_the_key_lives_only_for_the_command_and_only_trusts_the_known_hosts() -> None:
     async with ssh_environment(FAKE_KEY, "github.com ssh-ed25519 AAAA\n") as env:
         command = env["GIT_SSH_COMMAND"]
         key_path = Path(command.split("-i ")[1].split(" ")[0].strip("'"))

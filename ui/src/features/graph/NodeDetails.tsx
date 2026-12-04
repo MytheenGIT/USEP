@@ -1,8 +1,6 @@
-import { useState } from "react";
-import { api } from "../../shared/api/client";
-import { FileText, GraphDto, GraphNodeDto } from "../../shared/api/types";
-import { Badge, Button, ErrorMessage } from "../../shared/ui";
-import { useSession } from "../auth/AuthContext";
+import { Link, paths } from "../../app/router";
+import { GraphDto, GraphNodeDto } from "../../shared/api/types";
+import { Badge } from "../../shared/ui";
 import { conceptColor } from "./colors";
 import { edgesOf, nameOf } from "./graphModel";
 
@@ -42,7 +40,7 @@ function FileContent({ configId, blobSha }: { configId: string; blobSha: string 
   return file.content ? <pre className="code-box">{file.content}</pre> : <p className="muted">No text: {file.content_skipped ?? "not stored"}.</p>;
 }
 
-export function NodeDetails({ graph, node, onSelect }: { graph: GraphDto; node: GraphNodeDto | null; onSelect: (id: string) => void }) {
+export function NodeDetails({ graph, node, onSelect, configId }: { graph: GraphDto; node: GraphNodeDto | null; onSelect: (id: string) => void; configId?: string }) {
   if (!node) return <aside className="details" aria-label="Details"><p className="muted">Select a node to see its details.</p></aside>;
   const edges = edgesOf(graph, node.id);
   return (
@@ -52,6 +50,7 @@ export function NodeDetails({ graph, node, onSelect }: { graph: GraphDto; node: 
         <span className="dot" style={{ background: conceptColor(node.concept) }} aria-hidden="true" /> {node.concept}
         {node.labels.map((l) => <Badge key={l}>{l}</Badge>)}
       </p>
+      {configId && <p className="small"><Link to={paths.ontology(configId, node.concept)}>Concept: {node.concept} (open its definition)</Link></p>}
       <dl className="kv">
         <div><dt>Source</dt><dd>{node.source_system ?? "—"} {node.source_id ?? ""}</dd></div>
         <div><dt>Ontology version</dt><dd>{node.ontology_version ?? "—"}</dd></div>

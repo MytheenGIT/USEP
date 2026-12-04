@@ -15,6 +15,7 @@ from console_api.auth import Session, bearer_token, require_session
 from console_api.errors import ConsoleError
 from console_api.ids import utc_now_iso, uuid7
 from console_api.connectivity import check_connection
+from console_api.ontology import ontology_dto, ontology_graph
 from console_api.models import (
     Configuration, ConnectorDefault, Graph, LoginBody, RepositoryList, SessionOut, ConnectionCheck, SchedulerSettings,
 )
@@ -274,27 +275,20 @@ async def get_graph(config_id: str, request: Request, session: Session = Depends
     return graph
 
 
-# --- The new data model, read back for the Activity page. Rows are scoped to the server's tenant; a connector's
-# --- token is never returned (only whether one is stored). Empty when the database is not Postgres.
+@router.get("/configurations/{config_id}/ontology")
+async def get_ontology(config_id: str, request: Request, session: Session = Depends(require_session)) -> dict[str, Any]:
+    """The ontology this configuration is pinned to (definitions only; contract: docs/ui-ontology-view-brief.md)."""
+    config = _get_or_404(request, config_id)
+    out = ontology_dto(request.app.state.settings)
+    await _audit(request, "ontology.read", "success", session.username, configuration_id=config.id, ontology_digest=out["digest"][:12])
+    return out
 
 
-def _json_rows(rows: list[dict]) -> list[dict]:
-    return [{k: v.isoformat() if isinstance(v, datetime) else v for k, v in row.items()} for row in rows]
-
-
-@router.get("/data/connectors")
-async def list_registered_connectors(request: Request, session: Session = Depends(require_session)) -> list[dict]:
-    state = request.app.state
-    return _json_rows(await state.connector_registry.list_connectors(state.settings.tenant_id))
-
-
-@router.get("/data/activities")
-async def list_connector_activities(request: Request, limit: int = 50, session: Session = Depends(require_session)) -> list[dict]:
-    state = request.app.state
-    return _json_rows(await state.connector_registry.list_activities(state.settings.tenant_id, max(1, min(limit, 200))))
-
-
-@router.get("/data/audit")
-async def list_audit_log(request: Request, limit: int = 50, session: Session = Depends(require_session)) -> list[dict]:
-    state = request.app.state
-    return _json_rows(await state.connector_registry.list_audit(state.settings.tenant_id, max(1, min(limit, 200))))
+@router.get("/configurations/{config_id}/ontology/graphify")
+async def get_ontology_graphify(config_id: str, request: Request, session: Session = Depends(require_session)) -> dict[str, Any]:
+    """The same ontology as a Graphify graph.json (concepts are nodes, relationship types are links)."""
+    config = _get_or_404(request, config_id)
+    out = ontology_graph(request.app.state.settings)
+    await _audit(request, "ontology.graph.read", "success", session.username, configuration_id=config.id,
+                 ontology_digest=out["graph"]["ontology_digest"][:12])
+    return out

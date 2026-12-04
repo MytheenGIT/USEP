@@ -31,3 +31,11 @@ describe("format", () => {
     expect(oldestLastRead({ jira: summary({ last_read_at: "2026-11-20T00:00:00Z" }), github: summary({ last_read_at: null }) })).toBeNull();
   });
 });
+
+describe("plural", () => {
+  it("uses the singular for one and the plural otherwise", () => {
+    expect(plural(1, "relationship")).toBe("1 relationship");
+    expect(plural(0, "relationship")).toBe("0 relationships");
+    expect(plural(3, "policy", "policies")).toBe("3 policies");
+  });
+});
