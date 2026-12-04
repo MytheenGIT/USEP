@@ -101,6 +101,7 @@ module = [
   "usep.ingestion.ports.*",
   "usep.ingestion.runtime.*",
   "usep.sensitive.*",
+  "usep.ingestion.sensitive.*",
 ]
 strict = true
 
