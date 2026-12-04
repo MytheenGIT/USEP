@@ -10,14 +10,14 @@ import uuid
 
 def _app_module(tmp_path, monkeypatch, endpoint: str | None):
     """Import `main` with the settings it needs; the import builds the app once."""
-    monkeypatch.setenv("USEP_INGESTION_OUTPUT_DIR", str(tmp_path))
-    monkeypatch.setenv("USEP_INGESTION_SCHEDULER_ENABLED", "false")
-    monkeypatch.setenv("USEP_INGESTION_TENANT_ID", str(uuid.uuid4()))
-    monkeypatch.setenv("USEP_INGESTION_API_TOKEN", "service-token")
-    monkeypatch.setenv("USEP_INGESTION_DEV_KEK_B64", base64.b64encode(os.urandom(32)).decode())
-    monkeypatch.setenv("USEP_INGESTION_DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path}/ingest.db")
-    monkeypatch.setenv("USEP_INGESTION_ADMIN_USERNAME", "admin")
-    monkeypatch.setenv("USEP_INGESTION_ADMIN_PASSWORD", "s3cret-test")
+    monkeypatch.setenv("INGESTION_OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setenv("INGESTION_SCHEDULER_ENABLED", "false")
+    monkeypatch.setenv("INGESTION_TENANT_ID", str(uuid.uuid4()))
+    monkeypatch.setenv("INGESTION_API_TOKEN", "service-token")
+    monkeypatch.setenv("INGESTION_DEV_KEK_B64", base64.b64encode(os.urandom(32)).decode())
+    monkeypatch.setenv("INGESTION_DATABASE_URL", f"sqlite+aiosqlite:///{tmp_path}/ingest.db")
+    monkeypatch.setenv("INGESTION_ADMIN_USERNAME", "admin")
+    monkeypatch.setenv("INGESTION_ADMIN_PASSWORD", "s3cret-test")
     if endpoint is None:
         monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
     else:

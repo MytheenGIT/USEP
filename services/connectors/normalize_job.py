@@ -1,12 +1,15 @@
 """The normalize step: after a sync stores its raw objects, each one is decrypted, has its secrets and restricted personal
-data masked, gets a sensitivity label, and is written back to the object store under ``normalized/<normalize_id>/`` with
-the same sealing as raw objects. One ``normalize`` row per run holds one hash over the sorted file hashes.
+data masked, gets a sensitivity label, and is written back as plain JSON under
+``normalized_data/<normalize_id>/<hex epoch ms>/<object_id>.json``. Only the masked content is written: secrets and
+restricted personal data are replaced by ``[REDACTED:<NAME>]``, so the file is readable but not raw. One ``normalize``
+row per run holds one hash over the sorted file hashes.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections import Counter
 from typing import Any
 from uuid import UUID
@@ -19,7 +22,7 @@ from usep.ingestion.normalize.classify import classify
 from usep.ingestion.normalize.redact import mask_payload
 from usep.ingestion.ports.key_store import KeyEncryptionPort
 from usep.ingestion.ports.object_store import ObjectStorePort
-from usep.ingestion.raw.sealed import open_sealed, seal
+from usep.ingestion.raw.sealed import open_stored
 
 logger = structlog.get_logger(__name__)
 
@@ -32,7 +35,19 @@ async def read_raw_object(store: ObjectStorePort, keys: KeyEncryptionPort, tenan
         blob = await store.get(object_key)
     except FileNotFoundError as exc:
         raise LookupError("no readable raw object with that key (unknown, or erased)") from exc
-    return json.loads(await open_sealed(blob, object_key, tenant_id, keys))
+    return json.loads(await open_stored(blob, object_key, tenant_id, keys))
+
+
+def _unique_names(object_keys: list[str]) -> list[str]:
+    """The file name of each raw key (``raw_data/.../<object_id>.json``, without ``.json``), with ``-2``, ``-3`` ...
+    added when two objects in one run share a name, so no normalized file overwrites another."""
+    seen: Counter[str] = Counter()
+    names = []
+    for key in object_keys:
+        base = key.rsplit("/", 1)[-1].removesuffix(".json")
+        seen[base] += 1
+        names.append(base if seen[base] == 1 else f"{base}-{seen[base]}")
+    return names
 
 
 class NormalizeJob:
@@ -52,15 +67,17 @@ class NormalizeJob:
         if not landed:
             return
         normalize_id = await self._registry.start_normalize(activity_row_id)
+        stamp = f"{int(time.time() * 1000):012x}"  # one folder per run, sortable by time
+        names = _unique_names([key for key, _ in landed])
         sem = asyncio.Semaphore(CONCURRENCY)
         results = await asyncio.gather(
-            *(self._normalize_one(sem, normalize_id, source, key, acl) for key, acl in landed)
+            *(self._normalize_one(sem, normalize_id, stamp, name, source, key, acl) for name, (key, acl) in zip(names, landed, strict=True))
         )
         digests = [digest for digest, _, _ in results if digest]
         errors = [error for _, _, error in results if error]
         await self._registry.finish_normalize(
             normalize_id,
-            status="FAILED" if errors and not digests else "PASSED",
+            status="FAILED" if errors and not digests else "SUCCESS",
             details="; ".join(errors[:3]) or None,
             size=sum(size for _, size, _ in results),
             hash_key=content_hash(canonicalize(sorted(digests))),
@@ -70,6 +87,8 @@ class NormalizeJob:
         self,
         sem: asyncio.Semaphore,
         normalize_id: UUID | None,
+        stamp: str,
+        name: str,
         source: str,
         object_key: str,
         acl: dict[str, Any],
@@ -87,8 +106,8 @@ class NormalizeJob:
                     "payload": masked,
                 }
                 canonical = canonicalize(document)
-                out_key = f"normalized/{normalize_id}/{object_key.removeprefix('raw/')}"  # full path: the same content under two scopes is two objects
-                await self._store.put(out_key, await seal(canonical, out_key, self._tenant_id, self._keys))
+                pretty = json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False).encode("utf-8")  # readable; the hash is of the canonical form
+                await self._store.put(f"normalized_data/{normalize_id}/{stamp}/{name}.json", pretty)
                 return content_hash(canonical), len(canonical), None
             except Exception as exc:  # noqa: BLE001 -- one object's failure leaves the others normalized
                 logger.warning("normalize.object_failed", object_key=object_key, error=type(exc).__name__)

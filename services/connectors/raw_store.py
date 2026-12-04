@@ -1,6 +1,6 @@
 """Chooses where raw objects land: files in the repo's output folder for now, or S3 once it is connected.
 
-Both keep the same keys and the same sealed bytes, so changing ``USEP_INGESTION_RAW_STORE`` between ``file`` and
+Both keep the same keys and the same sealed bytes, so changing ``INGESTION_RAW_STORE`` between ``file`` and
 ``s3`` is the whole switch.
 """
 
@@ -23,7 +23,7 @@ def make_object_store(settings: Settings) -> FileObjectStore | S3ObjectStore:
 
 def make_audit_factory(settings: Settings, session_factory, tenant_id, app_version: str):
     """``factory(trace_id) -> AuditPort``: one writer per run (trace id) or one for the console (None). The three
-    backends keep the same record and hash chain, so changing ``USEP_INGESTION_AUDIT_STORE`` is the whole switch."""
+    backends keep the same record and hash chain, so changing ``INGESTION_AUDIT_STORE`` is the whole switch."""
     if settings.audit_store == "postgres":
         from db.ports_sql import SqlAuditWriter
 

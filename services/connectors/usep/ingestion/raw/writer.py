@@ -13,7 +13,9 @@ hash. `tenant_id` and `connector_activity_id` are bound at construction, not pas
 from __future__ import annotations
 
 import contextlib
+import json
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -22,7 +24,8 @@ import structlog
 
 from usep.core.clock import Clock
 from usep.ingestion.domain.events import QuarantineRecord, RawObjectPublished
-from usep.ingestion.domain.raw_object import canonicalize, content_hash, object_key, raw_data_key
+from usep.ingestion.domain.raw_object import canonicalize, content_hash, index_key, raw_data_key
+from usep.ingestion.normalize.redact import mask_payload
 from usep.ingestion.ports.audit import AuditEvent, AuditPort
 from usep.ingestion.ports.event_bus import EventPublisherPort
 from usep.ingestion.ports.key_store import KeyEncryptionPort
@@ -104,12 +107,12 @@ class RawPayloadWriter:
         self._tenant_id = tenant_id
         self._connector_activity_id = connector_activity_id
         self._detect = detector
-        # The new data model's S3 layout (db/connector_registry.py): raw_data/<connector_id>/<activity_id>/*.json.
-        # Both are None outside the console (the env-driven /sync route, the scheduler), where there is no
-        # connector row to mirror into. When set, every object this run handles -- written or unchanged -- gets a
-        # second copy here, so one activity's folder always holds everything that activity read.
+        # Data goes to raw_data/<tenant>/<connector>/<activity>/<run stamp>/<object id>.json. The connector is "none"
+        # outside the console (no connector row), and the activity falls back to this run's own id.
         self._connector_row_id = connector_row_id
         self._activity_row_id = activity_row_id
+        self._stamp = f"{int(clock.now().timestamp() * 1000):012x}"  # run start, hex milliseconds: sorts by time
+        self._keys_this_run: set[str] = set()
         # shortcut: a per-run total for connector_activity_size/hash_key (db/connector_registry.py), not a
         # per-object breakdown; upgrade when that table needs the real figures.
         self.bytes_written = 0
@@ -205,11 +208,26 @@ class RawPayloadWriter:
         digest = content_hash(canonical)
         self.bytes_written += len(canonical)
 
-        # Step 3: sensitive scan before any write or publish. Restricted personal data is withheld; a secret is
-        # stored encrypted and masked later by the normalize step, so the object is kept and the hit is audited.
+        # Step 3: sensitive scan before any write or publish. Personal data (card, Aadhaar, PAN, SSN) is masked before
+        # the object is stored, so it is never written, not even encrypted; the rest of the object, code included, is
+        # kept. A secret alone is stored encrypted, as before, and the normalize step masks it in the readable copy.
         detection = self._detect(payload_text(raw_payload))
         secret_reason = ""
-        if detection.matched and "Q-PII" not in detection.counts:
+        if "Q-PII" in detection.counts:
+            masked_counts: Counter[str] = Counter()
+            raw_payload = mask_payload(raw_payload, masked_counts)
+            canonical = canonicalize(raw_payload)
+            digest = content_hash(canonical)
+            await self._audit.record(
+                AuditEvent(
+                    source=source,
+                    action="object.redacted",
+                    status="ok",
+                    at=now,
+                    details={"object_id": object_id, "counts": dict(masked_counts)},
+                )
+            )
+        elif detection.matched:
             secret_reason = STORED_SECRET
             await self._audit.record(
                 AuditEvent(
@@ -220,36 +238,22 @@ class RawPayloadWriter:
                     details={"object_id": object_id, "counts": detection.counts},
                 )
             )
-        elif detection.matched:
-            reason_code = "Q-PII"
-            await self._quarantine.quarantine(
-                tenant_id,
-                source,
-                scope_id,
-                object_type,
-                object_id,
-                QuarantineRecord(reason_code=reason_code, detector_counts=detection.counts),
-            )
-            await self._audit.record(
-                AuditEvent(
-                    source=source,
-                    action="object.quarantined",
-                    status=reason_code,
-                    at=now,
-                    details={"object_id": object_id, "counts": detection.counts},
-                )
-            )
-            return WriteResult(Outcome.QUARANTINED, reason=reason_code)
 
         # Step 4: the key is derived from the content hash, so an existing key already holds these exact bytes.
         # Such an object is not written again, but its event is still published: the store keeps no publish
         # record, and a crash between the write and the publish must not lose the event.
-        key = object_key(tenant_id, source, scope_id, object_type, object_id, digest)
-        already_stored = await self._object_store.exists(key)
-        if not already_stored:
-            # Step 5: encrypt under a fresh data key; the wrapped key travels inside the object (raw/sealed.py).
-            await self._object_store.put(key, await seal(canonical, key, tenant_id, self._key_store))
-        await self._mirror_to_activity_path(key, object_type, object_id, digest)
+        index = index_key(tenant_id, source, scope_id, object_type, object_id, digest)
+        already_stored = await self._object_store.exists(index)
+        if already_stored:
+            key = json.loads(await self._object_store.get(index))["object_key"]  # where the earlier copy is
+        else:
+            key = self._new_data_key(object_id)
+            # Step 5: write the object. Encrypted under a fresh data key only when a secret was found.
+            # Clean objects are stored as plain canonical JSON. An object with a secret inside stays encrypted, so the
+            # secret is not readable in the store (the normalize step masks it in the readable copy).
+            stored = await seal(canonical, key, tenant_id, self._key_store) if secret_reason else canonical
+            await self._object_store.put(key, stored)
+            await self._object_store.put(index, json.dumps({"object_key": key}).encode())
 
         # Step 6: publish the reference-only event once per object. A marker object (published/<event_id>) is written
         # after the publish, so an unchanged object is not announced again on every run. A crash between the publish
@@ -300,16 +304,16 @@ class RawPayloadWriter:
         )
         return WriteResult(Outcome.WRITTEN, object_key=key, reason=secret_reason)
 
-    async def _mirror_to_activity_path(self, canonical_key: str, object_type: str, object_id: str, digest: str) -> None:
-        """Copies the same ciphertext bytes to ``raw_data/<connector_id>/<activity_id>/...`` (no-op outside the
-        console). The copy decrypts only with the canonical key above, because the AAD is bound to it -- this is a
-        second address for the same encrypted file, not a second encryption. Never fails the run: a storage hiccup
-        here is logged, and the canonical object (already written) is unaffected."""
-        if self._connector_row_id is None or self._activity_row_id is None:
-            return
-        mirror_key = raw_data_key(self._connector_row_id, self._activity_row_id, object_type, object_id, digest)
-        try:
-            data = await self._object_store.get(canonical_key)
-            await self._object_store.put(mirror_key, data)
-        except Exception as exc:  # noqa: BLE001 -- bookkeeping only; the canonical object already exists
-            logger.warning("raw_data_path.mirror_failed", key=mirror_key, error=type(exc).__name__)
+    def _new_data_key(self, object_id: str) -> str:
+        """This run's key for an object. Two objects of one run that map to the same name get -2, -3 ... so neither
+        overwrites the other."""
+        base = raw_data_key(
+            self._tenant_id, self._connector_row_id or "none", self._activity_row_id or self._connector_activity_id,
+            self._stamp, object_id,
+        )
+        key, n = base, 1
+        while key in self._keys_this_run:
+            n += 1
+            key = base.removesuffix(".json") + f"-{n}.json"
+        self._keys_this_run.add(key)
+        return key

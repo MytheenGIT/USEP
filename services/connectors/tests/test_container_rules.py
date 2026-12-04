@@ -21,7 +21,7 @@ def test_service_will_not_start_without_tenant_bucket_and_key() -> None:
     with pytest.raises(ConfigError) as caught:
         Container(Settings(raw_store="s3"))
     message = str(caught.value)
-    assert "USEP_INGESTION_TENANT_ID" in message and "USEP_INGESTION_S3_BUCKET" in message and "DEV_KEK" in message
+    assert "INGESTION_TENANT_ID" in message and "INGESTION_S3_BUCKET" in message and "DEV_KEK" in message
 
 
 def test_the_file_store_needs_no_bucket_and_s3_is_a_switch_away(tmp_path) -> None:
@@ -69,9 +69,9 @@ def test_a_selected_source_must_be_complete_and_all_gaps_are_reported_together(t
         Container(_settings(tmp_path, jira={"enabled": True, "base_url": "https://x.atlassian.net"}, figma={"enabled": True}))
 
     message = str(caught.value)
-    assert "jira is selected but incomplete" in message and "USEP_INGESTION_JIRA_EMAIL is required" in message
-    assert "USEP_INGESTION_JIRA_API_TOKEN is required" in message and "JQL" in message and "PROJECT_KEYS" in message
-    assert "figma is selected but incomplete" in message and "USEP_INGESTION_FIGMA_FILE_KEYS is required" in message
+    assert "jira is selected but incomplete" in message and "INGESTION_JIRA_EMAIL is required" in message
+    assert "INGESTION_JIRA_API_TOKEN is required" in message and "JQL" in message and "PROJECT_KEYS" in message
+    assert "figma is selected but incomplete" in message and "INGESTION_FIGMA_FILE_KEYS is required" in message
 
 
 def test_values_for_a_source_that_is_not_selected_are_ignored_not_checked(tmp_path) -> None:

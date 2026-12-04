@@ -58,11 +58,11 @@ def _require_ingestion_settings(settings: Settings) -> None:
     A source nobody selected is not checked and not started: the admin may have no Jira, or no Figma.
     """
     required = [
-        ("USEP_INGESTION_TENANT_ID", settings.tenant_id),
-        ("USEP_INGESTION_DEV_KEK_B64", settings.dev_kek_b64),
+        ("INGESTION_TENANT_ID", settings.tenant_id),
+        ("INGESTION_DEV_KEK_B64", settings.dev_kek_b64),
     ]
     if settings.raw_store == "s3":
-        required.append(("USEP_INGESTION_S3_BUCKET", settings.s3_bucket))
+        required.append(("INGESTION_S3_BUCKET", settings.s3_bucket))
     missing = [name for name, value in required if not value]
     lines = [f"missing required setting(s): {', '.join(missing)}"] if missing else []
     for source, found in source_problems(settings).items():
@@ -75,7 +75,7 @@ def _kek(settings: Settings) -> bytes:
     try:
         return base64.b64decode(settings.dev_kek_b64, validate=True)
     except binascii.Error as exc:
-        raise ConfigError("USEP_INGESTION_DEV_KEK_B64 is not valid base64") from exc
+        raise ConfigError("INGESTION_DEV_KEK_B64 is not valid base64") from exc
 
 
 class Container:
@@ -159,6 +159,7 @@ class Container:
                 page_size=cfg.page_size,
                 all_member_projects=cfg.all_member_projects,
                 max_member_projects=cfg.max_member_projects,
+                snapshot_max_file_bytes=cfg.snapshot_max_file_bytes if cfg.snapshot_enabled else None,
             )
         if settings.github.enabled:
             cfg = settings.github
@@ -172,6 +173,7 @@ class Container:
                 page_size=cfg.page_size,
                 all_member_projects=cfg.all_member_projects,
                 max_member_projects=cfg.max_member_projects,
+                snapshot_max_file_bytes=cfg.snapshot_max_file_bytes if cfg.snapshot_enabled else None,
             )
         if settings.servicenow.enabled:
             cfg = settings.servicenow
@@ -200,7 +202,7 @@ class Container:
             cfg = settings.figma
             if not cfg.dpia_approved:
                 # ADR-025 / O-05: selected, but no live Figma data until the DPIA is recorded as approved.
-                self._blocked["figma"] = "waiting for the DPIA sign-off (set USEP_INGESTION_FIGMA_DPIA_APPROVED=true)"
+                self._blocked["figma"] = "waiting for the DPIA sign-off (set INGESTION_FIGMA_DPIA_APPROVED=true)"
                 logger.warning("figma.blocked_dpia_not_approved")
             else:
                 client = FigmaClient(
@@ -218,7 +220,7 @@ class Container:
                 )
         for name in SOURCES:
             if getattr(settings, name).filled_but_not_selected():
-                logger.warning("source.filled_but_not_selected", source=name, hint=f"set USEP_INGESTION_{name.upper()}_ENABLED=true to read it")
+                logger.warning("source.filled_but_not_selected", source=name, hint=f"set INGESTION_{name.upper()}_ENABLED=true to read it")
         logger.info("sources.enabled", sources=sorted(connectors) or "none")
 
         quarantine = SqlQuarantine(session_factory)

@@ -5,12 +5,13 @@ One place for it, so "test connection" and "process the configuration" read exac
 
 from __future__ import annotations
 
-from typing import Any
-from urllib.parse import urlparse
+from collections.abc import Callable
 
-from common.client_base import BaseAPIClient, ClientRuntime
+from typing import Any
+
 from ado.client import AdoClient
 from ado.connector import AdoConnector
+from common.client_base import BaseAPIClient, ClientRuntime
 from common.git_ssh import load_known_hosts, ssh_host_for
 from common.source_document import SourceType
 from config import Settings
@@ -49,6 +50,8 @@ def build_connector(
     runtime: ClientRuntime | None = None,
     auth_method: str = "token",
     encoded_query: str = "",
+    known_blobs: dict[str, dict[str, Any]] | None = None,
+    on_progress: Callable[[str], None] | None = None,
 ) -> tuple[Any, BaseAPIClient]:
     """The connector and its client (the caller closes the client)."""
     if auth_method == "ssh_key" and key in ("github", "gitlab"):
@@ -74,6 +77,7 @@ def build_connector(
         connector = GitLabConnector(
             client, project_ids=targets, page_size=settings.gitlab.page_size, all_member_projects=all_member_projects,
             max_member_projects=settings.gitlab.max_member_projects,
+            snapshot_max_file_bytes=settings.gitlab.snapshot_max_file_bytes if settings.gitlab.snapshot_enabled else None,
         )
         return connector, client
     if key == "github":
@@ -81,6 +85,8 @@ def build_connector(
         return GitHubConnector(
             github, repositories=targets, page_size=settings.github.page_size, all_member_projects=all_member_projects,
             max_member_projects=settings.github.max_member_projects,
+            snapshot_max_file_bytes=settings.github.snapshot_max_file_bytes if settings.github.snapshot_enabled else None,
+            known_blobs=known_blobs, on_progress=on_progress,
         ), github
     if key == "servicenow":
         snow = ServiceNowClient(base_url=base_url, username=creds.email, password=creds.secret, runtime=runtime)

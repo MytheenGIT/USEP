@@ -1,8 +1,8 @@
 """Read Jira issues through the Jira connector, with your credentials taken from the environment, and print what came back.
 
-    export USEP_INGESTION_JIRA_BASE_URL=https://your-site.atlassian.net
-    export USEP_INGESTION_JIRA_EMAIL=you@example.com
-    read -s USEP_INGESTION_JIRA_API_TOKEN && export USEP_INGESTION_JIRA_API_TOKEN     # typed, not echoed, not in your history
+    export INGESTION_JIRA_BASE_URL=https://your-site.atlassian.net
+    export INGESTION_JIRA_EMAIL=you@example.com
+    read -s INGESTION_JIRA_API_TOKEN && export INGESTION_JIRA_API_TOKEN     # typed, not echoed, not in your history
     cd services/connectors && PYTHONPATH=../../src .venv/bin/python -m tools.fetch_jira "key = KAN-2"
     ... -m tools.fetch_jira 'project = "KAN"'            # a whole project
     ... -m tools.fetch_jira 'key = KAN-2' --json         # the full normalized document, including the raw Jira payload
@@ -41,7 +41,7 @@ def main(argv: list[str]) -> int:
         print('usage: python -m tools.fetch_jira "<JQL>" [--json]', file=sys.stderr)
         return 2
     settings = JiraSettings()
-    missing = [n for n, v in (("USEP_INGESTION_JIRA_BASE_URL", settings.base_url), ("USEP_INGESTION_JIRA_EMAIL", settings.email), ("USEP_INGESTION_JIRA_API_TOKEN", settings.api_token)) if not v]
+    missing = [n for n, v in (("INGESTION_JIRA_BASE_URL", settings.base_url), ("INGESTION_JIRA_EMAIL", settings.email), ("INGESTION_JIRA_API_TOKEN", settings.api_token)) if not v]
     if missing:
         print(f"set {', '.join(missing)} first", file=sys.stderr)
         return 2

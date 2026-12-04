@@ -23,7 +23,6 @@ from typing import Any
 from uuid import UUID
 
 import structlog
-
 from common.client_base import error_detail
 from common.connector_base import ObjectError, ScopeFetch, SourceCheck, SourceConnector, next_cursor
 from common.interfaces.audit_writer import AuditEvent, AuditWriter
@@ -31,6 +30,7 @@ from common.json_file_sink import JsonFileSink
 from common.source_document import SourceDocument, SourceType
 from common.sync_models import SyncResult, SyncStatus
 from db.repository import SyncRunRepository
+
 from usep.core.ids import new_id
 from usep.ingestion.cursor.manager import CursorManager
 from usep.ingestion.domain.raw_object import canonicalize, content_hash
@@ -251,6 +251,7 @@ class SyncService:
                 fetched.errors.append(ObjectError(scope=scope, error=f"cursor not saved: {exc}"))
                 new_cursor = batch.cursor
 
+        fetched.errors.extend(await self._sync_snapshot(connector_activity_id, source, connector, scope, writer, audit))
         for error in fetched.errors:
             await self._audit(
                 audit,
@@ -276,7 +277,81 @@ class SyncService:
         )
         return fetched, new_cursor, False
 
-    async def sync_source(self, source: str, scopes: list[str] | None = None) -> SyncResult:
+    async def _sync_snapshot(
+        self, connector_activity_id: UUID, source: str, connector: SourceConnector, scope: str, writer: RawPayloadWriter,
+        audit: AuditWriter,
+    ) -> list[ObjectError]:
+        """Writes the connector's whole-repository snapshot when it has one and its head moved. Files go to the raw
+        store only: they are not in the documents the console keeps. The snapshot has its own cursor, the head commit,
+        stored only when every file was written, so a failed run reads it again and the writer skips what is stored."""
+        snapshot_of = getattr(connector, "snapshot", None)
+        if snapshot_of is None:
+            return []
+        batch = await self._cursor_manager.start_batch(source, f"{scope}#snapshot")
+        try:
+            repo_snapshot = await snapshot_of(scope, batch.cursor)
+        except Exception as exc:  # the snapshot could not be taken; the documents of this scope are unaffected
+            logger.error("sync.snapshot_failed", source=source, scope=scope, connector_activity_id=str(connector_activity_id), error=str(exc))
+            await self._audit(audit, source, "snapshot", SyncStatus.FAILED.value, {"connector_activity_id": str(connector_activity_id), "scope": scope, "error": str(exc)})
+            return [ObjectError(scope=scope, error=f"snapshot failed: {exc}")]
+        if repo_snapshot is None:
+            await self._audit(audit, source, "snapshot", SyncStatus.SUCCESS.value, {"connector_activity_id": str(connector_activity_id), "scope": scope, "unchanged": True})
+            return []
+
+        errors: list[ObjectError] = []
+        outcomes: list[str] = []
+        skipped: list[dict[str, str]] = []
+        now = datetime.now(UTC)
+        async for item in repo_snapshot.items:
+            if hasattr(item, "reason"):  # a SnapshotSkip: binary, not UTF-8 or too large
+                skipped.append({"path": item.path, "reason": item.reason})
+                continue
+            payload = {
+                "path": item.path,
+                "content": item.text,
+                "size": item.size,
+                "_usep": {
+                    "object_type": "file",
+                    "scope_id": scope_id(scope),
+                    "checkpoint": repo_snapshot.cursor,
+                    "source_version": repo_snapshot.cursor,
+                    "extracted_at": now,
+                    "acl": {},
+                },
+            }
+            try:
+                result = await writer.write(source, item.path, payload)
+                failure = f"raw payload write failed: {result.reason}" if result.outcome == Outcome.FAILED else None
+            except Exception as exc:
+                failure = f"raw payload write failed: {exc}"
+            if failure:
+                errors.append(ObjectError(scope=scope, object_id=item.path, error=failure))
+                continue
+            outcomes.append(result.outcome)
+
+        if not errors:
+            try:
+                await self._cursor_manager.advance(batch, repo_snapshot.cursor, outcomes)
+            except Exception as exc:  # the files are stored; the next run writes them again and the writer skips them
+                errors.append(ObjectError(scope=scope, error=f"snapshot cursor not saved: {exc}"))
+        await self._audit(
+            audit,
+            source,
+            "snapshot",
+            SyncStatus.PARTIAL.value if errors else SyncStatus.SUCCESS.value,
+            {
+                "connector_activity_id": str(connector_activity_id),
+                "scope": scope,
+                "head": repo_snapshot.cursor,
+                "files_count": len(outcomes),
+                "skipped_count": len(skipped),
+                "skipped_first": skipped[:100],  # the full list would be one audit row per file
+                "errors_count": len(errors),
+            },
+        )
+        return errors
+
+    async def sync_source(self, source: str, scopes: list[str] | None = None, executed_by: UUID | None = None) -> SyncResult:
         connector = self._get_connector(source)
         configured = list(connector.scopes)
         if scopes is not None:
@@ -294,7 +369,7 @@ class SyncService:
         registry_is_first = False
         if self._connector_registry is not None:
             try:
-                registry_activity_id, registry_is_first = await self._connector_registry.start_activity(connector_row_id)
+                registry_activity_id, registry_is_first = await self._connector_registry.start_activity(connector_row_id, executed_by)
             except Exception as exc:  # bookkeeping only; the run still goes ahead
                 logger.warning("connector_registry.start_failed", source=source, error=str(exc))
         try:
@@ -362,13 +437,14 @@ class SyncService:
                 try:
                     await self._connector_registry.finish_activity(
                         registry_activity_id,
-                        status="FAILED" if status == SyncStatus.FAILED else "PASSED",
+                        status="FAILED" if status == SyncStatus.FAILED else "SUCCESS",
                         message="; ".join(result.errors[:3]) or None,
                         size=writer.bytes_written,
                         hash_key=_run_hash(writer.landed),
                         tenant_id=self._tenant_id,
                         configuration_row_id=self._configuration_ids.get(source),
                         is_first=registry_is_first,
+                        executed_by=executed_by,
                     )
                 except Exception as exc:  # bookkeeping only
                     logger.warning("connector_registry.finish_failed", source=source, error=str(exc))

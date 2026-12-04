@@ -11,7 +11,7 @@ from tests.fakes.key_store import InMemoryKeyEncryption
 from tests.fakes.object_store import InMemoryObjectStore
 from tests.fakes.quarantine import InMemoryQuarantine
 
-from usep.ingestion.raw.sealed import open_sealed
+from usep.ingestion.raw.sealed import open_stored
 from usep.ingestion.raw.writer import STORED_SECRET, EnvelopeError, RawPayloadWriter
 
 TENANT = uuid4()
@@ -35,12 +35,12 @@ def _writer():
 
 
 def _raw(object_store) -> dict:
-    return {k: v for k, v in object_store.objects.items() if k.startswith("raw/")}
+    return {k: v for k, v in object_store.objects.items() if k.startswith("raw_data/") and "/_index/" not in k}
 
 
 async def _read_back(keys, object_store) -> dict:
     [key] = list(_raw(object_store))
-    return json.loads(await open_sealed(object_store.objects[key], key, TENANT, keys))
+    return json.loads(await open_stored(object_store.objects[key], key, TENANT, keys))
 
 
 @pytest.mark.asyncio
@@ -49,7 +49,7 @@ async def test_overlap_window_single_write_after_dedupe() -> None:
     payload = {"summary": "Example", **_envelope()}
     ref1 = await writer.write("jira", "PROJ-1", payload)
     ref2 = await writer.write("jira", "PROJ-1", payload)
-    assert ref1.outcome == "written" and ref1.object_key.startswith("raw/")
+    assert ref1.outcome == "written" and ref1.object_key.startswith("raw_data/")
     assert ref2.outcome == "skipped_unchanged"
     assert ref2.object_key == ref1.object_key  # skipped_unchanged resolves to the same reference
     assert len(_raw(object_store)) == 1
@@ -125,17 +125,16 @@ async def test_publish_reference_only_no_payload_bytes() -> None:
 
 
 @pytest.mark.asyncio
-async def test_pii_payload_quarantined_before_any_write() -> None:
+async def test_pii_is_masked_before_the_write_and_the_card_number_is_never_stored() -> None:
     writer, object_store, _, event_bus, quarantine, audit = _writer()
     ref = await writer.write(
         "jira", "PROJ-3", {"summary": "Card on file: 4111 1111 1111 1111", **_envelope()}
     )
-    assert (ref.outcome, ref.reason) == ("quarantined", "Q-PII")
-    assert object_store.objects == {}
-    assert event_bus.published == []
-    assert quarantine.entries[0].record.detector_counts == {"Q-PII": 1}
+    assert ref.outcome == "written"
+    [stored] = [v for k, v in object_store.objects.items() if k.startswith("raw_data/") and not k.count("/_index/")]
+    assert b"4111" not in stored and b"[REDACTED:CARD]" in stored  # the readable copy omits the number
+    assert quarantine.entries == []
     assert "4111" not in repr(audit.entries)
-    assert "4111" not in repr(quarantine.entries)
 
 
 @pytest.mark.asyncio

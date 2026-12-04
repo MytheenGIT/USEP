@@ -52,20 +52,20 @@ class ConnectorRegistry:
 
     async def get_or_create_user(self, tenant_id: UUID, username: str) -> UUID | None:
         """One row per console sign-in name. This does not become how sign-in works: the console still checks the
-        admin's username and password against the server's own settings, never this table, and ``user_password``
+        admin's username and password against the server's own settings, never this table, and ``u_password``
         stays null for the account it creates here -- there is no hash to store."""
         if not self.enabled or not username:
             return None
         tenant_row_id = await self._ensure_tenant(tenant_id)
         email = f"{username}@console.local"  # shortcut: the console has no real email for its one built-in admin
         async with self._sf() as session:
-            row = (await session.execute(text("SELECT id FROM users WHERE user_email = :e"), {"e": email})).first()
+            row = (await session.execute(text("SELECT id FROM users WHERE u_email = :e"), {"e": email})).first()
             if row is None:
                 admin_role = (await session.execute(text("SELECT id FROM groups WHERE role_type = 'ADMIN'"))).first()
                 row = (
                     await session.execute(
                         text(
-                            "INSERT INTO users (user_firstname, user_tenant_id, user_email, user_role) "
+                            "INSERT INTO users (u_firstname, u_tenant_id, u_email, u_role) "
                             "VALUES (:n, :tn, :e, :r) RETURNING id"
                         ),
                         {"n": username, "tn": tenant_row_id, "e": email, "r": admin_role[0] if admin_role else None},
@@ -92,7 +92,7 @@ class ConnectorRegistry:
         tenant_row_id = await self._ensure_tenant(tenant_id)
         async with self._sf() as session:
             type_row = (
-                await session.execute(text("SELECT id FROM connector_type WHERE type = :t"), {"t": connector_type.upper()})
+                await session.execute(text("SELECT ct_id FROM connector_type WHERE ct_type = :t"), {"t": connector_type.upper()})
             ).first()
             if type_row is None:
                 raise ValueError(f"unknown connector_type {connector_type!r} -- is the schema script up to date?")
@@ -100,7 +100,7 @@ class ConnectorRegistry:
             existing = (
                 await session.execute(
                     text(
-                        "SELECT id FROM connector WHERE connector_type_id = :t AND connector_tenant_id = :tn "
+                        "SELECT id FROM connector WHERE ct_id = :t AND connector_tenant_id = :tn "
                         "AND coalesce(connector_url, '') = :u AND coalesce(connector_project_id, '') = :p "
                         "AND coalesce(connector_user_email, '') = :e"
                     ),
@@ -124,7 +124,7 @@ class ConnectorRegistry:
                 row = (
                     await session.execute(
                         text(
-                            "INSERT INTO connector (connector_type_id, connector_password, connector_url, "
+                            "INSERT INTO connector (ct_id, connector_password, connector_url, "
                             "connector_project_id, connector_query, connector_user_email, connector_repo_list, "
                             "connector_tenant_id) VALUES (:t, :pw, :u, :p, :q, :e, :r, :tn) RETURNING id"
                         ),
@@ -143,7 +143,7 @@ class ConnectorRegistry:
             return None
         value = json.dumps(settings, sort_keys=True)
         async with self._sf() as session:
-            ingestion_type = (await session.execute(text("SELECT id FROM config_type WHERE config_type = 'INGESTION'"))).first()
+            ingestion_type = (await session.execute(text("SELECT cf_id FROM config_type WHERE cf_type = 'INGESTION'"))).first()
             existing = (
                 await session.execute(
                     text("SELECT id FROM configuration WHERE configuration_connector_id = :c"), {"c": connector_row_id}
@@ -153,8 +153,8 @@ class ConnectorRegistry:
             if existing is not None:
                 await session.execute(
                     text(
-                        "UPDATE configuration SET configuration_user_id = :u, configuration_config_type_field_value = :v, "
-                        "configuration_config_type_field = :ct WHERE id = :id"
+                        "UPDATE configuration SET configuration_user_id = :u, configuration_cf_value = :v, "
+                        "configuration_cf_id = :ct WHERE id = :id"
                     ),
                     {**params, "id": existing[0]},
                 )
@@ -164,8 +164,7 @@ class ConnectorRegistry:
                     await session.execute(
                         text(
                             "INSERT INTO configuration (configuration_connector_id, configuration_user_id, "
-                            "configuration_config_type_field_value, configuration_config_type_field) "
-                            "VALUES (:c, :u, :v, :ct) RETURNING id"
+                            "configuration_cf_value, configuration_cf_id) VALUES (:c, :u, :v, :ct) RETURNING id"
                         ),
                         params,
                     )
@@ -174,8 +173,8 @@ class ConnectorRegistry:
             await session.commit()
             return configuration_id
 
-    async def start_activity(self, connector_row_id: UUID | None) -> tuple[UUID | None, bool]:
-        """Call at the start of a sync. Returns ``(connector_activity.id, is_first_activity_for_this_connector)``;
+    async def start_activity(self, connector_row_id: UUID | None, executed_by: UUID | None = None) -> tuple[UUID | None, bool]:
+        """Call at the start of a sync. Returns ``(connector_activity.ca_id, is_first_activity_for_this_connector)``;
         both are meaningless (``None``, ``False``) when there is no connector row to attach the run to (disabled,
         or a run started outside the console)."""
         if not self.enabled or connector_row_id is None:
@@ -184,19 +183,21 @@ class ConnectorRegistry:
         async with self._sf() as session:
             prior = (
                 await session.execute(
-                    text("SELECT count(*) FROM connector_activity WHERE connector_id = :c"), {"c": connector_row_id}
+                    text("SELECT count(*) FROM connector_activity WHERE ca_connector_id = :c"), {"c": connector_row_id}
                 )
             ).scalar_one()
             row = (
                 await session.execute(
                     text(
-                        "INSERT INTO connector_activity (connector_id, connector_activity_start_time, "
-                        "connector_activity_executed_start_time, connector_activity_status_name) "
-                        "VALUES (:c, :s, :s, 'IN_PROGRESS') RETURNING id"
+                        "INSERT INTO connector_activity (ca_connector_id, ca_start_time, ca_executed_start_time, "
+                        "ca_status_name, ca_executed_by) VALUES (:c, :s, :s, 'IN_PROGRESS', :by) RETURNING ca_id"
                     ),
-                    {"c": connector_row_id, "s": now},
+                    {"c": connector_row_id, "s": now, "by": executed_by},
                 )
             ).first()
+            await session.execute(
+                text("UPDATE connector SET connector_status_name = 'IN_PROGRESS' WHERE id = :c"), {"c": connector_row_id}
+            )
             await session.commit()
             return row[0], prior == 0
 
@@ -211,6 +212,7 @@ class ConnectorRegistry:
         tenant_id: UUID | None = None,
         configuration_row_id: UUID | None = None,
         is_first: bool = False,
+        executed_by: UUID | None = None,
     ) -> None:
         if not self.enabled or activity_row_id is None:
             return
@@ -220,31 +222,32 @@ class ConnectorRegistry:
         async with self._sf() as session:
             await session.execute(
                 text(
-                    "UPDATE connector_activity SET connector_activity_endtime = :e, "
-                    "connector_activity_executed_end_time = :e, connector_activity_status_name = :st, "
-                    "connector_activity_details = :m, connector_activity_size = :sz, "
-                    "connector_activity_hash_key = :hk WHERE id = :id"
+                    "UPDATE connector_activity SET ca_endtime = :e, ca_executed_end_time = :e, "
+                    "ca_status_name = :st, ca_details = :m, ca_size = :sz, ca_hash_key = :hk WHERE ca_id = :id"
                 ),
                 {"e": now, "st": status, "m": message, "sz": size, "hk": hash_key, "id": activity_row_id},
+            )
+            # the connector shows the outcome of its latest run
+            await session.execute(
+                text("UPDATE connector SET connector_status_name = :st WHERE id = (SELECT ca_connector_id FROM connector_activity WHERE ca_id = :id)"),
+                {"st": status, "id": activity_row_id},
             )
             if configuration_row_id is not None:
                 st_type = (
                     await session.execute(
-                        text(
-                            "SELECT id FROM schedule_type WHERE st_type = :t"
-                        ),
-                        {"t": "FULL_DATA_INGESTION" if is_first else "DELTA_INGESTION"},
+                        text("SELECT st_id FROM schedule_type WHERE st_type = :t"),
+                        {"t": "FULL_INGESTION" if is_first else "DELTA_INGESTION"},
                     )
                 ).first()
                 await session.execute(
                     text(
                         "INSERT INTO schedule (scheduler_configuration_id, scheduler_configuration_id_value, "
-                        "scheduler_st_type) VALUES (:c, :v, :st)"
+                        "scheduler_st_id) VALUES (:c, :v, :st)"
                     ),
                     {"c": configuration_row_id, "v": str(activity_row_id), "st": st_type[0] if st_type else None},
                 )
             if tenant_id is not None:
-                trace_type = (await session.execute(text("SELECT id FROM trace_type WHERE type = 'CONNECTOR_ACTIVITY'"))).first()
+                trace_type = (await session.execute(text("SELECT tt_id FROM trace_type WHERE tt_type = 'CONNECTOR_ACTIVITY'"))).first()
                 # One audit row per finished activity, in the same hash-chained table as the run trail. Its trace is
                 # this activity, so each activity is a chain of one row and verifies on its own.
                 details = {"message": message}
@@ -256,14 +259,16 @@ class ConnectorRegistry:
                 }
                 await session.execute(
                     text(
-                        "INSERT INTO audit_log (id, created_at, tenant_id, trace_type, trace_id, details, source, action, "
-                        "status, app_version, prev_hash, hash) VALUES (:id, :at, :tn, :tt, :ti, CAST(:d AS jsonb), "
-                        ":src, :act, :st, :av, NULL, :h)"
+                        "INSERT INTO audit_log (al_id, al_created_at, al_tenant_id, al_trace_type, al_trace_id, al_details, "
+                        "al_source, al_action, al_status, al_app_version, al_prev_hash, al_hash, al_created_by, "
+                        "al_last_update_by, al_last_update_date) VALUES (:id, :at, :tn, :tt, "
+                        ":ti, CAST(:d AS jsonb), :src, :act, :st, :av, NULL, :h, :by, :by, :at)"
                     ),
                     {
                         "id": row_id, "at": at, "tn": tenant_id, "tt": trace_type[0] if trace_type else None,
                         "ti": activity_row_id, "d": json.dumps(details), "src": "console",
                         "act": "connector_activity.finish", "st": status, "av": self._app_version, "h": audit_hash(None, body),
+                        "by": executed_by,
                     },
                 )
             await session.commit()
@@ -276,7 +281,7 @@ class ConnectorRegistry:
             row = (
                 await session.execute(
                     text(
-                        "INSERT INTO normalize (normalize_connector_activity_id, status, normalize_startdate) "
+                        "INSERT INTO normalize (normalize_ca_id, status, normalize_startdate) "
                         "VALUES (:a, 'IN_PROGRESS', :s) RETURNING id"
                     ),
                     {"a": activity_row_id, "s": datetime.now(UTC)},
@@ -310,13 +315,13 @@ class ConnectorRegistry:
         if not self.enabled:
             return []
         return await self._rows(
-            "SELECT c.id, ct.type, ct.name, c.connector_url AS url, c.connector_project_id AS project_id, "
-            "c.connector_query AS query, c.connector_user_email AS user_email, c.connector_repo_list AS repo_list, "
-            "c.connector_password IS NOT NULL AS has_token, count(ca.id) AS activities, "
-            "max(ca.connector_activity_start_time) AS last_activity_at "
-            "FROM connector c JOIN connector_type ct ON ct.id = c.connector_type_id "
-            "LEFT JOIN connector_activity ca ON ca.connector_id = c.id "
-            "WHERE c.connector_tenant_id = :tn GROUP BY c.id, ct.type, ct.name ORDER BY c.id DESC",
+            "SELECT c.id, ct.ct_type AS type, ct.ct_name AS name, c.connector_url AS url, "
+            "c.connector_project_id AS project_id, c.connector_query AS query, c.connector_user_email AS user_email, "
+            "c.connector_repo_list AS repo_list, c.connector_password IS NOT NULL AS has_token, "
+            "count(ca.ca_id) AS activities, max(ca.ca_start_time) AS last_activity_at "
+            "FROM connector c JOIN connector_type ct ON ct.ct_id = c.ct_id "
+            "LEFT JOIN connector_activity ca ON ca.ca_connector_id = c.id "
+            "WHERE c.connector_tenant_id = :tn GROUP BY c.id, ct.ct_type, ct.ct_name ORDER BY c.id DESC",
             {"tn": tenant_id},
         )
 
@@ -324,15 +329,15 @@ class ConnectorRegistry:
         if not self.enabled:
             return []
         return await self._rows(
-            "SELECT ca.id, ca.connector_id, ct.type AS connector_type, c.connector_url AS url, "
-            "ca.connector_activity_start_time AS started_at, ca.connector_activity_endtime AS ended_at, "
-            "ca.connector_activity_status_name AS status, ca.connector_activity_details AS details, "
-            "ca.connector_activity_size AS size, ca.connector_activity_hash_key AS hash_key, "
-            "(SELECT st.st_type FROM schedule s JOIN schedule_type st ON st.id = s.scheduler_st_type "
-            " WHERE s.scheduler_configuration_id_value = ca.id::text ORDER BY s.id DESC LIMIT 1) AS ingestion_type "
-            "FROM connector_activity ca JOIN connector c ON c.id = ca.connector_id "
-            "JOIN connector_type ct ON ct.id = c.connector_type_id "
-            "WHERE c.connector_tenant_id = :tn ORDER BY ca.id DESC LIMIT :n",
+            "SELECT ca.ca_id AS id, ca.ca_connector_id AS connector_id, ct.ct_type AS connector_type, "
+            "c.connector_url AS url, ca.ca_start_time AS started_at, ca.ca_endtime AS ended_at, "
+            "ca.ca_status_name AS status, ca.ca_details AS details, ca.ca_size AS size, "
+            "ca.ca_hash_key AS hash_key, "
+            "(SELECT st.st_type FROM schedule s JOIN schedule_type st ON st.st_id = s.scheduler_st_id "
+            " WHERE s.scheduler_configuration_id_value = ca.ca_id::text ORDER BY s.id DESC LIMIT 1) AS ingestion_type "
+            "FROM connector_activity ca JOIN connector c ON c.id = ca.ca_connector_id "
+            "JOIN connector_type ct ON ct.ct_id = c.ct_id "
+            "WHERE c.connector_tenant_id = :tn ORDER BY ca.ca_start_time DESC, ca.ca_id DESC LIMIT :n",
             {"tn": tenant_id, "n": limit},
         )
 
@@ -340,8 +345,9 @@ class ConnectorRegistry:
         if not self.enabled:
             return []
         return await self._rows(
-            "SELECT a.id, a.created_at, tt.type AS trace_type, a.trace_id, a.details, a.version "
-            "FROM audit_log a LEFT JOIN trace_type tt ON tt.id = a.trace_type "
-            "WHERE a.tenant_id = :tn ORDER BY a.id DESC LIMIT :n",
+            "SELECT a.al_id AS id, a.al_created_at AS created_at, tt.tt_type AS trace_type, a.al_trace_id AS trace_id, "
+            "a.al_details AS details, a.al_version AS version "
+            "FROM audit_log a LEFT JOIN trace_type tt ON tt.tt_id = a.al_trace_type "
+            "WHERE a.al_tenant_id = :tn ORDER BY a.al_id DESC LIMIT :n",
             {"tn": tenant_id, "n": limit},
         )

@@ -2,8 +2,8 @@
 https only, no embedded credentials, and (unless allowed) no private, loopback or link-local addresses,
 which blocks reaching internal services or the cloud metadata endpoint through a typed host.
 
-On-prem Jira or GitLab on a private network: set USEP_INGESTION_ALLOW_PRIVATE_SOURCE_HOSTS=true.
-USEP_INGESTION_ALLOWED_SOURCE_HOSTS (comma separated) restricts requests to exactly those hosts.
+On-prem Jira or GitLab on a private network: set INGESTION_ALLOW_PRIVATE_SOURCE_HOSTS=true.
+INGESTION_ALLOWED_SOURCE_HOSTS (comma separated) restricts requests to exactly those hosts.
 Residual risk: a host that changes its DNS answer between this check and the request (rebinding). An egress
 firewall is the real control; this is defence in depth.
 """

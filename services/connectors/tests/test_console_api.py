@@ -83,13 +83,13 @@ PLANNED: dict[str, _Fake] = {}
 
 def _make_client(tmp_path, monkeypatch, **extra_env):
     env = {
-        "USEP_INGESTION_ADMIN_USERNAME": "admin", "USEP_INGESTION_ADMIN_PASSWORD": "s3cret-test",
-        "USEP_INGESTION_OUTPUT_DIR": str(tmp_path), "USEP_INGESTION_SCHEDULER_ENABLED": "false",
-        "USEP_INGESTION_TENANT_ID": str(uuid.uuid4()), "USEP_INGESTION_API_TOKEN": "service-token",
-        "USEP_INGESTION_DEV_KEK_B64": base64.b64encode(os.urandom(32)).decode(),
-        "USEP_INGESTION_DATABASE_URL": f"sqlite+aiosqlite:///{tmp_path}/ingest.db",
-        "USEP_INGESTION_ALLOW_PRIVATE_SOURCE_HOSTS": "true",  # no DNS in tests; the guard has its own tests
-        "USEP_INGESTION_FIGMA_DPIA_APPROVED": "true",
+        "INGESTION_ADMIN_USERNAME": "admin", "INGESTION_ADMIN_PASSWORD": "s3cret-test",
+        "INGESTION_OUTPUT_DIR": str(tmp_path), "INGESTION_SCHEDULER_ENABLED": "false",
+        "INGESTION_TENANT_ID": str(uuid.uuid4()), "INGESTION_API_TOKEN": "service-token",
+        "INGESTION_DEV_KEK_B64": base64.b64encode(os.urandom(32)).decode(),
+        "INGESTION_DATABASE_URL": f"sqlite+aiosqlite:///{tmp_path}/ingest.db",
+        "INGESTION_ALLOW_PRIVATE_SOURCE_HOSTS": "true",  # no DNS in tests; the guard has its own tests
+        "INGESTION_FIGMA_DPIA_APPROVED": "true",
         **extra_env,
     }
     for k, v in env.items():
@@ -98,7 +98,7 @@ def _make_client(tmp_path, monkeypatch, **extra_env):
     BEHAVIOUR.clear()
     PLANNED.clear()
 
-    async def fake_plan(self, config):
+    async def fake_plan(self, config, actor="tester"):
         plans = []
         for key, summary in config.connectors.items():
             if not summary.enabled:
@@ -163,7 +163,7 @@ def test_login_rejects_bad_password_and_is_typed(client) -> None:
 
 
 def test_login_fails_closed_without_configured_admin(tmp_path, monkeypatch) -> None:
-    with _make_client(tmp_path, monkeypatch, USEP_INGESTION_ADMIN_USERNAME="", USEP_INGESTION_ADMIN_PASSWORD="") as c:
+    with _make_client(tmp_path, monkeypatch, INGESTION_ADMIN_USERNAME="", INGESTION_ADMIN_PASSWORD="") as c:
         assert c.post("/api/auth/login", json={"username": "", "password": ""}).status_code == 401
 
 
@@ -188,8 +188,8 @@ def test_logout_revokes_token(client) -> None:
 
 
 def test_defaults_report_server_side_connections_without_secrets(tmp_path, monkeypatch) -> None:
-    with _make_client(tmp_path, monkeypatch, USEP_INGESTION_JIRA_BASE_URL="https://acme.atlassian.net",
-                      USEP_INGESTION_JIRA_EMAIL="svc@acme.test", USEP_INGESTION_JIRA_API_TOKEN=TOKEN) as c:
+    with _make_client(tmp_path, monkeypatch, INGESTION_JIRA_BASE_URL="https://acme.atlassian.net",
+                      INGESTION_JIRA_EMAIL="svc@acme.test", INGESTION_JIRA_API_TOKEN=TOKEN) as c:
         r = c.get("/api/connector-defaults", headers=_auth(c))
         assert r.status_code == 200
         body = r.json()
@@ -284,7 +284,7 @@ def test_gitlab_takes_many_repositories_or_all_of_them(client) -> None:
 
 
 def test_figma_waits_for_the_dpia(tmp_path, monkeypatch) -> None:
-    with _make_client(tmp_path, monkeypatch, USEP_INGESTION_FIGMA_DPIA_APPROVED="false") as c:
+    with _make_client(tmp_path, monkeypatch, INGESTION_FIGMA_DPIA_APPROVED="false") as c:
         r = c.post("/api/configurations", json=_only(figma=FIGMA), headers=_auth(c))
         assert r.status_code == 422 and "DPIA" in r.json()["fields"]["figma.file_keys"]
         assert c.post("/api/configurations", json=_only(jira=JIRA), headers=_auth(c)).status_code == 201  # the others are unaffected
@@ -299,7 +299,7 @@ def test_email_is_required_for_atlassian_but_not_gitlab(client) -> None:
 
 
 def test_private_host_is_blocked_by_default(tmp_path, monkeypatch) -> None:
-    with _make_client(tmp_path, monkeypatch, USEP_INGESTION_ALLOW_PRIVATE_SOURCE_HOSTS="false") as c:
+    with _make_client(tmp_path, monkeypatch, INGESTION_ALLOW_PRIVATE_SOURCE_HOSTS="false") as c:
         r = c.post("/api/configurations", json=_with("gitlab", base_url="https://169.254.169.254"), headers=_auth(c))
         assert r.status_code == 422 and "private or internal" in r.json()["fields"]["gitlab.base_url"]
 
@@ -358,10 +358,13 @@ def test_a_console_run_lands_the_raw_objects_through_the_real_pipeline(client, t
     cfg = client.post("/api/configurations", json=_only(jira=JIRA, gitlab=GITLAB), headers=headers).json()
     _wait_done(client, headers, cfg["id"])
 
-    objects = [p for p in (tmp_path / "raw").rglob("*.json")]
+    files = [p for p in (tmp_path / "raw").rglob("*.json")]
+    objects = [p for p in files if "_index" not in p.parts]
+    markers = [p for p in files if "_index" in p.parts]
     assert len(objects) == 3  # one raw object per document and scope: the same merge request under two project scopes is stored twice
+    assert len(markers) == 3  # one index marker per stored object
     assert all(b"Retry payments" not in p.read_bytes() for p in objects)  # encrypted on disk
-    assert any("/jira/" in p.as_posix() for p in objects) and any("/gitlab/" in p.as_posix() for p in objects)
+    assert any("/_index/jira/" in p.as_posix() for p in markers) and any("/_index/gitlab/" in p.as_posix() for p in markers)
 
 
 @pytest.mark.parametrize("behaviour", ["fail", "skip"])
@@ -384,7 +387,7 @@ def test_a_source_that_is_not_selected_never_makes_a_configuration_fail(client) 
 
 
 def test_defaults_tell_the_form_that_figma_is_blocked_until_the_dpia(tmp_path, monkeypatch) -> None:
-    with _make_client(tmp_path, monkeypatch, USEP_INGESTION_FIGMA_DPIA_APPROVED="false") as c:
+    with _make_client(tmp_path, monkeypatch, INGESTION_FIGMA_DPIA_APPROVED="false") as c:
         body = c.get("/api/connector-defaults", headers=_auth(c)).json()
         assert "DPIA" in body["figma"]["blocked_reason"] and body["jira"]["blocked_reason"] is None
 
@@ -460,7 +463,7 @@ def test_the_secret_is_called_token_everywhere_and_password_for_servicenow(clien
 
 
 def test_an_ssh_key_can_replace_the_token_when_the_server_knows_the_hosts(tmp_path, monkeypatch) -> None:
-    with _make_client(tmp_path, monkeypatch, USEP_INGESTION_SSH_KNOWN_HOSTS=KNOWN_HOSTS) as c:
+    with _make_client(tmp_path, monkeypatch, INGESTION_SSH_KNOWN_HOSTS=KNOWN_HOSTS) as c:
         headers = _auth(c)
         assert c.get("/api/connector-defaults", headers=headers).json()["github"]["ssh_available"] is True
         assert c.get("/api/connector-defaults", headers=headers).json()["jira"]["ssh_available"] is False
@@ -491,7 +494,7 @@ def test_ssh_works_for_the_public_platforms_and_other_hosts_need_the_operator(cl
 
 
 def test_ssh_key_checks(tmp_path, monkeypatch) -> None:
-    with _make_client(tmp_path, monkeypatch, USEP_INGESTION_SSH_KNOWN_HOSTS=KNOWN_HOSTS) as c:
+    with _make_client(tmp_path, monkeypatch, INGESTION_SSH_KNOWN_HOSTS=KNOWN_HOSTS) as c:
         headers = _auth(c)
         base = {"enabled": True, "auth_method": "ssh_key", "ssh_key": SSH_KEY, "repositories": ["acme/billing"]}
         cases = [

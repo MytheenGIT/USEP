@@ -1,5 +1,5 @@
 # Local stack: Postgres for the indexes and the audit trail, and the ingestion service.
-# Raw objects land as encrypted files in ./output/raw (git-ignored) by default; set USEP_INGESTION_RAW_STORE=postgres
+# Raw objects land as encrypted files in ./output/raw (git-ignored) by default; set INGESTION_RAW_STORE=postgres
 # in .env to keep them in this Postgres instead (no S3 needed), or =s3 once a bucket is connected.
 #   docker compose up --build   # reads the values from .env in this folder
 services:
@@ -27,8 +27,8 @@ services:
       - path: .env
         required: false
     environment:
-      USEP_INGESTION_DATABASE_URL: postgresql+asyncpg://usep:usep@postgres:5432/usep
-      USEP_INGESTION_OUTPUT_DIR: /app/output
+      INGESTION_DATABASE_URL: postgresql+asyncpg://usep:usep@postgres:5432/usep
+      INGESTION_OUTPUT_DIR: /app/output
       # Telemetry is off unless this is set. Docker Desktop reaches a host collector as host.docker.internal.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       DEPLOY_ENV: ${DEPLOY_ENV:-poc}

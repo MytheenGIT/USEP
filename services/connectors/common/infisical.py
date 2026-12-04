@@ -25,7 +25,7 @@ from common.client_base import system_trust
 logger = structlog.get_logger(__name__)
 
 # The vault may fill in only these names, so a stray secret cannot overwrite PATH, LD_PRELOAD or the like.
-_ENV_PREFIXES = ("USEP_INGESTION_", "AWS_")
+_ENV_PREFIXES = ("INGESTION_", "AWS_")
 
 
 class VaultError(Exception):
@@ -41,7 +41,7 @@ class VaultSettings(BaseSettings):
     client_id: str = ""
     client_secret: str = ""
     token: str = ""  # a static access token, instead of a client id and secret
-    settings_path: str = "/"  # folder holding the USEP_INGESTION_* settings; subfolders are read too
+    settings_path: str = "/"  # folder holding the INGESTION_* settings; subfolders are read too
     console_path: str = "/console"  # folder for credentials typed into the console; must exist
 
     @property
@@ -130,7 +130,7 @@ def _why(response: httpx.Response) -> str:
 
 
 def load_settings_into_environ(environ: MutableMapping[str, str] | None = None, transport: httpx.BaseTransport | None = None) -> int:
-    """Fill in USEP_INGESTION_* settings from the vault. A non-empty value already in the environment wins, so a
+    """Fill in INGESTION_* settings from the vault. A non-empty value already in the environment wins, so a
     developer can override one locally; an empty one (a blank line in .env) does not. Returns how many were filled in;
     does nothing when the vault is not configured."""
     environ = os.environ if environ is None else environ

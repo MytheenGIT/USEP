@@ -95,7 +95,7 @@ Key documents:
 | GitLab | `gitlab/` | project ids or paths, or all member projects | Sign in with a token or SSH key |
 | GitHub | `github/` | repositories, or all member repositories | Token or SSH key; GitHub Enterprise via base URL |
 | ServiceNow | `servicenow/` | tables (for example `incident`, `change_request`), optional encoded query | One scope per table |
-| Figma | `figma/` | file keys | Off until the DPIA is approved (`USEP_INGESTION_FIGMA_DPIA_APPROVED=true`, ADR-025, O-05) |
+| Figma | `figma/` | file keys | Off until the DPIA is approved (`INGESTION_FIGMA_DPIA_APPROVED=true`, ADR-025, O-05) |
 | Azure DevOps | `ado/` | project names | Registered when enabled in configuration; there is no dedicated `POST /sync/ado` route |
 | Local git repository | `gitrepo/` | local path | Connector code exists; it is not registered in `container.py` |
 
@@ -111,7 +111,7 @@ Every connector follows the same contract (`common/connector_base.py`). A failur
    - scans for secrets and personal data, and quarantines a document on a hit;
    - skips content that has not changed;
    - encrypts each object with AES-256-GCM, using one data key per object;
-   - stores it under `raw/<tenant>/<source>/<scope id>/<type>/<id>/<hash>.json`, on disk or in S3;
+   - stores it under `raw_data/<tenant>/<connector>/<activity>/<run>/<id>.json` (encrypted), with an index marker under `raw_data/<tenant>/_index/` so an unchanged object is skipped, on disk or in S3;
    - publishes a reference-only event that carries the source version, extraction time and access attributes.
    `acl_ref` is `owners-only` until a permission mapping exists (LLD 4.4).
 4. The cursor moves only after the writes succeed. It never moves past an object whose write failed, so that object is fetched again next run.
@@ -119,19 +119,19 @@ Every connector follows the same contract (`common/connector_base.py`). A failur
 
 ### Storage and audit
 
-- **Raw store**: `USEP_INGESTION_RAW_STORE=file` (default, under `output/`) or `s3`. Both use the same keys and the same encrypted bytes.
-- **Database**: Postgres, through `db/` (`USEP_INGESTION_DATABASE_URL`). The service will not start if the database or the raw store cannot be used.
-- **Audit**: `USEP_INGESTION_AUDIT_STORE` is `file` (default, JSON lines, hash-chained), `postgres` (the `audit_event` table, with UPDATE and DELETE blocked by a trigger) or `s3` (one object per event).
-- **Readable output**: with `USEP_INGESTION_JSON_SINK_ENABLED=true`, each run writes `output/<source>/<run>.json` and a summary. These files are not encrypted; turn them off before real data.
+- **Raw store**: `INGESTION_RAW_STORE=file` (default, under `output/`) or `s3`. Both use the same keys and the same encrypted bytes.
+- **Database**: Postgres, through `db/` (`INGESTION_DATABASE_URL`). The service will not start if the database or the raw store cannot be used.
+- **Audit**: `INGESTION_AUDIT_STORE` is `file` (default, JSON lines, hash-chained), `postgres` (the `audit_event` table, with UPDATE and DELETE blocked by a trigger) or `s3` (one object per event).
+- **Readable output**: with `INGESTION_JSON_SINK_ENABLED=true`, each run writes `output/<source>/<run>.json` and a summary. These files are not encrypted; turn them off before real data.
 - `tools/read_raw.py` lists raw objects and decrypts one with the key in `.env`.
 
 ### Scheduler
 
-`scheduler.py` (APScheduler) runs one interval job per source and scope. The default interval is 60 minutes, set per source (`*_interval_minutes`) or per scope. Set `USEP_INGESTION_SCHEDULER_ENABLED=false` to run only on demand.
+`scheduler.py` (APScheduler) runs one interval job per source and scope. The default interval is 60 minutes, set per source (`*_interval_minutes`) or per scope. Set `INGESTION_SCHEDULER_ENABLED=false` to run only on demand.
 
 ### HTTP API
 
-Every route except `/health` needs `Authorization: Bearer <USEP_INGESTION_API_TOKEN>`.
+Every route except `/health` needs `Authorization: Bearer <INGESTION_API_TOKEN>`.
 
 | Method and path | Purpose |
 |---|---|
@@ -160,13 +160,13 @@ Mounted under the same app, for the UI (`console_api/`). Every path below is und
 
 Security controls in the console and ingestion code:
 
-- Private or internal source hosts are refused unless `USEP_INGESTION_ALLOW_PRIVATE_SOURCE_HOSTS=true` (`console_api/netguard.py`).
-- SSH access to GitLab or GitHub needs known host keys (`USEP_INGESTION_SSH_KNOWN_HOSTS` or a file). Public github.com and gitlab.com keys are built in.
+- Private or internal source hosts are refused unless `INGESTION_ALLOW_PRIVATE_SOURCE_HOSTS=true` (`console_api/netguard.py`).
+- SSH access to GitLab or GitHub needs known host keys (`INGESTION_SSH_KNOWN_HOSTS` or a file). Public github.com and gitlab.com keys are built in.
 - Secret values are kept out of run snapshots, logs and responses.
 
 ### Configuration
 
-All settings are environment variables with the `USEP_INGESTION_` prefix. `services/connectors/.env.example` lists every one with its meaning. The main groups are:
+All settings are environment variables with the `INGESTION_` prefix. `services/connectors/.env.example` lists every one with its meaning. The main groups are:
 
 - **Required**: tenant id, development key-encryption key, API token, admin username and password.
 - **Storage**: raw store (`file` or `s3`), S3 bucket and region, database URL, audit store.
@@ -182,7 +182,7 @@ docker compose up --build   # Postgres and the service on http://localhost:8000
 ```
 
 ```powershell
-curl -X POST "http://localhost:8000/sync/jira" -H "Authorization: Bearer $env:USEP_INGESTION_API_TOKEN"
+curl -X POST "http://localhost:8000/sync/jira" -H "Authorization: Bearer $env:INGESTION_API_TOKEN"
 ```
 
 Development-only items, to replace before real data (decisions pending in `docs/ingestion-open-decisions.html`):
@@ -291,7 +291,7 @@ Python 3.12 is required (`requires-python` in `pyproject.toml`). Install dev dep
 - `CODEOWNERS` lists roles, not people. Replace each role with a team handle when owners are named.
 - Before sharing the folder, check `git status --ignored`. Share through Git, not a zip copy.
 - Runtime data (the stores, evidence, events), secrets, keys and run state are never committed. `.gitignore` blocks them. Empty folders carry a `.gitkeep`.
-- Connections are config keys plus Vault references. Configuration keys use lower_snake_case with a service prefix (for example `USEP_INGESTION_`) and come from the shared catalogue `config/defaults.yaml`, which sits outside this repository, next to it. Connection definitions are in `config/connections.yaml` in the same sibling folder.
+- Connections are config keys plus Vault references. Configuration keys use lower_snake_case with a service prefix (for example `INGESTION_`) and come from the shared catalogue `config/defaults.yaml`, which sits outside this repository, next to it. Connection definitions are in `config/connections.yaml` in the same sibling folder.
 
 Architecture rules (from `docs/claude-project/` and the HLD):
 

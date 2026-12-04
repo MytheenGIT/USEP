@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
 import httpx
-
-from common.client_base import BaseAPIClient, ClientRuntime
+from common.client_base import BaseAPIClient, ClientRuntime, system_trust
 
 
 class GitLabClient(BaseAPIClient):
@@ -18,6 +18,7 @@ class GitLabClient(BaseAPIClient):
         runtime: ClientRuntime | None = None,
     ) -> None:
         super().__init__(base_url=base_url, headers={"PRIVATE-TOKEN": private_token}, timeout=timeout, transport=transport, runtime=runtime)
+        self._transport = transport  # the archive's download client uses it too (tests); None in production
 
     @staticmethod
     def _enc(project_ref: str) -> str:
@@ -54,6 +55,35 @@ class GitLabClient(BaseAPIClient):
     async def get_project(self, project_ref: str) -> dict[str, Any]:
         return await self.get_json(f"/api/v4/projects/{self._enc(project_ref)}")
 
+    async def get_default_head(self, project_ref: str) -> tuple[str, str]:
+        """(numeric project id, commit id at the head of the default branch)."""
+        project = await self.get_project(project_ref)
+        branch = await self.get_json(f"/api/v4/projects/{self._enc(str(project['id']))}/repository/branches/{self._enc(project['default_branch'])}")
+        return str(project["id"]), str(branch["commit"]["id"])
+
+    async def download_archive(self, project_id: str, sha: str, destination: Path) -> None:
+        """The repository at ``sha`` as a gzipped tarball, streamed to ``destination``. GitLab's private-token header is
+        not an Authorization header, so httpx would send it to the redirect's host: the redirect is therefore
+        followed by hand, with a client that sends no token."""
+        url = f"/api/v4/projects/{self._enc(project_id)}/repository/archive.tar.gz"
+        async with self._client.stream("GET", url, params={"sha": sha}) as response:
+            if response.is_redirect:
+                target = str(response.url.join(response.headers["location"]))
+            else:
+                response.raise_for_status()
+                target = None
+            if target is None:
+                await _write_body(response, destination)
+                return
+        async with (
+            httpx.AsyncClient(
+                timeout=self._client.timeout, follow_redirects=True, transport=self._transport, verify=system_trust()
+            ) as plain,
+            plain.stream("GET", target) as download,
+        ):
+            download.raise_for_status()
+            await _write_body(download, destination)
+
     async def list_merge_requests(self, project_id: str, updated_after: str | None = None, per_page: int = 100) -> list[dict[str, Any]]:
         params: dict[str, Any] = {"order_by": "updated_at", "sort": "asc", "scope": "all", "state": "all"}
         if updated_after:
@@ -81,3 +111,9 @@ class GitLabClient(BaseAPIClient):
                 raise
             # GitLab before 15.7 has no /diffs endpoint; /changes returns the same entries unpaged.
             return (await self.get_json(f"{base}/changes")).get("changes", [])
+
+
+async def _write_body(response: httpx.Response, destination: Path) -> None:
+    with destination.open("wb") as out:
+        async for chunk in response.aiter_bytes(1 << 20):
+            out.write(chunk)

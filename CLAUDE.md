@@ -108,7 +108,7 @@ Each source folder follows the same shape: `client.py` (HTTP with the shared `Cl
 - The ontology is out of scope for code changes in this phase: `src/usep/ontology` is excluded from ruff, and `ontology/` should not be edited as part of ingestion work.
 - Domain and port code must not import vendor SDKs or `usep.adapters`. `lint-imports` enforces this.
 - Keep sensitive data out of logs, run snapshots and responses. The telemetry redaction filter is the last line of defence, not the first.
-- Figma stays disabled until `USEP_INGESTION_FIGMA_DPIA_APPROVED=true` (ADR-025, O-05).
+- Figma stays disabled until `INGESTION_FIGMA_DPIA_APPROVED=true` (ADR-025, O-05).
 - Development-only pieces that must be replaced before real data: the local key-encryption key (`usep.adapters.local_kek`, O-04), tokens in `.env` (O-18), the Kafka publisher (O-19, currently log-only), and the JSON output under `output/` (unencrypted).
 - Do not add a database, bus, model vendor or framework (for example LangGraph) without an accepted ADR (`docs/adr/`, `docs/claude-project/knowledge/02-decisions-register.md`).
 - Files use LF line endings (`.gitattributes`).

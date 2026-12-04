@@ -95,4 +95,4 @@ class ConsoleScheduler:
         config.status, config.status_detail = "processing", None
         self._store.save(config)
         logger.info("console_scheduler.refetch", configuration_id=config_id, connector=connector)
-        await self._processor.refetch(config, connector)
+        await self._processor.refetch(config, connector, "scheduler")

@@ -33,7 +33,7 @@ class _Processor:
         self.calls: list[tuple[str, str]] = []
         self.status_while_running: dict[str, str] = {}
 
-    async def refetch(self, config: Configuration, key: str) -> None:
+    async def refetch(self, config: Configuration, key: str, actor: str) -> None:
         self.calls.append((config.id, key))
         self.status_while_running[config.id] = self.store.get(TENANT, config.id).status
         if self.pause_for is None or config.id in self.pause_for:

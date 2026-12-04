@@ -27,3 +27,11 @@ async def open_sealed(blob: bytes, object_key: str, tenant_id: UUID, keys: KeyEn
     header = json.loads(header_line)
     data_key = await keys.unwrap(tenant_id, base64.b64decode(header["wrapped_dek"]), header["kek_id"])
     return decrypt(unpack(body), data_key, aad=_aad(object_key, tenant_id))
+
+
+async def open_stored(blob: bytes, object_key: str, tenant_id: UUID, keys: KeyEncryptionPort) -> bytes:
+    """The plain JSON of a stored raw object, whichever way it was stored. A plain object is canonical JSON, which has
+    no line break; a sealed one always has its header line, which ends in one."""
+    if b"\n" not in blob:
+        return blob
+    return await open_sealed(blob, object_key, tenant_id, keys)

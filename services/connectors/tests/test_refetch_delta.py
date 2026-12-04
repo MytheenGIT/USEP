@@ -59,7 +59,7 @@ class _Service:
     async def refresh_scopes(self) -> dict:
         return {}
 
-    async def sync_source(self, key: str) -> SyncResult:
+    async def sync_source(self, key: str, executed_by=None) -> SyncResult:
         self.reads += 1
         now = datetime.now(UTC)
         return SyncResult(source=SourceType.JIRA, status=SyncStatus.SUCCESS, started_at=now, finished_at=now, documents=self.changed)
@@ -90,7 +90,7 @@ async def test_a_refetch_adds_what_changed_to_what_was_saved_and_keeps_the_graph
     processor, store = _processor(tmp_path, monkeypatch, service)
     config = _ready_config(store, [_issue("A", "old"), _issue("B")])
 
-    await processor.refetch(config, "jira")
+    await processor.refetch(config, "jira", "tester")
 
     saved = store.load_documents(config.id, "jira")
     assert [(d.source_object_id, d.title) for d in saved] == [("A", "edited"), ("B", "s"), ("C", "s")]
@@ -105,13 +105,13 @@ async def test_the_first_read_time_is_kept_and_the_last_one_moves_with_each_read
     config = _ready_config(store, None)
     config.status = "submitted"
 
-    await processor.run(config)  # the first read
+    await processor.run(config, "tester")  # the first read
     first = config.connectors["jira"]
     assert first.first_read_at and first.first_read_at == first.last_read_at
     first_seen = first.first_read_at
 
     await asyncio.sleep(0.01)
-    await processor.refetch(config, "jira")  # a later read, by the button or by the schedule
+    await processor.refetch(config, "jira", "tester")  # a later read, by the button or by the schedule
 
     after = store.get(TENANT, config.id).connectors["jira"]  # what the UI is given
     assert after.first_read_at == first_seen
@@ -123,7 +123,7 @@ async def test_a_refetch_never_invents_a_first_read_time_for_an_older_configurat
     processor, store = _processor(tmp_path, monkeypatch, service)
     config = _ready_config(store, [_issue("A")])  # read before read times were recorded: neither is set
 
-    await processor.refetch(config, "jira")
+    await processor.refetch(config, "jira", "tester")
 
     summary = store.get(TENANT, config.id).connectors["jira"]
     assert summary.last_read_at  # the refetch is known
@@ -140,7 +140,7 @@ async def test_a_failed_read_does_not_change_either_time(tmp_path, monkeypatch) 
         raise RuntimeError("source down")
 
     service.sync_source = broken
-    await processor.refetch(config, "jira")
+    await processor.refetch(config, "jira", "tester")
 
     summary = store.get(TENANT, config.id).connectors["jira"]
     assert (summary.first_read_at, summary.last_read_at) == ("2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z")
@@ -151,7 +151,7 @@ async def test_a_refetch_without_saved_results_reads_nothing_and_says_how_to_fix
     processor, store = _processor(tmp_path, monkeypatch, service)
     config = _ready_config(store, None)
 
-    await processor.refetch(config, "jira")
+    await processor.refetch(config, "jira", "tester")
 
     assert service.reads == 0  # reading would move the cursor past changes with nowhere to put them
     assert config.status == "ready" and "Edit and resubmit" in config.status_detail

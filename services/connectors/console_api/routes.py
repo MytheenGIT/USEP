@@ -145,7 +145,7 @@ async def create_configuration(
         request, "configuration.create", "success", session.username, configuration_id=config.id,
         tenant_id=config.tenant_id, connectors=[k for k, v in config.connectors.items() if v.enabled],
     )
-    task = asyncio.create_task(state.processor.run(config.model_copy(deep=True)))
+    task = asyncio.create_task(state.processor.run(config.model_copy(deep=True), session.username))
     state.background_tasks.add(task)
     task.add_done_callback(state.background_tasks.discard)
     return config
@@ -187,7 +187,7 @@ async def add_connectors(
     config.status, config.status_detail = "processing", None
     state.store.save(config)
     await _audit(request, "configuration.add_connectors", "success", session.username, configuration_id=config.id, tenant_id=config.tenant_id, connectors=list(added))
-    task = asyncio.create_task(state.processor.run_added(config.model_copy(deep=True), list(added)))
+    task = asyncio.create_task(state.processor.run_added(config.model_copy(deep=True), list(added), session.username))
     state.background_tasks.add(task)
     task.add_done_callback(state.background_tasks.discard)
     return config
@@ -208,7 +208,7 @@ async def refetch_connector(
     config.status, config.status_detail = "processing", None
     state.store.save(config)
     await _audit(request, "configuration.refetch_connector", "success", session.username, configuration_id=config.id, tenant_id=config.tenant_id, connector=source)
-    task = asyncio.create_task(state.processor.refetch(config.model_copy(deep=True), source))
+    task = asyncio.create_task(state.processor.refetch(config.model_copy(deep=True), source, session.username))
     state.background_tasks.add(task)
     task.add_done_callback(state.background_tasks.discard)
     return config

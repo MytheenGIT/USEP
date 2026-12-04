@@ -76,7 +76,7 @@ def require_host_key(known_hosts: str, host: str) -> None:
         if field.startswith("|1|") or host.lower() in (h.strip("[]").split("]:")[0].lower() for h in field.split(",")):
             return
     raise SshKeyError(
-        f"This server has no trusted host key for {host}. The operator must add it (USEP_INGESTION_SSH_KNOWN_HOSTS or _FILE); "
+        f"This server has no trusted host key for {host}. The operator must add it (INGESTION_SSH_KNOWN_HOSTS or _FILE); "
         "github.com and gitlab.com work without it"
     )
 

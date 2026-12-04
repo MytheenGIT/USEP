@@ -24,7 +24,7 @@ from usep.adapters.local_kek.key_store import LocalKeyEncryption
 from usep.adapters.s3.object_store import S3ObjectStore
 from usep.core.clock import SystemClock
 from usep.ingestion.cursor.manager import CursorManager
-from usep.ingestion.raw.sealed import open_sealed
+from usep.ingestion.raw.sealed import open_stored
 from usep.ingestion.raw.writer import RawPayloadWriter
 
 TENANT = uuid4()
@@ -53,7 +53,8 @@ class Stack:
         )
 
     def object_keys(self) -> list[str]:
-        return [o["Key"] for o in self.s3.list_objects_v2(Bucket="raw").get("Contents", []) if o["Key"].startswith("raw/")]
+        keys = [o["Key"] for o in self.s3.list_objects_v2(Bucket="raw").get("Contents", [])]
+        return [k for k in keys if k.startswith("raw_data/") and "/_index/" not in k]
 
 
 @pytest.fixture
@@ -73,19 +74,28 @@ def _doc(object_id="ABC-1", version="2026-01-01T00:00:00.000Z", **payload):
     return doc
 
 
-async def test_document_lands_encrypted_in_s3_and_can_be_read_back(make_stack) -> None:
+async def test_a_clean_document_lands_as_plain_json_in_s3(make_stack) -> None:
     stack = make_stack(FakeConnector(SourceType.JIRA, [_doc(summary="Checkout is slow")], scopes=[SCOPE]))
 
     result = await stack.service.sync_source("jira")
 
     assert result.status == SyncStatus.SUCCESS and result.documents_count == 1
     [key] = stack.object_keys()
-    assert key.startswith(f"raw/{TENANT}/jira/{scope_id(SCOPE)}/issue/ABC-1/") and key.endswith(".json")
+    assert key.startswith(f"raw_data/{TENANT}/none/") and key.endswith("/ABC-1.json")
     blob = await stack.store.get(key)
-    assert b"Checkout is slow" not in blob  # ciphertext only
+    assert json.loads(blob) == {"key": "ABC-1", "summary": "Checkout is slow"}  # plain, and the envelope is not stored
 
-    plain = await open_sealed(blob, key, TENANT, stack.keys)
-    assert json.loads(plain) == {"key": "ABC-1", "summary": "Checkout is slow"}  # the envelope is not stored
+
+async def test_a_document_with_a_secret_lands_encrypted_and_can_be_read_back(make_stack) -> None:
+    secret = "glpat-" + "a" * 20  # a GitLab token shape, which the sensitive scan flags
+    stack = make_stack(FakeConnector(SourceType.JIRA, [_doc(summary=f"deploy with {secret}")], scopes=[SCOPE]))
+
+    await stack.service.sync_source("jira")
+
+    [key] = stack.object_keys()
+    blob = await stack.store.get(key)
+    assert secret.encode() not in blob  # ciphertext only
+    assert json.loads(await open_stored(blob, key, TENANT, stack.keys))["summary"] == f"deploy with {secret}"
 
     assert await stack.cursors.get_cursor(f"jira:{SCOPE}:live") == "2026-01-01T00:00:00.000Z"
 
@@ -113,18 +123,18 @@ async def test_changed_document_gets_a_new_object_and_keeps_the_old_one(make_sta
     assert await stack.cursors.get_cursor(f"jira:{SCOPE}:live") == "2026-01-02T00:00:00.000Z"
 
 
-async def test_personal_data_is_quarantined_not_stored_or_reported(make_stack) -> None:
+async def test_personal_data_is_masked_before_it_is_stored(make_stack) -> None:
     doc = _doc(description="card on file 4111 1111 1111 1111")
     stack = make_stack(FakeConnector(SourceType.JIRA, [doc], scopes=[SCOPE]))
 
     result = await stack.service.sync_source("jira")
 
-    assert result.documents_count == 0 and result.errors == []
-    assert stack.object_keys() == []
+    assert result.documents_count == 1 and result.errors == []
+    [key] = stack.object_keys()
+    stored = await stack.store.get(key)
+    assert b"4111" not in stored and b"[REDACTED:CARD]" in stored
     async with stack.session_factory() as session:
-        row = (await session.scalars(select(QuarantineRow))).one()
-    assert (row.reason_code, row.object_id) == ("Q-PII", "ABC-1")
-    assert "4111" not in json.dumps(row.detector_counts)
+        assert (await session.scalars(select(QuarantineRow))).all() == []
     assert await stack.cursors.get_cursor(f"jira:{SCOPE}:live") == "2026-01-01T00:00:00.000Z"
 
 
@@ -191,7 +201,7 @@ async def test_read_raw_tool_decrypts_a_landed_object(make_stack) -> None:
 
     assert await read_raw_object(stack.store, stack.keys, TENANT, key) == {"key": "ABC-1", "summary": "visible in the demo"}
     with pytest.raises(LookupError):
-        await read_raw_object(stack.store, stack.keys, TENANT, "raw/nope")
+        await read_raw_object(stack.store, stack.keys, TENANT, "raw_data/nope")
 
 
 def test_scope_id_is_key_safe_and_stable() -> None:
@@ -227,9 +237,9 @@ async def test_objects_land_as_files_in_the_repo_folder_with_the_same_keys_as_s3
     result = await stack.service.sync_source("jira")
 
     assert result.status == SyncStatus.SUCCESS
-    [path] = [p for p in (tmp_path / "raw").rglob("*.json")]
+    [path] = [p for p in (tmp_path / "raw").rglob("*.json") if "_index" not in p.parts]  # the data file; its index marker is beside it
     key = path.relative_to(tmp_path / "raw").as_posix()
-    assert key.startswith(f"raw/{TENANT}/jira/") and key.endswith(".json")
-    assert b"in a file" not in path.read_bytes()  # encrypted on disk, exactly as it will be in S3
+    assert key.startswith(f"raw_data/{TENANT}/none/") and key.endswith(".json")
+    assert b"in a file" in path.read_bytes()  # a clean object is plain JSON on disk, as it is in S3
     assert await read_raw_object(stack.store, stack.keys, TENANT, key) == {"key": "ABC-1", "summary": "in a file"}
     assert stack.object_keys() == []  # nothing went to the (mocked) S3 bucket

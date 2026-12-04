@@ -124,3 +124,11 @@ def test_card_number_inside_a_string_value_is_still_found() -> None:
     from usep.sensitive.detector import payload_text
 
     assert detect(payload_text({"description": f"pay with {TEST_VISA_CARD}."})).counts == {"Q-PII": 1}
+
+
+def test_github_tokens_are_flagged_as_secrets() -> None:
+    from usep.sensitive.detector import detect
+
+    assert detect("token ghp_" + "a" * 36).matched
+    assert detect("token github_pat_" + "B" * 82).matched
+    assert not detect("no token in this text").matched

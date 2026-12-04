@@ -24,7 +24,7 @@ from sqlalchemy.exc import DBAPIError
 from usep.adapters.local_files.object_store import FileObjectStore
 from usep.adapters.local_kek.key_store import LocalKeyEncryption
 from usep.ingestion.ports.audit import AuditEvent
-from usep.ingestion.raw.sealed import open_sealed
+from usep.ingestion.raw.sealed import open_stored
 
 URL = os.environ.get("USEP_TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="needs USEP_TEST_DATABASE_URL (a real Postgres)")
@@ -89,17 +89,18 @@ async def test_several_processes_syncing_the_same_scope_at_once(engine, tmp_path
     sf = create_session_factory(engine)
     async with sf() as session:
         cursor = await session.scalar(select(CursorRow.cursor).where(CursorRow.tenant_id == tenant))
-    # one readable object per document, however many processes raced on the same keys
+    # every document is stored and readable. The index check is not atomic, so processes that race on the same
+    # object can each store a copy (each run has its own folder): at least one per document, never a missing one.
     store = FileObjectStore(tmp_path / "raw")
-    prefix = f"raw/{tenant}/jira/ENG/issue/"
-    stored = await store.list_keys(prefix)
-    object_ids = {key[len(prefix):].rsplit("/", 1)[0] for key in stored}
-    assert object_ids == {f"ENG-{i}" for i in range(docs)}
-    assert len(stored) == docs
+    prefix = f"raw_data/{tenant}/none/"
+    stored = [k for k in await store.list_keys(prefix) if "/_index/" not in k]
+    names = {key.rsplit("/", 1)[1].removesuffix(".json") for key in stored}
+    assert names == {f"ENG-{i}" for i in range(docs)}
+    assert len(stored) >= docs
     keys = LocalKeyEncryption(base64.b64decode(kek))
     for key in stored:
-        plain = await open_sealed(await store.get(key), key, tenant, keys)
-        assert json.loads(plain)["key"] == key[len(prefix):].rsplit("/", 1)[0]
+        plain = await open_stored(await store.get(key), key, tenant, keys)
+        assert json.loads(plain)["key"] == key.rsplit("/", 1)[1].removesuffix(".json")
     assert [f for f in (tmp_path / "raw").rglob(".part-*")] == []  # no half-written files left
     # every run has its own intact audit chain, and nothing failed
     for result in results:

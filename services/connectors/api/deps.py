@@ -46,11 +46,11 @@ def get_output_dir(request: Request) -> Path:
 
 
 def require_auth(request: Request) -> None:
-    """Require ``Authorization: Bearer <USEP_INGESTION_API_TOKEN>``.
+    """Require ``Authorization: Bearer <INGESTION_API_TOKEN>``.
 
     Fails closed: with no token configured every protected route answers 503
     until one is set, unless auth was switched off explicitly with
-    ``USEP_INGESTION_AUTH_DISABLED=true`` (local development only).
+    ``INGESTION_AUTH_DISABLED=true`` (local development only).
     """
     if getattr(request.app.state, "auth_disabled", False):
         return
