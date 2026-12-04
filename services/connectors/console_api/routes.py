@@ -10,7 +10,8 @@ import structlog
 from fastapi import APIRouter, Depends, Request, Response
 
 from usep.ingestion.ports.audit import AuditEvent
-from console_api.auth import Session, bearer_token, credentials_match, require_session
+from console_api.admin_account import check_admin_login
+from console_api.auth import Session, bearer_token, require_session
 from console_api.errors import ConsoleError
 from console_api.ids import utc_now_iso, uuid7
 from console_api.connectivity import check_connection
@@ -48,7 +49,7 @@ async def login(body: LoginBody, request: Request) -> SessionOut:
     state, settings = request.app.state, request.app.state.settings
     key = _client_key(request, body.username)
     state.throttle.check(key)
-    if not credentials_match(settings.admin_username, settings.admin_password, body.username, body.password):
+    if body.username != settings.admin_username or not await check_admin_login(state.session_factory, settings.tenant_id, body.username, body.password):
         state.throttle.fail(key)
         await _audit(request, "auth.login", "denied", body.username[:64])
         raise ConsoleError(401, "invalid_credentials", "Invalid username or password")
@@ -245,6 +246,20 @@ async def save_scheduler_settings(
     request.app.state.console_scheduler.apply(payload.enabled, cron)  # takes effect now, no restart
     await _audit(request, "settings.scheduler.save", "success", session.username, enabled=payload.enabled)
     return SchedulerSettings(enabled=payload.enabled, cron=cron)
+
+
+@router.get("/configurations/{config_id}/files/{blob_sha}")
+async def get_file(config_id: str, blob_sha: str, request: Request, session: Session = Depends(require_session)) -> dict:
+    """The whole text of one changed file, fetched when someone opens it in the graph (the graph itself holds only the diff)."""
+    config = _get_or_404(request, config_id)
+    try:
+        record = request.app.state.store.load_blob(config.id, blob_sha)
+    except KeyError:
+        record = None
+    if record is None:
+        raise ConsoleError(404, "not_found", "That file's text is not stored")
+    await _audit(request, "file.read", "success", session.username, configuration_id=config.id, blob_sha=blob_sha)
+    return record
 
 
 @router.get("/configurations/{config_id}/graph", response_model=Graph)

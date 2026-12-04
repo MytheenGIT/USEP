@@ -63,30 +63,18 @@ SPECS: dict[str, ConnectorSpec] = {
 
 
 def server_credentials(settings: Settings, source: str) -> Credentials | None:
-    """Credentials the operator configured on the server, if complete."""
-    if source == "ado" and settings.ado.pat:
-        return Credentials("", settings.ado.pat)
-    if source == "jira" and settings.jira.email and settings.jira.api_token:
-        return Credentials(settings.jira.email, settings.jira.api_token)
-    if source == "confluence" and settings.confluence.email and settings.confluence.api_token:
-        return Credentials(settings.confluence.email, settings.confluence.api_token)
-    if source == "gitlab" and settings.gitlab.private_token:
-        return Credentials("", settings.gitlab.private_token)
-    if source == "github" and settings.github.token:
-        return Credentials("", settings.github.token)
-    if source == "servicenow" and settings.servicenow.username and settings.servicenow.password:
-        return Credentials(settings.servicenow.username, settings.servicenow.password)
-    if source == "figma" and settings.figma.access_token:
-        return Credentials("", settings.figma.access_token)
+    """The server holds no connector credentials: every connection gives its own, typed in the console."""
     return None
 
 
+
+PUBLIC_BASE_URLS = {"github": "https://api.github.com", "gitlab": "https://gitlab.com"}  # the public hosts; others are given per connection
+
+
 def server_base_url(settings: Settings, source: str) -> str:
-    return {
-        "ado": settings.ado.base_url,
-        "jira": settings.jira.base_url, "confluence": settings.confluence.base_url, "gitlab": settings.gitlab.base_url,
-        "github": settings.github.base_url, "servicenow": settings.servicenow.base_url, "figma": settings.figma.base_url,
-    }[source]
+    """The public address of a source that has one. Everything else is typed in the console for each connection."""
+    return PUBLIC_BASE_URLS.get(source, "")
+
 
 
 def _jql_queries(entries: Any, key: str, errors: dict[str, str]) -> list[str]:

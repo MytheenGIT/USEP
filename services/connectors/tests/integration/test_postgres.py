@@ -92,7 +92,7 @@ async def test_several_processes_syncing_the_same_scope_at_once(engine, tmp_path
     # every document is stored and readable. The index check is not atomic, so processes that race on the same
     # object can each store a copy (each run has its own folder): at least one per document, never a missing one.
     store = FileObjectStore(tmp_path / "raw")
-    prefix = f"raw_data/{tenant}/none/"
+    prefix = f"raw_id/{tenant}/none/"
     stored = [k for k in await store.list_keys(prefix) if "/_index/" not in k]
     names = {key.rsplit("/", 1)[1].removesuffix(".json") for key in stored}
     assert names == {f"ENG-{i}" for i in range(docs)}

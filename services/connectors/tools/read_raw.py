@@ -1,7 +1,7 @@
 """Look at what has landed: list the raw objects of one source scope, or decrypt one and print it.
 
     python -m tools.read_raw <source> <scope_id>        # list the index markers of that scope
-    python -m tools.read_raw normalized                 # list the normalized output keys (normalized_data/)
+    python -m tools.read_raw normalized                 # list the normalized output keys (normalize_id/)
     python -m tools.read_raw <object_key>               # decrypt and print one (raw or normalized)
 
 Decrypting needs the key-encryption key, so it works only where the service itself runs.
@@ -33,7 +33,7 @@ async def _main(argv: list[str]) -> int:
             print(key)
         return 0
     if argv == ["normalized"]:
-        for key in await store.list_keys("normalized_data/"):
+        for key in await store.list_keys("normalize_id/"):
             print(key)
         return 0
     if len(argv) != 1:

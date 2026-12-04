@@ -50,7 +50,7 @@ def build_connector(
     runtime: ClientRuntime | None = None,
     auth_method: str = "token",
     encoded_query: str = "",
-    known_blobs: dict[str, dict[str, Any]] | None = None,
+    blob_cache: Any = None,
     on_progress: Callable[[str], None] | None = None,
 ) -> tuple[Any, BaseAPIClient]:
     """The connector and its client (the caller closes the client)."""
@@ -86,7 +86,7 @@ def build_connector(
             github, repositories=targets, page_size=settings.github.page_size, all_member_projects=all_member_projects,
             max_member_projects=settings.github.max_member_projects,
             snapshot_max_file_bytes=settings.github.snapshot_max_file_bytes if settings.github.snapshot_enabled else None,
-            known_blobs=known_blobs, on_progress=on_progress,
+            blob_cache=blob_cache, on_progress=on_progress,
         ), github
     if key == "servicenow":
         snow = ServiceNowClient(base_url=base_url, username=creds.email, password=creds.secret, runtime=runtime)

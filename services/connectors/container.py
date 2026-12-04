@@ -9,36 +9,24 @@ from __future__ import annotations
 
 import base64
 import binascii
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 from uuid import UUID
 
 import structlog
-from common.binary_store import LocalBinaryStore
 from common.client_base import ClientRuntime
 from common.event_publisher import LogEventPublisher
 from common.json_file_sink import JsonFileSink
 from common.observer import StructlogObserver
-from config import APP_VERSION, SOURCES, Settings, public_settings, source_problems
-from confluence.client import ConfluenceClient
-from confluence.connector import ConfluenceConnector
+from config import APP_VERSION, Settings, public_settings
 from db.base import create_engine, create_session_factory, create_tables
 from db.connector_registry import ConnectorRegistry
 from db.ports_sql import ConfigScopedCursorStore, SqlCursorStore, SqlQuarantine, SqlRunSnapshots
 from db.repository import SyncRunRepository
-from figma.client import FigmaClient
-from figma.connector import FigmaConnector
-from github.client import GitHubClient
-from github.connector import GitHubConnector
-from gitlab.client import GitLabClient
-from gitlab.connector import GitLabConnector
-from jira.client import JiraClient
-from jira.connector import JiraConnector, build_scopes
 from normalize_job import NormalizeJob
 from raw_store import make_audit_factory, make_object_store
 from scheduler import IngestionScheduler
-from servicenow.client import ServiceNowClient
-from servicenow.connector import ServiceNowConnector
 from sync_service import SyncService
 
 from usep.adapters.local_kek.key_store import LocalKeyEncryption
@@ -65,8 +53,6 @@ def _require_ingestion_settings(settings: Settings) -> None:
         required.append(("INGESTION_S3_BUCKET", settings.s3_bucket))
     missing = [name for name, value in required if not value]
     lines = [f"missing required setting(s): {', '.join(missing)}"] if missing else []
-    for source, found in source_problems(settings).items():
-        lines.append(f"{source} is selected but incomplete: " + "; ".join(found))
     if lines:
         raise ConfigError(" | ".join(lines))
 
@@ -111,117 +97,13 @@ class Container:
                 observer=observer,
             )
 
-        binary_store = LocalBinaryStore(f"{settings.output_dir}/binaries")
 
-        # Only the sources the admin selected are built; the others do not exist as far as the service is concerned.
+        # Connectors come only from the connections the admin makes in the console. The source settings in .env
+        # are not read, so nothing is started from them.
         connectors: dict[str, Any] = {}
         self._clients = []
         self._blocked: dict[str, str] = {}
-
-        if settings.ado.enabled:
-            cfg = settings.ado
-            client = AdoClient(
-                base_url=cfg.base_url, pat=cfg.pat,
-                runtime=runtime("ado", cfg.base_url, cfg.requests_per_second),
-            )
-            self._clients.append(client)
-            connectors["ado"] = AdoConnector(
-                client,
-                base_url=cfg.base_url,
-                project_names=cfg.project_names,
-            )
-        if settings.jira.enabled:
-            cfg = settings.jira
-            client = JiraClient(
-                base_url=cfg.base_url, email=cfg.email, api_token=cfg.api_token,
-                runtime=runtime("jira", cfg.base_url, cfg.requests_per_second),
-            )
-            self._clients.append(client)
-            connectors["jira"] = JiraConnector(
-                client,
-                base_url=cfg.base_url,
-                jql_queries=build_scopes(cfg.jql, cfg.jql_queries, cfg.project_keys),
-                page_size=cfg.page_size,
-                binary_store=binary_store,
-                download_attachments=cfg.download_attachments,
-                attachment_max_bytes=cfg.attachment_max_bytes,
-            )
-        if settings.gitlab.enabled:
-            cfg = settings.gitlab
-            client = GitLabClient(
-                base_url=cfg.base_url, private_token=cfg.private_token,
-                runtime=runtime("gitlab", cfg.base_url, cfg.requests_per_second),
-            )
-            self._clients.append(client)
-            connectors["gitlab"] = GitLabConnector(
-                client,
-                project_ids=cfg.project_ids,
-                page_size=cfg.page_size,
-                all_member_projects=cfg.all_member_projects,
-                max_member_projects=cfg.max_member_projects,
-                snapshot_max_file_bytes=cfg.snapshot_max_file_bytes if cfg.snapshot_enabled else None,
-            )
-        if settings.github.enabled:
-            cfg = settings.github
-            client = GitHubClient(
-                base_url=cfg.base_url, token=cfg.token, runtime=runtime("github", cfg.base_url, cfg.requests_per_second)
-            )
-            self._clients.append(client)
-            connectors["github"] = GitHubConnector(
-                client,
-                repositories=cfg.repositories,
-                page_size=cfg.page_size,
-                all_member_projects=cfg.all_member_projects,
-                max_member_projects=cfg.max_member_projects,
-                snapshot_max_file_bytes=cfg.snapshot_max_file_bytes if cfg.snapshot_enabled else None,
-            )
-        if settings.servicenow.enabled:
-            cfg = settings.servicenow
-            client = ServiceNowClient(
-                base_url=cfg.base_url, username=cfg.username, password=cfg.password,
-                runtime=runtime("servicenow", cfg.base_url, cfg.requests_per_second),
-            )
-            self._clients.append(client)
-            connectors["servicenow"] = ServiceNowConnector(client, tables=cfg.tables, encoded_query=cfg.query, page_size=cfg.page_size)
-        if settings.confluence.enabled:
-            cfg = settings.confluence
-            client = ConfluenceClient(
-                base_url=cfg.base_url, email=cfg.email, api_token=cfg.api_token,
-                runtime=runtime("confluence", cfg.base_url, cfg.requests_per_second),
-            )
-            self._clients.append(client)
-            connectors["confluence"] = ConfluenceConnector(
-                client,
-                base_url=cfg.base_url,
-                space_keys=cfg.space_keys,
-                page_size=cfg.page_size,
-                fetch_version_history=cfg.fetch_version_history,
-                version_history_limit=cfg.version_history_limit,
-            )
-        if settings.figma.enabled:
-            cfg = settings.figma
-            if not cfg.dpia_approved:
-                # ADR-025 / O-05: selected, but no live Figma data until the DPIA is recorded as approved.
-                self._blocked["figma"] = "waiting for the DPIA sign-off (set INGESTION_FIGMA_DPIA_APPROVED=true)"
-                logger.warning("figma.blocked_dpia_not_approved")
-            else:
-                client = FigmaClient(
-                    base_url=cfg.base_url, access_token=cfg.access_token,
-                    runtime=runtime("figma", cfg.base_url, cfg.requests_per_second),
-                )
-                self._clients.append(client)
-                connectors["figma"] = FigmaConnector(
-                    client,
-                    file_keys=cfg.file_keys,
-                    export_format=cfg.export_format,
-                    binary_store=binary_store,
-                    download_exports=cfg.download_exports,
-                    export_max_bytes=cfg.export_max_bytes,
-                )
-        for name in SOURCES:
-            if getattr(settings, name).filled_but_not_selected():
-                logger.warning("source.filled_but_not_selected", source=name, hint=f"set INGESTION_{name.upper()}_ENABLED=true to read it")
-        logger.info("sources.enabled", sources=sorted(connectors) or "none")
+        logger.info("sources.enabled", sources="console connections only")
 
         quarantine = SqlQuarantine(session_factory)
         object_store = make_object_store(settings)
@@ -265,7 +147,8 @@ class Container:
                 },
             )
 
-        self._normalizer = NormalizeJob(self.connector_registry, object_store, key_store, tenant_id)
+        readable = Path(settings.output_dir) / "normalized" if settings.json_sink_enabled else None
+        self._normalizer = NormalizeJob(self.connector_registry, object_store, key_store, tenant_id, readable_dir=readable)
         self.sync_service = SyncService(
             connectors=connectors,
             cursor_manager=CursorManager(
@@ -325,43 +208,6 @@ class Container:
             normalizer=self._normalizer,
         )
 
-    async def register_server_connectors(self) -> None:
-        """The sources set up on the server itself (read by POST /sync and by the scheduler) get a connector row and
-        a configuration row each, so every one of their runs is a connector_activity row, with its schedule and
-        audit_log rows, the same as a console run. Never stops the service: a source that cannot be registered is
-        logged and its runs go unrecorded in the new tables."""
-        from console_api.validation import (  # here: console_api imports this module
-            server_base_url,
-            server_credentials,
-        )
-
-        connector_ids: dict[str, UUID] = {}
-        configuration_ids: dict[str, UUID] = {}
-        user_row_id = None
-        for source in self.sync_service.available_sources:
-            try:
-                creds = server_credentials(self.settings, source)
-                token = (creds.secret or creds.ssh_key) if creds else ""
-                scopes = self.sync_service.scopes(source)
-                connector_id = await self.connector_registry.get_or_create_connector(
-                    tenant_id=self._tenant_id, connector_type=source, url=server_base_url(self.settings, source),
-                    project_id=scopes[0] if len(scopes) == 1 else None, query=None,
-                    user_email=(creds.email if creds else None) or None, repo_list=scopes,
-                    encrypted_password=await self.encrypt_connector_token(token) if token else None,
-                )
-                if connector_id is None:  # the registry is off (not Postgres)
-                    return
-                user_row_id = user_row_id or await self.connector_registry.get_or_create_user(self._tenant_id, "server")
-                configuration_id = await self.connector_registry.record_configuration(
-                    connector_id, user_row_id, {"targets": scopes, "credentials": "server"}
-                )
-                connector_ids[source] = connector_id
-                if configuration_id is not None:
-                    configuration_ids[source] = configuration_id
-            except Exception as exc:  # noqa: BLE001 -- bookkeeping only
-                logger.warning("connector_registry.server_source_failed", source=source, error=type(exc).__name__)
-        self.sync_service.set_registry_ids(connector_ids, configuration_ids)
-
     async def encrypt_connector_token(self, token: str) -> str:
         """``connector.connector_password``: the same AES-GCM wrap the raw data keys use, under the tenant's own
         KEK, never the token in plain text. ``"<kek_id>:<base64 of nonce+ciphertext>"``."""
@@ -371,18 +217,22 @@ class Container:
         return f"{kek_id}:{base64.b64encode(wrapped).decode('ascii')}"
 
     def source_overview(self) -> list[dict[str, Any]]:
-        """For every source: whether the admin selected it, whether it is running, its scopes, and why it is not."""
-        running = self.sync_service.available_sources
-        return [
-            {
-                "source": name,
-                "enabled": getattr(self.settings, name).enabled,
-                "running": name in running,
-                "scopes": self.sync_service.scopes(name) if name in running else [],
-                "blocked_reason": self._blocked.get(name),
-            }
-            for name in SOURCES
-        ]
+        """The sources the server reads on its own. None: connections are made in the console, not in .env."""
+        return []
+
+    async def prepare_object_folders(self) -> None:
+        """Creates the empty folders the data goes into, so they show before the first sync: raw_id/<tenant>/ and
+        normalize_id/<tenant>/. In S3 a folder is a zero-byte object whose name ends with '/'; locally it is a directory."""
+        tenant = str(self.settings.tenant_id)
+        folders = (f"raw_id/{tenant}/", f"normalize_id/{tenant}/")
+        if self.settings.raw_store == "s3":
+            for folder in folders:
+                await self._object_store.put(folder, b"")
+        else:
+            root = Path(self.settings.raw_store_dir or f"{self.settings.output_dir}/raw")
+            for folder in folders:
+                (root / folder).mkdir(parents=True, exist_ok=True)
+        logger.info("raw_store.folders_ready", folders=list(folders))
 
     async def check_object_store(self) -> None:
         """Raise if the raw store cannot be used; log what write-once protection it lacks."""

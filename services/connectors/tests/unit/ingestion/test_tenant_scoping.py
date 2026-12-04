@@ -10,7 +10,7 @@ from __future__ import annotations
 import inspect
 from uuid import uuid4
 
-from usep.ingestion.domain.raw_object import index_key, raw_data_key
+from usep.ingestion.domain.raw_object import index_key, raw_key
 from usep.ingestion.ports.quarantine import QuarantinePort, WorkItemPort
 from usep.ingestion.raw.writer import RawPayloadWriter
 from usep.ingestion.runtime.rate_limiter import RateLimitKey
@@ -34,4 +34,4 @@ def test_tenant_required_on_every_key() -> None:
     # Object key: tenant_id is embedded in the key string itself.
     tenant_id = uuid4()
     assert str(tenant_id) in index_key(tenant_id, "jira", "PROJ", "issue", "PROJ-1", "deadbeef")
-    assert str(tenant_id) in raw_data_key(tenant_id, "c1", "a1", "18f3a2b4c10", "PROJ-1")
+    assert str(tenant_id) in raw_key(tenant_id, "c1", "a1", "PROJ-1")

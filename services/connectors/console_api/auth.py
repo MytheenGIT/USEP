@@ -79,15 +79,6 @@ class LoginThrottle:
         self._failures.pop(key, None)
 
 
-def credentials_match(expected_user: str, expected_password: str, user: str, password: str) -> bool:
-    """Constant-time comparison; refuses when no credentials are configured."""
-    if not expected_user or not expected_password:
-        return False
-    user_ok = hmac.compare_digest(expected_user.encode(), user.encode())
-    pass_ok = hmac.compare_digest(expected_password.encode(), password.encode())
-    return user_ok and pass_ok
-
-
 def bearer_token(request: Request) -> str | None:
     header = request.headers.get("authorization", "")
     scheme, _, token = header.partition(" ")

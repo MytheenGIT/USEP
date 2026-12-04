@@ -86,6 +86,11 @@ function demoGraph(c: Configuration): GraphDto {
     change("chg-gh-118", "github", "PR 118 Refund endpoint", "open");
     e("chg-gh-112", "modifies", "svc-notify", 1, "github"); e("chg-gh-118", "modifies", "svc-billing", 1, "github");
     if (has.jira) { e("chg-gh-112", "implements", "req-18", 1, "github"); e("chg-gh-118", "implements", "req-23", 1, "github"); }
+    // one changed file, as the real graph has it: the diff in the node, the whole text fetched on request
+    n("chg-gh-118#file:billing/refund.py", "CodeFile", "billing/refund.py", { labels: ["added"], source_system: "github", properties: {
+      patch: "@@ -0,0 +1,4 @@\n+def refund(order_id):\n+    return {\"order\": order_id, \"status\": \"refunded\"}\n",
+      blob_sha: "demo0001", has_content: true, content_chars: 96, additions: 3, deletions: 0 } });
+    e("chg-gh-118", "changes", "chg-gh-118#file:billing/refund.py", 1, "github");
   }
 
   // ServiceNow: operations records
@@ -317,6 +322,10 @@ export const mockApi: Api = {
     const c = configs.find((x) => x.id === id);
     if (!c) throw new ApiError(404, "Configuration not found");
     return { ...c, sources: c.sources ? [...c.sources] : [] };
+  },
+  async getFile(token) {
+    auth(token);
+    return { content: `def refund(order_id):\n    return {"order": order_id, "status": "refunded"}\n` };
   },
   async getGraph(token, id) {
     auth(token);

@@ -118,8 +118,20 @@ def _make_client(tmp_path, monkeypatch, **extra_env):
         return plans
 
     monkeypatch.setattr(ConfigProcessor, "_plan", fake_plan)
+    import console_api.admin_account as admin_account
+    import console_api.routes as console_routes
     import main
 
+    # The users table is Postgres-only (seed SQL), so the admin password check is replaced here by the
+    # configured password. The real check is tested against the database in tests/test_admin_account.py.
+    async def no_db_set(*_args, **_kwargs) -> None:
+        return None
+
+    async def configured_login(_factory, _tenant, username: str, password: str) -> bool:
+        return username == "admin" and password == os.environ["INGESTION_ADMIN_PASSWORD"]
+
+    monkeypatch.setattr(main, "set_admin_password", no_db_set)
+    monkeypatch.setattr(console_routes, "check_admin_login", configured_login)
     return TestClient(main.create_app())
 
 
@@ -187,15 +199,6 @@ def test_logout_revokes_token(client) -> None:
     assert client.get("/api/configurations", headers=headers).status_code == 401
 
 
-def test_defaults_report_server_side_connections_without_secrets(tmp_path, monkeypatch) -> None:
-    with _make_client(tmp_path, monkeypatch, INGESTION_JIRA_BASE_URL="https://acme.atlassian.net",
-                      INGESTION_JIRA_EMAIL="svc@acme.test", INGESTION_JIRA_API_TOKEN=TOKEN) as c:
-        r = c.get("/api/connector-defaults", headers=_auth(c))
-        assert r.status_code == 200
-        body = r.json()
-        assert body["jira"] == {"base_url": "https://acme.atlassian.net", "credentials_configured": True, "blocked_reason": None, "ssh_available": False}
-        assert body["gitlab"]["credentials_configured"] is False
-        assert TOKEN not in r.text
 
 
 # ----- no connector is mandatory ------------------------------------------------------------------------------

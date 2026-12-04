@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from uuid import uuid4
 
-from usep.ingestion.domain.raw_object import canonicalize, content_hash, index_key, raw_data_key
+from usep.ingestion.domain.raw_object import canonicalize, content_hash, index_key, raw_key
 
 TENANT = uuid4()
 
@@ -33,7 +33,7 @@ def test_index_key_keeps_a_scope_or_id_with_slashes_in_one_segment() -> None:
     assert "acme%2Fcheckout" in index_key(TENANT, "gitlab", "acme/checkout", "mr", "7", "h")
 
 
-def test_raw_data_key_is_one_folder_per_connector_activity_and_run() -> None:
-    key = raw_data_key(TENANT, "c1", "a1", "18f3a2b4c10", "PROJ-1")
-    assert key == f"raw_data/{TENANT}/c1/a1/18f3a2b4c10/PROJ-1.json"
-    assert raw_data_key(TENANT, "c1", "a1", "18f3a2b4c10", "a/b") == f"raw_data/{TENANT}/c1/a1/18f3a2b4c10/a%2Fb.json"
+def test_raw_key_is_one_folder_per_connector_and_activity() -> None:
+    key = raw_key(TENANT, "c1", "a1", "PROJ-1")
+    assert key == f"raw_id/{TENANT}/c1/a1/PROJ-1.json"
+    assert raw_key(TENANT, "c1", "a1", "a/b") == f"raw_id/{TENANT}/c1/a1/a%2Fb.json"

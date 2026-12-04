@@ -32,11 +32,8 @@ def index_key(
     )
 
 
-def raw_data_key(tenant_id: UUID, connector_id: object, activity_id: object, run_stamp: str, object_id: str) -> str:
-    """`raw_data/{tenant_id}/{connector_id}/{activity_id}/{run_stamp}/{object_id}.json`.
-
-    One folder per connector, per sync run (``run_stamp`` is the run's start time in hex milliseconds, 12 digits, so
-    folders sort by time). ``connector_id`` is ``none`` outside the console. The object id is percent-encoded, so a
-    source id holding ``/`` stays one file name.
-    """
-    return f"raw_data/{tenant_id}/{connector_id}/{activity_id}/{run_stamp}/{quote(object_id, safe='')}.json"
+def raw_key(tenant_id: UUID, connector_id: object, activity_id: object, object_id: str) -> str:
+    """`raw_id/{tenant_id}/{connector_id}/{activity_id}/{object_id}.json`: one folder per connector and activity (the
+    activity is one sync run). ``connector_id`` is ``none`` outside the console. The object id is percent-encoded, so
+    a source id holding ``/`` stays one file name."""
+    return f"raw_id/{tenant_id}/{connector_id}/{activity_id}/{quote(object_id, safe='')}.json"

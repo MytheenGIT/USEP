@@ -237,6 +237,20 @@ async def test_a_pull_request_file_carries_its_whole_text_and_says_why_it_has_no
     assert out["huge.py"]["content_skipped"].startswith("HTTPStatusError")
 
 
+
+class _Cache:
+    """A blob cache kept in a dict, as the console's on-disk one behaves."""
+
+    def __init__(self, items: dict | None = None) -> None:
+        self.items = dict(items or {})
+
+    def get(self, blob_sha):
+        return self.items.get(blob_sha)
+
+    def put(self, blob_sha, record):
+        self.items[blob_sha] = record
+
+
 async def test_a_blob_read_once_is_not_asked_for_again() -> None:
     import httpx
     from github.client import GitHubClient
@@ -249,15 +263,39 @@ async def test_a_blob_read_once_is_not_asked_for_again() -> None:
         return httpx.Response(200, json={"content": base64.b64encode(b"x = 1\n").decode(), "encoding": "base64"})
 
     client = GitHubClient("https://api.github.test", "tok", transport=httpx.MockTransport(handler))
-    connector = GitHubConnector(client, repositories=["o/r"])
     file = {"filename": "a.py", "status": "added", "patch": "", "sha": "b-a"}
 
+    cache = _Cache()
+    connector = GitHubConnector(client, repositories=["o/r"], blob_cache=cache)
     first = await connector._one_file_content("o/r", file)
     second = await connector._one_file_content("o/r", file)
-
     assert first["content"] == second["content"] == "x = 1\n"
-    assert calls == ["b-a"]  # the second file with this blob id came from memory
+    assert calls == ["b-a"]  # the second file with this blob id came from the cache
 
-    cached = GitHubConnector(client, repositories=["o/r"], known_blobs={"b-a": {"content": "old", "content_skipped": None}})
-    assert (await cached._one_file_content("o/r", file))["content"] == "old"
-    assert calls == ["b-a"]  # an earlier configuration read supplied it: no call at all
+    later = GitHubConnector(client, repositories=["o/r"], blob_cache=_Cache({"b-a": {"content": "old"}}))
+    assert (await later._one_file_content("o/r", file))["content"] == "old"
+    assert calls == ["b-a"]  # an earlier read supplied it: no call at all
+
+
+async def test_a_failed_read_is_not_kept_so_a_later_run_retries_it() -> None:
+    import httpx
+    from github.client import GitHubClient
+    from github.connector import GitHubConnector
+
+    answers = [httpx.Response(403, json={"message": "busy"}), httpx.Response(200, json={"content": base64.b64encode(b"ok\n").decode(), "encoding": "base64"})]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return answers.pop(0)
+
+    client = GitHubClient("https://api.github.test", "tok", transport=httpx.MockTransport(handler))
+    cache = _Cache()
+    connector = GitHubConnector(client, repositories=["o/r"], blob_cache=cache)
+    file = {"filename": "a.py", "status": "added", "patch": "", "sha": "b-x"}
+
+    failed = await connector._one_file_content("o/r", file)
+    assert failed["content_skipped"].startswith("HTTPStatusError")
+    assert cache.items == {}  # the failure is not saved
+
+    retried = await connector._one_file_content("o/r", file)
+    assert retried["content"] == "ok\n"
+    assert cache.items == {"b-x": {"content": "ok\n"}}

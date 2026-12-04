@@ -46,6 +46,7 @@ export const httpApi: Api = {
   getSchedulerSettings: (t) => call("GET", "/settings/scheduler", t),
   saveSchedulerSettings: (t, settings) => call("PUT", "/settings/scheduler", t, settings),
   getGraph: (t, id) => call("GET", `/configurations/${encodeURIComponent(id)}/graph`, t),
+  getFile: (t, id, sha) => call("GET", `/configurations/${encodeURIComponent(id)}/files/${encodeURIComponent(sha)}`, t),
   listConnectorRows: (t) => call("GET", "/data/connectors", t),
   listActivities: (t) => call("GET", "/data/activities", t),
   listAudit: (t) => call("GET", "/data/audit", t),

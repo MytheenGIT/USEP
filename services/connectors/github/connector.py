@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Protocol
 
 import structlog
 from common.client_base import error_detail
@@ -25,6 +25,25 @@ from github.models import GitHubComment, GitHubCommit, GitHubDocument, GitHubFil
 logger = structlog.get_logger(__name__)
 
 _BLOB_BATCH = 16  # blob requests in flight at once for a snapshot
+
+
+class BlobCache(Protocol):
+    """File text by blob id. The console keeps it on disk per configuration; a run without one keeps it in memory."""
+
+    def get(self, blob_sha: str) -> dict[str, Any] | None: ...
+
+    def put(self, blob_sha: str, record: dict[str, Any]) -> None: ...
+
+
+class _MemoryBlobs:
+    def __init__(self) -> None:
+        self._items: dict[str, dict[str, Any]] = {}
+
+    def get(self, blob_sha: str) -> dict[str, Any] | None:
+        return self._items.get(blob_sha)
+
+    def put(self, blob_sha: str, record: dict[str, Any]) -> None:
+        self._items[blob_sha] = record
 
 
 def repo_from_scope(scope: str) -> str:
@@ -45,11 +64,11 @@ class GitHubConnector:
         all_member_projects: bool = False,
         max_member_projects: int = 500,
         snapshot_max_file_bytes: int | None = None,
-        known_blobs: dict[str, dict[str, Any]] | None = None,  # blob id -> {"content"|"content_skipped"}, already read
+        blob_cache: BlobCache | None = None,
         on_progress: Callable[[str], None] | None = None,
     ) -> None:
         self._client = client
-        self._blobs = dict(known_blobs or {})
+        self._blobs: BlobCache = blob_cache if blob_cache is not None else _MemoryBlobs()
         self._on_progress = on_progress
         self._snapshot_max_file_bytes = snapshot_max_file_bytes  # None: no snapshot
         self._explicit = list(dict.fromkeys(repo_from_scope(r) for r in repositories if str(r).strip()))
@@ -188,14 +207,14 @@ class GitHubConnector:
         if file.get("status") == "removed" or not file.get("sha"):
             return {**file, "content_skipped": "removed"}
         known = self._blobs.get(file["sha"])
-        if known is not None:  # the same blob was read before (this run or an earlier one): no call to GitHub
+        if known is not None:  # read before (this run or an earlier one): no call to GitHub
             return {**file, **known}
         try:
             item = classify(file["filename"], await self._client.get_blob(full_name, file["sha"]))
-        except Exception as exc:  # noqa: BLE001 -- one file GitHub refuses must not fail the pull request; not cached, a retry may work
-            return {**file, "content_skipped": f"{type(exc).__name__}: {error_detail(exc)}"}
+        except Exception as exc:  # noqa: BLE001 -- one file GitHub refuses must not fail the pull request
+            return {**file, "content_skipped": f"{type(exc).__name__}: {error_detail(exc)}"}  # never cached: a retry may work
         found = {"content_skipped": item.reason} if isinstance(item, SnapshotSkip) else {"content": item.text}
-        self._blobs[file["sha"]] = found
+        self._blobs.put(file["sha"], found)
         return {**file, **found}
 
     async def _fetch_pr(self, scope: str, repo: dict[str, Any], pr: dict[str, Any]) -> GitHubDocument:

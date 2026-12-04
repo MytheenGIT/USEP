@@ -24,7 +24,7 @@ import structlog
 
 from usep.core.clock import Clock
 from usep.ingestion.domain.events import QuarantineRecord, RawObjectPublished
-from usep.ingestion.domain.raw_object import canonicalize, content_hash, index_key, raw_data_key
+from usep.ingestion.domain.raw_object import canonicalize, content_hash, index_key, raw_key
 from usep.ingestion.normalize.redact import mask_payload
 from usep.ingestion.ports.audit import AuditEvent, AuditPort
 from usep.ingestion.ports.event_bus import EventPublisherPort
@@ -107,11 +107,10 @@ class RawPayloadWriter:
         self._tenant_id = tenant_id
         self._connector_activity_id = connector_activity_id
         self._detect = detector
-        # Data goes to raw_data/<tenant>/<connector>/<activity>/<run stamp>/<object id>.json. The connector is "none"
-        # outside the console (no connector row), and the activity falls back to this run's own id.
+        # Data goes to raw_id/<tenant>/<connector>/<activity>/<object id>.json. The connector is "none" outside the
+        # console (no connector row), and the activity falls back to this run's own id.
         self._connector_row_id = connector_row_id
         self._activity_row_id = activity_row_id
-        self._stamp = f"{int(clock.now().timestamp() * 1000):012x}"  # run start, hex milliseconds: sorts by time
         self._keys_this_run: set[str] = set()
         # shortcut: a per-run total for connector_activity_size/hash_key (db/connector_registry.py), not a
         # per-object breakdown; upgrade when that table needs the real figures.
@@ -307,9 +306,8 @@ class RawPayloadWriter:
     def _new_data_key(self, object_id: str) -> str:
         """This run's key for an object. Two objects of one run that map to the same name get -2, -3 ... so neither
         overwrites the other."""
-        base = raw_data_key(
-            self._tenant_id, self._connector_row_id or "none", self._activity_row_id or self._connector_activity_id,
-            self._stamp, object_id,
+        base = raw_key(
+            self._tenant_id, self._connector_row_id or "none", self._activity_row_id or self._connector_activity_id, object_id,
         )
         key, n = base, 1
         while key in self._keys_this_run:

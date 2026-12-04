@@ -97,12 +97,13 @@ def _file_changes(doc: Any) -> list[dict[str, Any]]:
     if doc.source.value == "github":
         return [
             {"path": f.filename, "status": f.status, "additions": f.additions, "deletions": f.deletions,
-             "patch": f.patch, "content": f.content, "content_skipped": f.content_skipped}
+             "patch": f.patch, "blob_sha": f.blob_sha, "has_content": f.content is not None,
+             "content_chars": len(f.content) if f.content is not None else None, "content_skipped": f.content_skipped}
             for f in getattr(doc, "files", [])
         ]
     return [
         {"path": d.new_path, "status": "deleted" if d.deleted_file else "added" if d.new_file else "renamed" if d.renamed_file else "modified",
-         "additions": None, "deletions": None, "patch": d.diff, "content": None, "content_skipped": "not fetched for GitLab yet"}
+         "additions": None, "deletions": None, "patch": d.diff, "has_content": False, "content_skipped": "not fetched for GitLab yet"}
         for d in getattr(doc, "diffs", [])
     ]
 

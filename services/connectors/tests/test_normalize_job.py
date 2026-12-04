@@ -69,11 +69,11 @@ def _job(store: FakeStore, registry: FakeRegistry) -> NormalizeJob:
 @pytest.mark.asyncio
 async def test_run_writes_masked_labelled_files_and_one_hash_for_the_run() -> None:
     store, registry = FakeStore(), FakeRegistry()
-    store.add_raw("raw_data/t/c/a/000000000001/ENG-1.json", {"summary": f"deploy with {TOKEN}", "assignee": "Ana Rao"})
-    await _job(store, registry).run(3, "jira", [("raw_data/t/c/a/000000000001/ENG-1.json", {"visibility": "private"})])
+    store.add_raw("raw_id/t/c/a/ENG-1.json", {"summary": f"deploy with {TOKEN}", "assignee": "Ana Rao"})
+    await _job(store, registry).run(3, "jira", [("raw_id/t/c/a/ENG-1.json", {"visibility": "private"})])
 
-    (out_key,) = [k for k in store.objects if k.startswith("normalized_data/7/")]
-    assert re.fullmatch(r"normalized_data/7/[0-9a-f]{12}/ENG-1\.json", out_key)  # run folder = hex epoch ms
+    (out_key,) = [k for k in store.objects if k.startswith(f"normalize_id/{TENANT}/7/")]
+    assert out_key == f"normalize_id/{TENANT}/7/ENG-1.json"
     doc = json.loads(store.objects[out_key])  # plain JSON, readable without the key
     assert doc["label"] == "RESTRICTED"
     assert doc["masked"] == {"GITLAB_PAT": 1}
@@ -88,20 +88,20 @@ async def test_run_writes_masked_labelled_files_and_one_hash_for_the_run() -> No
 @pytest.mark.asyncio
 async def test_one_missing_object_is_reported_and_the_rest_still_normalize() -> None:
     store, registry = FakeStore(), FakeRegistry()
-    store.add_raw("raw_data/t/c/a/000000000001/1.json", {"title": "ok"})
-    await _job(store, registry).run(3, "jira", [("raw_data/t/c/a/000000000001/gone.json", {}), ("raw_data/t/c/a/000000000001/1.json", {})])
+    store.add_raw("raw_id/t/c/a/1.json", {"title": "ok"})
+    await _job(store, registry).run(3, "jira", [("raw_id/t/c/a/gone.json", {}), ("raw_id/t/c/a/1.json", {})])
 
     (finished,) = registry.finished
     assert finished["status"] == "SUCCESS"
-    assert "raw_data/t/c/a/000000000001/gone.json: LookupError" in finished["details"]
-    (written,) = [k for k in store.objects if k.startswith("normalized_data/")]  # only the good object was written
+    assert "raw_id/t/c/a/gone.json: LookupError" in finished["details"]
+    (written,) = [k for k in store.objects if k.startswith("normalize_id/")]  # only the good object was written
     assert json.loads(store.objects[written])["payload"] == {"title": "ok"}
 
 
 @pytest.mark.asyncio
 async def test_every_object_failing_marks_the_run_failed() -> None:
     registry = FakeRegistry()
-    await _job(FakeStore(), registry).run(3, "jira", [("raw_data/t/c/a/000000000001/gone.json", {})])
+    await _job(FakeStore(), registry).run(3, "jira", [("raw_id/t/c/a/gone.json", {})])
     assert registry.finished[0]["status"] == "FAILED"
 
 
@@ -115,9 +115,9 @@ async def test_empty_run_writes_no_normalize_row() -> None:
 @pytest.mark.asyncio
 async def test_the_same_content_under_two_scopes_keeps_two_normalized_files() -> None:
     store, registry = FakeStore(), FakeRegistry()
-    store.add_raw("raw_data/t/c/a/000000000001/7.json", {"title": "same"})
-    store.add_raw("raw_data/t/c/a/000000000001/7-2.json", {"title": "same"})
-    await _job(store, registry).run(3, "gitlab", [("raw_data/t/c/a/000000000001/7.json", {}), ("raw_data/t/c/a/000000000001/7-2.json", {})])
+    store.add_raw("raw_id/t/c/a/7.json", {"title": "same"})
+    store.add_raw("raw_id/t/c/a/7-2.json", {"title": "same"})
+    await _job(store, registry).run(3, "gitlab", [("raw_id/t/c/a/7.json", {}), ("raw_id/t/c/a/7-2.json", {})])
 
-    normalized = [k for k in store.objects if k.startswith("normalized_data/")]
+    normalized = [k for k in store.objects if k.startswith("normalize_id/")]
     assert len(normalized) == 2

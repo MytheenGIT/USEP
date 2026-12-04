@@ -54,7 +54,7 @@ class Stack:
 
     def object_keys(self) -> list[str]:
         keys = [o["Key"] for o in self.s3.list_objects_v2(Bucket="raw").get("Contents", [])]
-        return [k for k in keys if k.startswith("raw_data/") and "/_index/" not in k]
+        return [k for k in keys if k.startswith("raw_id/") and "/_index/" not in k]
 
 
 @pytest.fixture
@@ -81,7 +81,7 @@ async def test_a_clean_document_lands_as_plain_json_in_s3(make_stack) -> None:
 
     assert result.status == SyncStatus.SUCCESS and result.documents_count == 1
     [key] = stack.object_keys()
-    assert key.startswith(f"raw_data/{TENANT}/none/") and key.endswith("/ABC-1.json")
+    assert key.startswith(f"raw_id/{TENANT}/none/") and key.endswith("/ABC-1.json")
     blob = await stack.store.get(key)
     assert json.loads(blob) == {"key": "ABC-1", "summary": "Checkout is slow"}  # plain, and the envelope is not stored
 
@@ -201,7 +201,7 @@ async def test_read_raw_tool_decrypts_a_landed_object(make_stack) -> None:
 
     assert await read_raw_object(stack.store, stack.keys, TENANT, key) == {"key": "ABC-1", "summary": "visible in the demo"}
     with pytest.raises(LookupError):
-        await read_raw_object(stack.store, stack.keys, TENANT, "raw_data/nope")
+        await read_raw_object(stack.store, stack.keys, TENANT, "raw_id/nope")
 
 
 def test_scope_id_is_key_safe_and_stable() -> None:
@@ -239,7 +239,7 @@ async def test_objects_land_as_files_in_the_repo_folder_with_the_same_keys_as_s3
     assert result.status == SyncStatus.SUCCESS
     [path] = [p for p in (tmp_path / "raw").rglob("*.json") if "_index" not in p.parts]  # the data file; its index marker is beside it
     key = path.relative_to(tmp_path / "raw").as_posix()
-    assert key.startswith(f"raw_data/{TENANT}/none/") and key.endswith(".json")
+    assert key.startswith(f"raw_id/{TENANT}/none/") and key.endswith(".json")
     assert b"in a file" in path.read_bytes()  # a clean object is plain JSON on disk, as it is in S3
     assert await read_raw_object(stack.store, stack.keys, TENANT, key) == {"key": "ABC-1", "summary": "in a file"}
     assert stack.object_keys() == []  # nothing went to the (mocked) S3 bucket

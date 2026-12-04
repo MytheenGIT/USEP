@@ -11,6 +11,7 @@ selected one was read. Typed credentials are held in memory only and dropped whe
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from uuid import UUID
@@ -36,6 +37,20 @@ from sync_service import SyncService
 from usep.ingestion.ports.audit import AuditEvent, AuditPort
 
 logger = structlog.get_logger(__name__)
+
+
+class _ConfigBlobs:
+    """One configuration's saved file texts, read and written one blob at a time (see ConfigurationStore.save_blob)."""
+
+    def __init__(self, store: ConfigurationStore, config_id: str) -> None:
+        self._store = store
+        self._config_id = config_id
+
+    def get(self, blob_sha: str) -> dict[str, Any] | None:
+        return self._store.load_blob(self._config_id, blob_sha)
+
+    def put(self, blob_sha: str, record: dict[str, Any]) -> None:
+        self._store.save_blob(self._config_id, blob_sha, record)
 
 
 @dataclass
@@ -74,20 +89,17 @@ class ConfigProcessor:
         self._registry = registry
         self._encrypt_token = encrypt_token
 
-    def _known_blobs(self, config_id: str) -> dict[str, dict[str, Any]]:
-        """Files of this configuration's earlier reads, by blob id, so a refetch does not ask GitHub for them again."""
-        known: dict[str, dict[str, Any]] = {}
-        for doc in self._store.load_documents(config_id, "github") or []:
-            for f in getattr(doc, "files", []):
-                if f.blob_sha and (f.content is not None or f.content_skipped):
-                    known[f.blob_sha] = {"content": f.content, "content_skipped": f.content_skipped}
-        return known
-
     def _progress_for(self, config: Configuration, key: str) -> Callable[[str], None]:
-        """Writes what a source is doing into the configuration, so the processing page can show it while it runs."""
+        """Writes what a source is doing into the configuration, so the processing page can show it while it runs.
+        Saved at most once a second: the file is rewritten each time, so a busy run would otherwise write it hundreds of times."""
+        last_saved = [0.0]
+
         def report(text: str) -> None:
             config.status_detail = f"{key}: {text}"
-            self._store.save(config)
+            now = time.monotonic()
+            if now - last_saved[0] >= 1.0:
+                last_saved[0] = now
+                self._store.save(config)
         return report
 
     async def _credentials(self, config: Configuration, key: str) -> Credentials | None:
@@ -124,7 +136,7 @@ class ConfigProcessor:
                 all_member_projects=summary.all_member_projects, settings=self._s,
                 auth_method=summary.auth_method, encoded_query=summary.encoded_query,
                 runtime=self._runtime_for(key, base) if self._runtime_for else None,
-                known_blobs=self._known_blobs(config.id) if key == "github" else None,
+                blob_cache=_ConfigBlobs(self._store, config.id) if key == "github" else None,
                 on_progress=self._progress_for(config, key),
             )
             connector_row_id, configuration_row_id = await self._register_connector(config, key, base, creds, summary)

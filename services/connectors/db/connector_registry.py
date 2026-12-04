@@ -89,6 +89,7 @@ class ConnectorRegistry:
         """Returns the ``connector.id`` row for this source, creating or updating it. ``None`` when disabled."""
         if not self.enabled:
             return None
+        url = url.rstrip("/") if url else url  # https://x.atlassian.net/ and https://x.atlassian.net are one connection
         tenant_row_id = await self._ensure_tenant(tenant_id)
         async with self._sf() as session:
             type_row = (
