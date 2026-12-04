@@ -280,16 +280,15 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://usep:usep@localhost:5432/usep"
     log_level: str = "INFO"
     output_dir: str = "output"
-    # For checking while S3 is not connected: also write every run, with its documents, as readable JSON under
-    # ``output_dir``. Documents the writer quarantined are left out, but the files are not encrypted, so turn this
-    # off before real data. ``output/`` is git-ignored.
-    json_sink_enabled: bool = True
 
     # Single-tenant pilot: every row, key and event carries this id. Required; the service will not start without it.
     tenant_id: UUID | None = None
     # Admin console (the UI's API). Fail closed: with no admin credentials set, nobody can sign in.
     admin_username: str = ""
     admin_password: str = ""
+    # A second, ordinary account (role "user"). Optional; both or neither. Same start-up rule as the admin.
+    user_username: str = ""
+    user_password: str = ""
     session_ttl_hours: int = 8
     # Hosts typed into the console. Private or internal hosts are refused unless this is true (an on-prem Jira or
     # GitLab); allowed_source_hosts, when set, is the only list of hosts the console will call.

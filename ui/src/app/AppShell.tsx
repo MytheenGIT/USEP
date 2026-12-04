@@ -1,6 +1,4 @@
 import { ReactNode, useState } from "react";
-import { usingMock } from "../shared/api/client";
-import { Badge } from "../shared/ui";
 import { useAuth } from "../features/auth/AuthContext";
 import { Route } from "./router";
 import { Sidebar } from "./Sidebar";
@@ -29,9 +27,8 @@ export function AppShell({ route, theme, onSetTheme, children }: { route: Route;
       <Sidebar route={route} collapsed={collapsed} onToggleCollapsed={toggleCollapsed} />
       <div className="content">
         <header className="topbar">
-          {usingMock && <Badge tone="warning" title="Synthetic data, no backend">mock API</Badge>}
           <span className="spacer" />
-          <UserMenu username={session?.username ?? ""} theme={theme} onTheme={onSetTheme} onSignOut={() => void signOut()} />
+          <UserMenu username={session?.username ?? ""} roleLabel={session?.role === "admin" ? "Administrator" : "User"} theme={theme} onTheme={onSetTheme} onSignOut={() => void signOut()} />
         </header>
         <main id="main">{children}</main>
       </div>

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -19,6 +19,36 @@ class LoginBody(BaseModel):
 class SessionOut(BaseModel):
     token: str
     username: str
+    role: Literal["admin", "user"]
+
+
+class Organization(BaseModel):
+    """The one organization this server runs for (the tenant row). Shown in admin Settings and on the profile."""
+
+    name: str
+    address: str | None = None
+    website: str | None = None
+
+
+class TenantGraphRef(BaseModel):
+    """The organization's knowledge graph: which stored graph it is, or null on the route when there is none yet."""
+
+    configuration_id: str
+
+
+class UserRow(BaseModel):
+    """One account in the Users table. The login password is never sent."""
+
+    first_name: str
+    last_name: str | None = None
+    email: str
+    role: Literal["admin", "user"]
+
+
+class OrganizationUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    address: str | None = Field(default=None, max_length=500)
+    website: str | None = Field(default=None, max_length=300)
 
 
 class SourceStatus(BaseModel):
@@ -73,36 +103,6 @@ class ConnectorDefault(BaseModel):
 class ConnectionCheck(BaseModel):
     ok: bool
     message: str
-
-
-class GraphNode(BaseModel):
-    id: str
-    concept: str
-    name: str
-    labels: list[str] = []
-    properties: dict[str, Any] = {}
-    source_system: str | None = None
-    source_id: str | None = None
-    confidence: float | None = None
-    ontology_version: str | None = None
-
-
-class GraphEdge(BaseModel):
-    id: str
-    source: str
-    target: str
-    relation: str
-    confidence: float
-    evidence_ref: str | None = None
-    source_system: str | None = None
-
-
-class Graph(BaseModel):
-    configuration_id: str
-    generated_at: str
-    ontology_version: str
-    nodes: list[GraphNode]
-    edges: list[GraphEdge]
 
 
 class RepositoryChoice(BaseModel):

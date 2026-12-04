@@ -11,7 +11,8 @@ from typing import Any
 from uuid import UUID
 
 from db.models import AuditLogRow, CursorRow, QuarantineRow, RunSnapshotRow
-from sqlalchemy import select
+from db.trace_types import trace_type_for
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -62,11 +63,14 @@ class ConfigScopedCursorStore:
     generations of the same one, "Edit and resubmit" included -- never share a cursor even
     when they read the same scope (the same Jira project, the same GitHub repository)."""
 
-    def __init__(self, inner: CursorStorePort, config_id: str) -> None:
+    def __init__(self, inner: CursorStorePort, config_id: str, *, full_read: bool = False) -> None:
         self._inner = inner
         self._prefix = f"{config_id}:"
+        self._full_read = full_read  # an edited connector is read in full: no cursor to start from
 
     async def get_cursor(self, source: str) -> str | None:
+        if self._full_read:
+            return None
         return await self._inner.get_cursor(self._prefix + source)
 
     async def set_cursor(self, source: str, cursor: str) -> None:
@@ -142,11 +146,16 @@ class SqlAuditWriter:
                 "app_version": self._app_version,
             }
             digest = audit_hash(prev, body)
+            trace_name = trace_type_for(event.action)
+            trace_type_id = None
+            # The trace_type table is seeded on Postgres; the SQLite test schema has no such table, so there it stays empty.
+            if trace_name is not None and session.get_bind().dialect.name == "postgresql":
+                trace_type_id = (await session.execute(text("SELECT tt_id FROM trace_type WHERE tt_type = :t"), {"t": trace_name})).scalar()
             session.add(
                 AuditLogRow(
                     id=row_id, tenant_id=self._tenant_id, trace_id=self._trace_id, created_at=event.at, source=event.source,
                     action=event.action, status=event.status, details=details, app_version=self._app_version,
-                    prev_hash=prev, hash=digest,
+                    prev_hash=prev, hash=digest, trace_type_id=trace_type_id,
                 )
             )
             await session.commit()

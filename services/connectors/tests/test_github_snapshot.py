@@ -244,10 +244,10 @@ class _Cache:
     def __init__(self, items: dict | None = None) -> None:
         self.items = dict(items or {})
 
-    def get(self, blob_sha):
+    async def get(self, blob_sha):
         return self.items.get(blob_sha)
 
-    def put(self, blob_sha, record):
+    async def put(self, blob_sha, record):
         self.items[blob_sha] = record
 
 

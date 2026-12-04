@@ -5,9 +5,9 @@ def test_expired_sessions_are_removed_when_new_ones_are_made(monkeypatch) -> Non
     clock = [1000.0]
     monkeypatch.setattr("console_api.auth.time.monotonic", lambda: clock[0])
     store = SessionStore(ttl_seconds=60)
-    old = store.create("admin")
+    old = store.create("admin", "admin")
     clock[0] += 120  # the old session has expired, and nobody asked for it again
-    store.create("admin")
+    store.create("admin", "admin")
     assert old.token not in store._sessions
 
 

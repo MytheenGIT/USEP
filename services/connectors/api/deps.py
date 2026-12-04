@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import secrets
-from pathlib import Path
 from typing import Any
 
 from fastapi import HTTPException, Request, status
-
 from scheduler import IngestionScheduler
 from sync_service import SyncService
 
@@ -39,10 +37,6 @@ def get_scheduler(request: Request) -> IngestionScheduler:
 def get_source_overview(request: Request) -> Any:
     """The container's ``source_overview`` function (which sources are selected, running, and why not)."""
     return _from_state(request, "source_overview")
-
-
-def get_output_dir(request: Request) -> Path:
-    return Path(_from_state(request, "output_dir"))
 
 
 def require_auth(request: Request) -> None:

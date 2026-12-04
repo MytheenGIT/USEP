@@ -1,4 +1,4 @@
-"""Admin sign-in with in-memory sessions (PoC: single admin, ADR-030).
+"""Console sign-in with in-memory sessions and two roles: admin and user (PoC, ADR-030).
 
 Fail closed: if admin credentials are not configured, sign-in is refused. Tokens are random,
 held in memory only and expire; a restart signs everyone out. Real SSO/OIDC replaces this later.
@@ -21,6 +21,7 @@ class Session:
     token: str
     username: str
     expires_at: float
+    role: str  # "admin" or "user"
 
 
 class SessionStore:
@@ -28,11 +29,11 @@ class SessionStore:
         self._ttl = ttl_seconds
         self._sessions: dict[str, Session] = {}
 
-    def create(self, username: str) -> Session:
+    def create(self, username: str, role: str) -> Session:
         now = time.monotonic()
         for token in [t for t, s in self._sessions.items() if s.expires_at < now]:  # sessions nobody asks for again
             self._sessions.pop(token, None)
-        session = Session(secrets.token_urlsafe(32), username, now + self._ttl)
+        session = Session(secrets.token_urlsafe(32), username, now + self._ttl, role)
         self._sessions[session.token] = session
         return session
 
@@ -92,3 +93,4 @@ def require_session(request: Request) -> Session:
         raise ConsoleError(401, "unauthenticated", "Not signed in")
     request.state.actor = session.username  # for the access audit
     return session
+

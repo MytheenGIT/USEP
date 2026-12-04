@@ -21,14 +21,67 @@ connector; every one after is incremental. Tell me if ``schedule`` is meant to m
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from db.ports_sql import audit_hash
+from db.trace_types import trace_type_for
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from usep.core.ids import new_id
+
+# The Logs table's sortable columns, by the name the page uses.
+SORT_COLUMNS = {
+    "when": "created_at",
+    "event": "action",
+    "connector": "connector_type",
+    "status": "status",
+    "created_by": "created_by",
+    "details": "details_text",
+}
+
+
+def _contains(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def _audit_conditions(connector: str | None, authentication: bool, filters: dict[str, str]) -> tuple[list[str], dict]:
+    conditions: list[str] = []
+    params: dict = {}
+    if authentication:  # the sign-in and sign-out events
+        conditions.append("action LIKE 'auth.%'")
+    connector = connector or filters.get("connector")
+    if connector:
+        conditions.append("(UPPER(connector_type) = :cu OR jsonb_exists(COALESCE(details->'connectors', '[]'::jsonb), :ck))")
+        params.update(cu=connector.upper(), ck=connector.lower())
+    if filters.get("when_from"):
+        conditions.append("created_at >= :wf")
+        params["wf"] = _day_start(filters["when_from"])
+    if filters.get("when_to"):
+        conditions.append("created_at < :wt")
+        params["wt"] = _day_start(filters["when_to"]) + timedelta(days=1)
+    for key, column in (("event", "action"), ("created_by", "created_by"), ("details", "details_text")):
+        if filters.get(key):
+            conditions.append(f"{column} ILIKE :f_{key}")
+            params[f"f_{key}"] = _contains(filters[key])
+    if filters.get("status"):  # an exact state from the status table; stored case varies, so compare without case
+        conditions.append("UPPER(status) = :f_status")
+        params["f_status"] = filters["status"].upper()
+    return conditions, params
+
+
+def _day_start(iso_day: str) -> datetime:
+    """A date from the Logs filters (YYYY-MM-DD) as the start of that day, UTC."""
+    return datetime.fromisoformat(iso_day).replace(tzinfo=UTC)
+
+
+# The connector a row belongs to: its activity's connector type, else the connector named in its details or source.
+_CONNECTOR_TYPE_SQL = (
+    "COALESCE(ct.ct_type, UPPER(a.al_details->>'connector'), "
+    "CASE WHEN LOWER(a.al_source) IN ('jira','confluence','gitlab','github','servicenow','figma','ado') THEN UPPER(a.al_source) END)"
+)
 
 
 class ConnectorRegistry:
@@ -342,13 +395,57 @@ class ConnectorRegistry:
             {"tn": tenant_id, "n": limit},
         )
 
-    async def list_audit(self, tenant_id: UUID, limit: int = 50) -> list[dict]:
+    async def list_statuses(self) -> list[dict]:
+        """The states from the status table, for the Logs page's Status dropdown."""
         if not self.enabled:
             return []
-        return await self._rows(
-            "SELECT a.al_id AS id, a.al_created_at AS created_at, tt.tt_type AS trace_type, a.al_trace_id AS trace_id, "
-            "a.al_details AS details, a.al_version AS version "
+        return await self._rows("SELECT status_type AS type, status_name AS name FROM status ORDER BY status_name", {})
+
+    async def list_audit(
+        self, tenant_id: UUID, page: int = 1, page_size: int = 25, *, connector: str | None = None,
+        authentication: bool = False, sort: str = "when", descending: bool = True, filters: dict[str, str] | None = None,
+    ) -> dict:
+        """One page of the Logs table, sorted and filtered on the server so the whole log is searched, not one page.
+
+        Each row names who did it (the user on the row, else the actor in its details, else System) and its connector
+        (from the connector activity it belongs to, or the connector in its details or source). ``filters`` keys:
+        when_from / when_to (ISO dates, inclusive), event, status, created_by, details (case-insensitive contains),
+        connector (exact connector key). ``sort`` is one of SORT_COLUMNS."""
+        empty = {"items": [], "total": 0, "page": page, "page_size": page_size}
+        if not self.enabled:
+            return empty
+        conditions, params = _audit_conditions(connector, authentication, filters or {})
+        where = " AND ".join(["TRUE", *conditions])
+        order = f"{SORT_COLUMNS.get(sort, SORT_COLUMNS['when'])} {'DESC' if descending else 'ASC'}, id DESC"
+        base = (
+            "WITH rows AS (SELECT a.al_id AS id, a.al_created_at AS created_at, tt.tt_type AS trace_type, "
+            "a.al_trace_id AS trace_id, a.al_source AS source, a.al_action AS action, a.al_status AS status, "
+            "a.al_details AS details, a.al_details::text AS details_text, "
+            "COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.u_firstname, u.u_lastname)), ''), a.al_details->>'actor', 'System') AS created_by, "
+            f"{_CONNECTOR_TYPE_SQL} AS connector_type "
             "FROM audit_log a LEFT JOIN trace_type tt ON tt.tt_id = a.al_trace_type "
-            "WHERE a.al_tenant_id = :tn ORDER BY a.al_id DESC LIMIT :n",
-            {"tn": tenant_id, "n": limit},
+            "LEFT JOIN connector_activity ca ON a.al_trace_id IS NOT NULL AND ca.ca_id = a.al_trace_id "
+            "LEFT JOIN connector c ON c.id = ca.ca_connector_id "
+            "LEFT JOIN connector_type ct ON ct.ct_id = c.ct_id "
+            "LEFT JOIN users u ON u.id = a.al_created_by "
+            "WHERE a.al_tenant_id = :tn) "
         )
+        params["tn"] = tenant_id
+        async with self._sf() as session:
+            total = (await session.execute(text(f"{base} SELECT count(*) FROM rows WHERE {where}"), params)).scalar() or 0
+            found = (
+                await session.execute(
+                    text(
+                        f"{base} SELECT id, created_at, trace_type, trace_id, source, action, status, details, created_by, "
+                        f"connector_type FROM rows WHERE {where} ORDER BY {order} LIMIT :n OFFSET :o"
+                    ),
+                    {**params, "n": page_size, "o": (page - 1) * page_size},
+                )
+            ).mappings()
+            rows = [dict(r) for r in found]
+        for row in rows:
+            if row["trace_type"] is None:
+                row["trace_type"] = trace_type_for(row["action"] or "")
+            if isinstance(row["details"], str):
+                row["details"] = json.loads(row["details"])
+        return {"items": rows, "total": total, "page": page, "page_size": page_size}

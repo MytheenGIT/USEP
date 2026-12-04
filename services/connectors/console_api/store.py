@@ -1,131 +1,141 @@
-"""Configuration store on local JSON files until Postgres lands (ontology-registry migrations own the real schema).
+"""Connector configurations, their saved results and file blobs, kept in Postgres: the Connectors page's only store.
 
-Layout: <output_dir>/configurations/<id>/{configuration.json,graph.json,runs/<source>/*.json}.
-Swap this class for a Postgres-backed one behind the same methods; callers do not change.
+A configuration's name, status and connector settings live in ``console_configuration``. What each connector returned
+(so one can be added or refetched without reading the others again) lives in ``console_saved_result``, and the text of
+files read for GitHub in ``console_blob``. Nothing is written to files, and tokens are never stored here.
 """
 
 from __future__ import annotations
 
-import json
 import re
-import threading
-from pathlib import Path
+import uuid
+from datetime import UTC, datetime
 
 from common.source_document import SourceDocument
-from console_api.documents import dump_documents, load_documents
-from console_api.models import Configuration, Graph
+from console_api.documents import dump_documents
+from console_api.documents import load_documents as read_documents
+from console_api.models import Configuration
+from db.models import ConsoleBlobRow, ConsoleConfigurationRow, ConsoleSavedResultRow
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-_ID = re.compile(r"^[0-9a-f-]{36}$")
 _BLOB = re.compile(r"^[0-9a-f]{7,64}$")
 
 
+def _uuid(value: str) -> uuid.UUID:
+    try:
+        return uuid.UUID(str(value))
+    except (TypeError, ValueError):
+        raise KeyError(value) from None
+
+
+def _when(iso: str) -> datetime:
+    value = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
 class ConfigurationStore:
-    def __init__(self, output_dir: str) -> None:
-        self._root = Path(output_dir) / "configurations"
-        self._lock = threading.Lock()
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._sf = session_factory
 
-    def directory(self, config_id: str) -> Path:
-        if not _ID.match(config_id):
-            raise KeyError(config_id)
-        return self._root / config_id
+    async def save(self, config: Configuration) -> None:
+        async with self._sf() as session, session.begin():
+            await session.merge(
+                ConsoleConfigurationRow(
+                    id=_uuid(config.id), tenant_id=_uuid(config.tenant_id), created_at=_when(config.created_at),
+                    status=config.status, doc=config.model_dump(mode="json"),
+                )
+            )
 
-    def save(self, config: Configuration) -> None:
-        with self._lock:
-            directory = self.directory(config.id)
-            directory.mkdir(parents=True, exist_ok=True)
-            tmp = directory / "configuration.json.tmp"
-            tmp.write_text(config.model_dump_json(indent=2), encoding="utf-8")
-            tmp.replace(directory / "configuration.json")
-
-    def get(self, tenant_id: str, config_id: str) -> Configuration | None:
+    async def get(self, tenant_id: str, config_id: str) -> Configuration | None:
         try:
-            path = self.directory(config_id) / "configuration.json"
+            key, tenant = _uuid(config_id), _uuid(tenant_id)
         except KeyError:
             return None
-        if not path.is_file():
+        async with self._sf() as session:
+            row = await session.get(ConsoleConfigurationRow, key)
+        if row is None or row.tenant_id != tenant:
             return None
         try:
-            config = Configuration.model_validate_json(path.read_text(encoding="utf-8"))
+            return Configuration.model_validate(row.doc)
         except ValueError:  # saved by an older version of the schema
             return None
-        return config if config.tenant_id == tenant_id else None
 
-    def list(self, tenant_id: str) -> list[Configuration]:
-        if not self._root.is_dir():
+    async def list(self, tenant_id: str) -> list[Configuration]:
+        try:
+            tenant = _uuid(tenant_id)
+        except KeyError:
             return []
-        items = []
-        for path in self._root.glob("*/configuration.json"):
+        async with self._sf() as session:
+            rows = (
+                await session.execute(
+                    select(ConsoleConfigurationRow).where(ConsoleConfigurationRow.tenant_id == tenant)
+                    .order_by(ConsoleConfigurationRow.created_at.desc())
+                )
+            ).scalars().all()
+        items: list[Configuration] = []
+        for row in rows:
             try:
-                config = Configuration.model_validate_json(path.read_text(encoding="utf-8"))
+                items.append(Configuration.model_validate(row.doc))
             except ValueError:
                 continue
-            if config.tenant_id == tenant_id:
-                items.append(config)
-        return sorted(items, key=lambda c: c.created_at, reverse=True)
+        return items
 
-    def save_documents(self, config_id: str, source: str, documents: list[SourceDocument]) -> None:
-        """What one source returned for this configuration (readable JSON), so the graph can be rebuilt without reading it again."""
-        directory = self.directory(config_id) / "sources"
-        directory.mkdir(parents=True, exist_ok=True)
-        tmp = directory / f"{source}.json.tmp"
-        tmp.write_text(json.dumps(dump_documents(documents), ensure_ascii=False), encoding="utf-8")
-        tmp.replace(directory / f"{source}.json")
+    async def save_documents(self, config_id: str, source: str, documents: list[SourceDocument]) -> None:
+        """What one source returned for this configuration, replacing what was saved before."""
+        async with self._sf() as session, session.begin():
+            await session.merge(
+                ConsoleSavedResultRow(
+                    configuration_id=_uuid(config_id), source=source, documents=dump_documents(documents), saved_at=datetime.now(UTC)
+                )
+            )
 
-    def load_documents(self, config_id: str, source: str) -> list[SourceDocument] | None:
+    async def load_documents(self, config_id: str, source: str) -> list[SourceDocument] | None:
         """The saved documents of one source, or None when there are none or they cannot be read back."""
-        path = self.directory(config_id) / "sources" / f"{source}.json"
-        if not path.is_file():
-            return None
-        try:
-            return load_documents(source, json.loads(path.read_text(encoding="utf-8")))
-        except (OSError, ValueError):
-            return None
+        async with self._sf() as session:
+            row = await session.get(ConsoleSavedResultRow, (_uuid(config_id), source))
+        return None if row is None else read_documents(source, row.documents)
 
-    def _blob_path(self, config_id: str, blob_sha: str) -> Path:
+    async def save_blob(self, config_id: str, blob_sha: str, record: dict) -> None:
+        """One file's text, kept once per blob id: the same file in many pull requests, or read again later, is stored once."""
         if not _BLOB.match(blob_sha):
             raise KeyError(blob_sha)
-        return self.directory(config_id) / "blobs" / f"{blob_sha}.json"
+        async with self._sf() as session, session.begin():
+            await session.merge(ConsoleBlobRow(configuration_id=_uuid(config_id), blob_sha=blob_sha, record=record))
 
-    def save_blob(self, config_id: str, blob_sha: str, record: dict) -> None:
-        """One file's text, kept once per blob id: the same file in many pull requests, or read again later, is stored once."""
-        path = self._blob_path(config_id, blob_sha)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(path)
+    async def load_blob(self, config_id: str, blob_sha: str) -> dict | None:
+        if not _BLOB.match(blob_sha):
+            raise KeyError(blob_sha)
+        async with self._sf() as session:
+            row = await session.get(ConsoleBlobRow, (_uuid(config_id), blob_sha))
+        return None if row is None else row.record
 
-    def load_blob(self, config_id: str, blob_sha: str) -> dict | None:
-        path = self._blob_path(config_id, blob_sha)
-        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
-
-    def save_graph(self, graph: Graph) -> None:
-        directory = self.directory(graph.configuration_id)
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / "graph.json").write_text(graph.model_dump_json(indent=2), encoding="utf-8")
-
-    def get_graph(self, config_id: str) -> Graph | None:
-        path = self.directory(config_id) / "graph.json"
-        return Graph.model_validate_json(path.read_text(encoding="utf-8")) if path.is_file() else None
-
-    def mark_interrupted(self) -> None:
+    async def mark_interrupted(self) -> None:
         """A restart kills in-flight jobs: show them as failed instead of processing forever. The exception is a
-        configuration that already has its graph and the saved results of every connector it uses: it was only being
-        refetched (by the admin or on schedule), so it goes back to ready, its results untouched."""
-        for path in self._root.glob("*/configuration.json") if self._root.is_dir() else []:
-            try:
-                config = Configuration.model_validate_json(path.read_text(encoding="utf-8"))
-            except ValueError:
-                continue
-            if config.status in ("submitted", "processing"):
-                if config.status == "processing" and self._has_results(config):
+        configuration that already has the saved results of every connector it uses: it was only being refetched
+        (by the admin or on schedule), so it goes back to ready, its results untouched."""
+        async with self._sf() as session, session.begin():
+            rows = (
+                await session.execute(
+                    select(ConsoleConfigurationRow).where(ConsoleConfigurationRow.status.in_(("submitted", "processing")))
+                )
+            ).scalars().all()
+            for row in rows:
+                try:
+                    config = Configuration.model_validate(row.doc)
+                except ValueError:
+                    continue
+                if config.status == "processing" and await self._has_results(session, config):
                     config.status = "ready"
                     config.status_detail = "A refetch was interrupted by a service restart. The saved results are unchanged."
                 else:
                     config.status = "failed"
                     config.status_detail = "Processing was interrupted by a service restart. Submit the configuration again."
-                self.save(config)
+                row.status = config.status
+                row.doc = config.model_dump(mode="json")
 
-    def _has_results(self, config: Configuration) -> bool:
-        directory = self.directory(config.id)
-        enabled = [key for key, c in config.connectors.items() if c.enabled]
-        return (directory / "graph.json").is_file() and all((directory / "sources" / f"{key}.json").is_file() for key in enabled)
+    async def _has_results(self, session: AsyncSession, config: Configuration) -> bool:
+        for key, connector in config.connectors.items():
+            if connector.enabled and await session.get(ConsoleSavedResultRow, (_uuid(config.id), key)) is None:
+                return False
+        return True

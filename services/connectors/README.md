@@ -227,9 +227,19 @@ cd services/connectors && PYTHONPATH=../../src pytest
 
 ## Admin console API (what the UI calls)
 
-The admin console lives under `/api` and is what `ui/` talks to. An admin signs in (`INGESTION_ADMIN_USERNAME` and
-`_ADMIN_PASSWORD`; with none set, nobody can sign in), builds a **configuration**, and the service reads it and builds the
-knowledge-graph view. Sessions are in memory and last `INGESTION_SESSION_TTL_HOURS` (8).
+The admin console lives under `/api` and is what `ui/` talks to. Two accounts sign in, both set from the environment at
+every start (the password is stored only as a salted hash, so changing the variable and restarting changes the password):
+
+- **admin** (`INGESTION_ADMIN_USERNAME` and `INGESTION_ADMIN_PASSWORD`, required): the administrator account.
+- **user** (`INGESTION_USER_USERNAME` and `INGESTION_USER_PASSWORD`, optional, both or neither): an ordinary account.
+
+For now both roles reach every page and route (Settings, Activity, the organization and the rest). The role is kept so
+per-role access can be defined later on an access screen.
+
+The browser sends the SHA-256 hex digest of the typed password; the server compares it with the stored hash, so the typed
+password itself is never sent. Sign-in needs HTTPS (or localhost), because the browser computes the digest with WebCrypto.
+The service reads a configuration and builds the knowledge-graph view. Sessions are in memory and last
+`INGESTION_SESSION_TTL_HOURS` (8).
 
 **No connector is mandatory.** A configuration holds only the connectors the admin switched on (`enabled: true`); the rest are
 stored as not used and are never read. At least one must be on, and a connector that is on must be complete. Per connector:

@@ -37,7 +37,7 @@ export function ProcessingPage({ id }: { id: string }) {
 
   useEffect(() => {
     if (!ready || note) return;
-    const timer = window.setTimeout(() => navigate(paths.graph(id)), READY_DELAY_MS);
+    const timer = window.setTimeout(() => navigate(paths.knowledge()), READY_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, [ready, note, id]);
 
@@ -90,7 +90,7 @@ export function ProcessingPage({ id }: { id: string }) {
         </ul>
 
         <div className="processing-actions">
-          {ready && <Button variant="primary" onClick={() => navigate(paths.graph(id))}>Open the knowledge graph</Button>}
+          {ready && <Button variant="primary" onClick={() => navigate(paths.knowledge())}>Open the knowledge graph</Button>}
           {failed && <Button variant="primary" onClick={() => navigate(paths.newConfiguration(id))}>Edit and resubmit</Button>}
           <Link to={paths.configuration(id)} className="btn btn-ghost">View details</Link>
         </div>

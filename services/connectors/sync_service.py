@@ -26,7 +26,6 @@ import structlog
 from common.client_base import error_detail
 from common.connector_base import ObjectError, ScopeFetch, SourceCheck, SourceConnector, next_cursor
 from common.interfaces.audit_writer import AuditEvent, AuditWriter
-from common.json_file_sink import JsonFileSink
 from common.source_document import SourceDocument, SourceType
 from common.sync_models import SyncResult, SyncStatus
 from db.repository import SyncRunRepository
@@ -80,7 +79,6 @@ class SyncService:
         writer_factory: Callable[[UUID, AuditWriter], RawPayloadWriter],
         audit_writer_factory: Callable[[UUID], AuditWriter],
         sync_run_repository: SyncRunRepository | None = None,
-        json_sink: JsonFileSink | None = None,
         record_snapshot: Callable[[UUID, str, list[str]], Awaitable[None]] | None = None,
         connector_registry: Any = None,
         connector_ids: dict[str, UUID] | None = None,
@@ -95,7 +93,6 @@ class SyncService:
         self._audit_writer_factory = audit_writer_factory  # one audit chain per run
         self._record_snapshot = record_snapshot
         self._sync_run_repository = sync_run_repository
-        self._json_sink = json_sink
         # The new data model (db/connector_registry.py): one connector_activity row per run, when this source has
         # a connector row (console runs only -- the env-driven /sync route and the scheduler have none).
         self._connector_registry = connector_registry
@@ -163,12 +160,6 @@ class SyncService:
 
     async def _record_run(self, result: SyncResult) -> None:
         """Best-effort operational bookkeeping; must never fail the sync itself."""
-        if self._json_sink:
-            try:
-                path = self._json_sink.write(result)
-                logger.info("sync.saved_json", source=result.source.value, connector_activity_id=result.connector_activity_id, path=str(path))
-            except Exception as exc:
-                logger.warning("json_sink.write_failed", source=result.source.value, error=str(exc))
         if self._sync_run_repository:
             try:
                 await self._sync_run_repository.record(result)

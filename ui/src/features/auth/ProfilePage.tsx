@@ -13,7 +13,7 @@ export function ProfilePage({ theme, onTheme }: { theme: ThemeChoice; onTheme: (
           <BrandLogo brand="kf" size={72} />
           <div>
             <h2>{session?.username}</h2>
-            <p className="muted">Administrator</p>
+            <p className="muted">{session?.role === "admin" ? "Administrator" : "User"}</p>
           </div>
         </div>
         <dl className="profile-facts">

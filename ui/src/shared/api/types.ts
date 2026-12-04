@@ -102,39 +102,26 @@ export interface Configuration {
   sources?: SourceStatus[];
 }
 
-export interface GraphNodeDto {
-  id: string;
-  concept: string; // canonical ontology concept, e.g. "Service"
-  name: string;
-  labels: string[]; // domain / organisation / custom labels (never replace concept)
-  properties: Record<string, unknown>;
-  source_system?: string | null;
-  source_id?: string | null;
-  confidence?: number | null; // present only for inferred nodes
-  ontology_version?: string | null;
-}
-
-export interface GraphEdgeDto {
-  id: string;
-  source: string;
-  target: string;
-  relation: string; // canonical ontology relationship, e.g. "owns"
-  confidence: number;
-  evidence_ref?: string | null;
-  source_system?: string | null;
-}
-
-export interface GraphDto {
-  configuration_id: string;
-  generated_at: string;
-  ontology_version: string;
-  nodes: GraphNodeDto[];
-  edges: GraphEdgeDto[];
-}
-
 export interface Session {
   token: string;
   username: string;
+  /** "admin" runs the application (settings, activity, organization); "user" builds configurations. */
+  role: "admin" | "user";
+}
+
+/** One account in the Users table. */
+export interface UserRow {
+  first_name: string;
+  last_name: string | null;
+  email: string;
+  role: "admin" | "user";
+}
+
+/** The organization this server runs for: shown in admin Settings. */
+export interface Organization {
+  name: string;
+  address: string | null;
+  website: string | null;
 }
 
 /** How often the platform re-reads each source to keep the knowledge graph current. A 5-field cron expression per connector. */
@@ -154,9 +141,53 @@ export interface ActivityRow {
   ended_at: string | null; status: string; details: string | null; size: number | null; hash_key: string | null;
   ingestion_type: string | null;
 }
-/** A row of audit_log. */
+/** A row of audit_log. trace_type is the area's name (CONNECTORS, USER, ...); connector_type is the connector's type, if it has one. */
 export interface AuditRow {
-  id: number; created_at: string; trace_type: string | null; trace_id: number | null; details: string | null; version: string;
+  id: string;
+  created_at: string;
+  trace_type: string | null;
+  trace_id: string | null;
+  source: string | null;
+  action: string;
+  status: string | null;
+  created_by: string;
+  connector_type: string | null;
+  details: Record<string, unknown> | null;
+}
+
+/** What the Logs table asks for: one page, sorted, with every filter applied on the server. */
+export interface AuditQuery {
+  page: number;
+  pageSize: number;
+  sort?: "when" | "event" | "connector" | "status" | "created_by" | "details";
+  descending?: boolean;
+  connector?: string;
+  authentication?: boolean;
+  whenFrom?: string;
+  whenTo?: string;
+  event?: string;
+  status?: string;
+  createdBy?: string;
+  details?: string;
+}
+
+/** Which stored graph is the organization's knowledge graph. */
+export interface TenantGraphRef {
+  configuration_id: string;
+}
+
+/** A state from the status table: type is the stored code, name the label. */
+export interface StatusOption {
+  type: string;
+  name: string;
+}
+
+/** One page of the Logs table. */
+export interface AuditPage {
+  items: AuditRow[];
+  total: number;
+  page: number;
+  page_size: number;
 }
 
 export interface FileText {
@@ -169,24 +200,33 @@ export interface Api {
   testConnector(token: string, key: ConnectorKey, input: ConnectorInput): Promise<ConnectionCheck>;
   /** GitHub and GitLab: the repositories the entered token can reach, for choosing from. */
   listRepositories(token: string, key: ConnectorKey, input: ConnectorInput): Promise<RepositoryList>;
-  login(username: string, password: string): Promise<Session>;
+  /** The password is sent as its SHA-256 hex digest (computed in the browser); the server compares it with the stored hash. */
+  login(username: string, passwordDigest: string): Promise<Session>;
   logout(token: string): Promise<void>;
   listConfigurations(token: string): Promise<Configuration[]>;
   createConfiguration(token: string, input: ConfigInput): Promise<Configuration>;
   /** Add connectors to a configuration that is ready. Only the new ones are read; the graph is rebuilt from saved results. */
   addConnectors(token: string, id: string, connectors: ConfigInput["connectors"]): Promise<Configuration>;
+  /** Edit one connector of a ready configuration: its settings are updated in place and it is read again in full.
+   *  The configuration is not copied: the same one answers, "processing" until the read finishes. */
+  updateConnector(token: string, id: string, key: ConnectorKey, connector: ConnectorInput): Promise<Configuration>;
   /** Read one connector of a ready configuration again, now. Answers at once with the configuration "processing". */
   refetchConnector(token: string, id: string, key: ConnectorKey): Promise<Configuration>;
   getConfiguration(token: string, id: string): Promise<Configuration>;
-  getGraph(token: string, id: string): Promise<GraphDto>;
   /** The whole text of one changed file (the graph holds only its diff). */
   getFile(token: string, configId: string, blobSha: string): Promise<FileText>;
   getSchedulerSettings(token: string): Promise<SchedulerSettings>;
   saveSchedulerSettings(token: string, settings: SchedulerSettings): Promise<SchedulerSettings>;
+  listUsers(token: string): Promise<UserRow[]>;
+  getOrganization(token: string): Promise<Organization>;
+  saveOrganization(token: string, organization: Organization): Promise<Organization>;
   /** The database's connector, connector_activity and audit_log tables, newest first. */
   listConnectorRows(token: string): Promise<ConnectorRow[]>;
   listActivities(token: string): Promise<ActivityRow[]>;
-  listAudit(token: string): Promise<AuditRow[]>;
+  listAudit(token: string, query: AuditQuery): Promise<AuditPage>;
+  listStatuses(token: string): Promise<StatusOption[]>;
+  /** The organization's knowledge graph: the configuration it is stored under, or null when there is none yet. */
+  getTenantGraph(token: string): Promise<TenantGraphRef | null>;
 }
 
 /** Field errors keyed "name", "connectors", or "<connector>.<field>" such as "jira.project_keys". */

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
 from collections import Counter
 from typing import Any
 from uuid import UUID
@@ -57,13 +56,11 @@ class NormalizeJob:
         object_store: ObjectStorePort,
         key_store: KeyEncryptionPort,
         tenant_id: UUID,
-        readable_dir: Path | None = None,  # when set, each normalized file is also written here, for reading locally
     ) -> None:
         self._registry = registry
         self._store = object_store
         self._keys = key_store
         self._tenant_id = tenant_id
-        self._readable_dir = readable_dir
 
     async def run(self, activity_row_id: UUID, source: str, landed: list[tuple[str, dict[str, Any]]]) -> None:
         if not landed:
@@ -83,18 +80,6 @@ class NormalizeJob:
             size=sum(size for _, size, _ in results),
             hash_key=content_hash(canonicalize(sorted(digests))),
         )
-
-    def _write_readable(self, normalize_id: UUID | None, name: str, data: bytes) -> None:
-        """A local copy under output/normalized/<normalize id>/, so the normalized files can be read without S3.
-        Each file names its raw object (``object_key``), so you can see which raw data it came from. Never fails the run."""
-        if self._readable_dir is None:
-            return
-        try:
-            folder = self._readable_dir / str(normalize_id)
-            folder.mkdir(parents=True, exist_ok=True)
-            (folder / f"{name}.json").write_bytes(data)
-        except OSError as exc:
-            logger.warning("normalize.readable_copy_failed", name=name, error=type(exc).__name__)
 
     async def _normalize_one(
         self,
@@ -120,7 +105,6 @@ class NormalizeJob:
                 canonical = canonicalize(document)
                 pretty = json.dumps(document, indent=2, sort_keys=True, ensure_ascii=False).encode("utf-8")  # readable; the hash is of the canonical form
                 await self._store.put(f"normalize_id/{self._tenant_id}/{normalize_id}/{name}.json", pretty)
-                self._write_readable(normalize_id, name, pretty)
                 return content_hash(canonical), len(canonical), None
             except Exception as exc:  # noqa: BLE001 -- one object's failure leaves the others normalized
                 logger.warning("normalize.object_failed", object_key=object_key, error=type(exc).__name__)

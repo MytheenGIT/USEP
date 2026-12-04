@@ -64,7 +64,7 @@ export function ConfigDetailPage({ id }: { id: string }) {
         <div className="row-gap">
           <Button onClick={() => navigate(paths.addConnectors(config.id))} disabled={config.status !== "ready"} title={config.status === "ready" ? undefined : "A connector can be added once the configuration is ready"}>Add a connector</Button>
           <Button onClick={() => navigate(paths.newConfiguration(config.id))}>Edit and resubmit</Button>
-          <Button variant="primary" onClick={() => navigate(paths.graph(config.id))} disabled={config.status !== "ready"}>View knowledge graph</Button>
+          <Button variant="primary" onClick={() => navigate(paths.knowledge())}>View knowledge graph</Button>
         </div>
       </div>
 

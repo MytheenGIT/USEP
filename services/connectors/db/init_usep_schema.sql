@@ -253,6 +253,31 @@ CREATE TABLE IF NOT EXISTS console_scheduler_settings (
     cs_updated_at timestamptz NOT NULL
 );
 
+-- Connectors page (console): configurations, their saved results and file blobs. Postgres is the only store.
+CREATE TABLE IF NOT EXISTS console_configuration (
+    cc_id uuid PRIMARY KEY,
+    cc_tenant_id uuid NOT NULL,
+    cc_created_at timestamptz NOT NULL,
+    cc_status varchar(32) NOT NULL,
+    cc_doc jsonb NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_cc_tenant_id ON console_configuration (cc_tenant_id);
+
+CREATE TABLE IF NOT EXISTS console_saved_result (
+    csr_configuration_id uuid NOT NULL REFERENCES console_configuration (cc_id) ON DELETE CASCADE,
+    csr_source varchar(32) NOT NULL,
+    csr_documents jsonb NOT NULL,
+    csr_saved_at timestamptz NOT NULL,
+    PRIMARY KEY (csr_configuration_id, csr_source)
+);
+
+CREATE TABLE IF NOT EXISTS console_blob (
+    cb_configuration_id uuid NOT NULL REFERENCES console_configuration (cc_id) ON DELETE CASCADE,
+    cb_blob_sha varchar(64) NOT NULL,
+    cb_record jsonb NOT NULL,
+    PRIMARY KEY (cb_configuration_id, cb_blob_sha)
+);
+
 CREATE TABLE IF NOT EXISTS run_snapshot (
     rs_ca_id uuid PRIMARY KEY,
     rs_tenant_id uuid NOT NULL,

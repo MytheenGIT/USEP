@@ -1,3 +1,4 @@
+import { ReactNode } from "react";
 import { api } from "../../../shared/api/client";
 import { CONNECTOR_META } from "../../../shared/api/connectors";
 import { ConnectorDefault } from "../../../shared/api/types";
@@ -22,17 +23,15 @@ interface Props {
   errors: Record<string, string>; // keys are field names within this connector
   serverDefault?: ConnectorDefault;
   check?: CheckView;
+  /** Rendered first in the field grid, before this connector's own fields (the Azure DevOps connector name). */
+  leading?: ReactNode;
 }
-
-/** Wide inputs take the full row; a URL and an identity share a row when the connector has both. */
-const isWide = (f: FieldDef, def: ConnectorDef) =>
-  f.kind !== "url" && f.kind !== "text" ? true : f.key === "base_url" ? !def.fields.some((x) => x.key === "email") : f.key !== "email";
 
 /**
  * The form for one connector. No "Test connection" button: the connection is checked by itself when the configuration is
  * submitted, and only a problem is shown here.
  */
-export function ConnectorPanel({ def, value, onChange, errors, serverDefault, check }: Props) {
+export function ConnectorPanel({ def, value, onChange, errors, serverDefault, check, leading }: Props) {
   const { session, guard } = useSession();
   const meta = CONNECTOR_META[def.key];
   const canUseServer = !!serverDefault?.credentials_configured;
@@ -85,7 +84,7 @@ export function ConnectorPanel({ def, value, onChange, errors, serverDefault, ch
     }
     const field = f.key as "base_url" | "email";
     const serverUrl = field === "base_url" ? serverDefault?.base_url : null;
-    const wide = isWide(f, def);
+    const wide = true; // every field takes the full width, so each connector's form reads the same
     return (
       <Field
         key={f.key} wide={wide} label={f.label} required={field !== "base_url" || !serverUrl} value={value.text[field]}
@@ -130,7 +129,7 @@ export function ConnectorPanel({ def, value, onChange, errors, serverDefault, ch
         </label>
       )}
 
-      <div className="connector-fields">{def.fields.map(render)}</div>
+      <div className="connector-fields">{leading}{def.fields.map(render)}</div>
 
       {check && check.state === "checking" && <div className="check-line" role="status"><span className="spinner" aria-hidden="true" /> Checking the connection…</div>}
       {check && check.state === "bad" && <div className="alert alert-danger" role="alert"><strong>Could not connect.</strong> {check.message}</div>}
