@@ -21,6 +21,7 @@ def from_iso(value: str) -> float:
 
 class Clock(Protocol):
     def time(self) -> float: ...
+    def now(self) -> datetime: ...
     def iso(self) -> str: ...
     def sleep(self, seconds: float) -> None: ...
 
@@ -28,6 +29,10 @@ class Clock(Protocol):
 class SystemClock:
     def time(self) -> float:
         return time.time()
+
+    def now(self) -> datetime:
+        """Current UTC time as an aware datetime (used by the ingestion runtime)."""
+        return datetime.now(timezone.utc)
 
     def iso(self) -> str:
         return to_iso(time.time())
@@ -45,6 +50,9 @@ class FakeClock:
 
     def time(self) -> float:
         return self._now
+
+    def now(self) -> datetime:
+        return datetime.fromtimestamp(self._now, tz=timezone.utc)
 
     def iso(self) -> str:
         return to_iso(self._now)

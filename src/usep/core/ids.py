@@ -32,3 +32,8 @@ def uuid7() -> str:
     rand_b = int.from_bytes(os.urandom(8), "big") & ((1 << 62) - 1)
     value = ((ms & ((1 << 48) - 1)) << 80) | (0x7 << 76) | (seq << 64) | (0b10 << 62) | rand_b
     return str(uuid.UUID(int=value))
+
+
+def new_id() -> uuid.UUID:
+    """A fresh, time-ordered UUID v7 as a UUID object. The connector service imports this name."""
+    return uuid.UUID(uuid7())
