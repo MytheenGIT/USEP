@@ -90,9 +90,11 @@ class AcquisitionWorker:
         p = event.payload
         source, ref, snapshot_ref, checksum = p["source"], p["source_ref"], p["snapshot_ref"], p["checksum"]
         bundle = self._ontology()                       # one bundle for the whole snapshot (finish under start version)
-        raw = json.loads(self._store.get(snapshot_ref))
         out = Outcome()
         try:
+            raw = json.loads(self._store.get(snapshot_ref))
+            if p.get("normalized"):                     # normalize output: {source, object_key, label, masked, payload}
+                raw = raw["payload"]
             records = normalize(source, ref, raw)
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
             out.add(self._quarantine(event, bundle, source, ref, Quarantine(
@@ -260,10 +262,11 @@ class AcquisitionWorker:
                 "checksum": p["checksum"], "ontology": bundle.release.digest, "quarantined_at": utc_now_iso()}
         key = f"{self._q}/{system}/{_seg(source_id)}/{p['checksum']}.json"
         self._store.put_if_absent(key, _canonical(body))
+        idem = hashlib.sha256(f"{event.tenant_id}|{system}|{source_id}|{p['checksum']}|{q.reason_code}".encode()).hexdigest()
         self._publish(QUARANTINE_TOPIC, source_id, "record.quarantined", event.tenant_id,
                       {k: body[k] for k in ("reason_code", "reason", "location", "source_system", "source_ref",
                                             "snapshot_ref")},
-                      {"ontology_digest": bundle.release.digest})
+                      {"ontology_digest": bundle.release.digest, "idempotency_key": idem})
         return Outcome(quarantined=1, reasons=[q.reason_code])
 
     def _publish(self, topic: str, key: str, type: str, tenant: str, payload: dict[str, Any], headers: dict[str, str]) -> None:

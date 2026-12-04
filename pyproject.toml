@@ -26,8 +26,9 @@ kafka = ["aiokafka>=0.11"]
 vault = ["hvac>=2.3"]
 crypto = ["cryptography>=43.0"]
 http = ["httpx>=0.27"]
+neo4j = ["neo4j>=5"]
 all = [
-  "usep[postgres,s3,kafka,vault,crypto,http]",
+  "usep[postgres,s3,kafka,vault,crypto,http,neo4j]",
 ]
 dev = [
   "ruff>=0.7",

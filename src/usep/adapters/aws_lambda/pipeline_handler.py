@@ -30,6 +30,7 @@ for example gitlab.example.com; empty disables the repository-URL rule). Credent
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -41,12 +42,13 @@ from urllib.parse import unquote_plus
 from usep.adapters.s3.event_bus import S3EventBus
 from usep.adapters.s3.snapshot_store import S3SnapshotStore
 from usep.core.errors import PipelineError
+from usep.core.ids import utc_now_iso, uuid7
 from usep.ontology import load_ontology
 from usep.ontology.events import OntologyConfigCache
 from usep.ontology.events import register_schemas as register_ontology_schemas
 from usep.pipeline.policy_config import load_runtime_policy
 from usep.pipeline.sources_config import load_acl_mappings
-from usep.pipeline.topics import RAW_FAMILIES, register_schemas
+from usep.pipeline.topics import NORMALIZED_OBJECT, RAW_FAMILIES, register_schemas
 from usep.pipeline.worker import AcquisitionWorker, Outcome
 from usep.ports.event_bus import Event, SchemaRegistry, consume
 
@@ -83,8 +85,8 @@ def build(s3_client: Any | None = None, bundle_loader: Any | None = None) -> tup
     if os.environ.get("USEP_REGISTRY_BUCKET") and bundle_loader is None:
         # Deployed path (ADR-20): the tenant's pins and the signed releases come from the registry, not from the package.
         # A release that is unsigned, altered or unpinned is refused, and a bad release event leaves the cached ontology as it is.
-        from usep.registry import RegistryClient, TrustStore
         from usep.adapters.s3.registry_store import S3RegistryStore
+        from usep.registry import RegistryClient, TrustStore
         reg_tenant = _env("USEP_TENANT_ID")
         registry_client = RegistryClient(
             S3RegistryStore(s3_client, os.environ["USEP_REGISTRY_BUCKET"], os.environ.get("USEP_REGISTRY_PREFIX", "registry")),
@@ -127,6 +129,22 @@ def _read_event(bus_client: Any, bucket: str, key: str) -> Event:
     return Event(**json.loads(body))
 
 
+def _normalized_event(s3: Any, bucket: str, key: str) -> Event:
+    """The worker's input for one normalize output object. The object is read by the worker through snapshot_ref; a
+    malformed object (no source, no payload) is quarantined by the worker, not retried."""
+    body = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+    doc = json.loads(body) if body else {}
+    ref = f"s3://{bucket}/{key}"
+    name = key.rsplit("/", 1)[-1].removesuffix(".json")
+    tenant = key.split("/")[1]
+    source = str(doc.get("source", "")) if isinstance(doc, dict) else ""
+    parts = str(doc.get("object_key", "")).split("/", 2)      # raw/<source>/<the source's own id>.json
+    object_id = parts[2].removesuffix(".json") if len(parts) == 3 and parts[2] else name
+    payload = {"normalized": True, "source": source, "source_ref": object_id, "source_url": ref, "snapshot_ref": ref,
+               "checksum": hashlib.sha256(body).hexdigest(), "retrieved_at": utc_now_iso(), "acl": {}}
+    return Event(str(uuid7()), "normalized", key, tenant, "normalized.object", 1, utc_now_iso(), payload, {})
+
+
 def _handle_s3_notification(note: dict[str, Any], bus: S3EventBus, worker: AcquisitionWorker, total: Outcome) -> int:
     """Handle the raw event objects named by one S3 notification body. Returns how many events were handled."""
     n = 0
@@ -135,6 +153,11 @@ def _handle_s3_notification(note: dict[str, Any], bus: S3EventBus, worker: Acqui
         if not s3:
             continue
         key = unquote_plus(s3["object"]["key"])
+        if NORMALIZED_OBJECT.match(key):                         # a normalize output object (Stage A)
+            ev = _normalized_event(bus._s3, s3["bucket"]["name"], key)  # noqa: SLF001 - same client the bus uses
+            total.add(worker.handle(ev))
+            n += 1
+            continue
         is_tombstone = bool(_TOMBSTONE_KEY.match(key))
         if not is_tombstone and not _RAW_KEY.match(key):
             continue                                            # not a raw or tombstone event object (offsets, other topics)

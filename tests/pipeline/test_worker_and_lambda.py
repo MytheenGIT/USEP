@@ -24,8 +24,9 @@ def test_entity_event_is_idempotent_key_stable_across_replays(env):
     ev = raw_event(s3, "jira", "ABC-12", jira("ABC-12", "Task", "Done"))
     w.handle(ev)
     w.handle(ev)
+    # A replay publishes nothing new: the bus drops a publish whose idempotency key is already claimed (ports/event_bus).
     keys = [e["headers"]["idempotency_key"] for e in published(s3, "entity.product")]
-    assert len(keys) == 2 and keys[0] == keys[1]
+    assert len(keys) == 1
     assert len([k for k in s3.objects if k.startswith("evidence/")]) == 1          # written once
 
 

@@ -30,8 +30,9 @@ def test_links_are_idempotent_across_replays(env):
     ev = raw_event(s3, "gitlab", "5!10", {"iid": 10, "project_id": 5, "title": "ABC-1 x", "state": "opened"})
     w.handle(ev)
     w.handle(ev)
+    # A replay publishes nothing new: the bus drops a publish whose idempotency key is already claimed (ports/event_bus).
     ks = [e["headers"]["idempotency_key"] for e in published(s3, "entity.product") if e["payload"]["kind"] == "edge"]
-    assert len(ks) == 2 and ks[0] == ks[1]
+    assert len(ks) == 1
 
 
 def test_project_key_allowlist_limits_keys(env):

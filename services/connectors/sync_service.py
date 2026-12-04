@@ -31,7 +31,7 @@ from common.source_document import SourceDocument, SourceType
 from common.sync_models import SyncResult, SyncStatus
 from db.repository import SyncRunRepository
 
-from usep.core.ids import new_id
+from usep.core.ids import uuid7
 from usep.ingestion.cursor.manager import CursorManager
 from usep.ingestion.domain.raw_object import canonicalize, content_hash
 from usep.ingestion.normalize.redact import mask_payload
@@ -360,7 +360,7 @@ class SyncService:
                 raise UnknownScopeError(f"Unknown scope(s) for source '{source}': {unknown}")
         target_scopes = scopes if scopes is not None else configured
 
-        connector_activity_id = new_id()
+        connector_activity_id = uuid7()
         # Recorded before any await, so a second caller's active_run() check (the HTTP route's 409 guard) can
         # never interleave with this one going unseen: nothing yields control between this line and the try.
         self._active_runs[source] = str(connector_activity_id)

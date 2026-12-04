@@ -28,7 +28,7 @@ from db.ports_sql import audit_hash
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from usep.core.ids import new_id
+from usep.core.ids import uuid7
 
 
 class ConnectorRegistry:
@@ -252,7 +252,7 @@ class ConnectorRegistry:
                 # One audit row per finished activity, in the same hash-chained table as the run trail. Its trace is
                 # this activity, so each activity is a chain of one row and verifies on its own.
                 details = {"message": message}
-                row_id, at = new_id(), datetime.now(UTC)
+                row_id, at = uuid7(), datetime.now(UTC)
                 body = {
                     "id": str(row_id), "tenant_id": str(tenant_id), "trace_id": str(activity_row_id), "at": at.isoformat(),
                     "source": "console", "action": "connector_activity.finish", "status": status, "details": details,

@@ -1,8 +1,13 @@
 """Topics and schemas the acquisition pipeline reads and writes (C-03)."""
 from __future__ import annotations
 
+import re
+
 from usep.ports.event_bus import SchemaRegistry
 
+# A normalized object written by the connector's normalize step: normalize_id/<tenant>/<normalize_id>/<name>.json.
+# Matched against a key (anchored) or a snapshot_ref (searched).
+NORMALIZED_OBJECT = re.compile(r"(?:^|/)normalize_id/(?P<tenant>[^/]+)/(?P<nid>[^/]+)/(?P<name>[^/]+)\.json$")
 RAW_FAMILIES = ("jira", "gitlab", "confluence", "figma", "github", "servicenow", "ado")
 RAW_REQUIRED = ("source", "source_type", "source_ref", "source_url", "snapshot_ref", "checksum", "retrieved_at")
 QUARANTINE_TOPIC = "quarantine"

@@ -1,0 +1,14 @@
+# Local SQS for the ontology flow (ADR-19 path). Start with:
+#   docker compose -f platform-iac/profiles/ontology-local/docker-compose.yml up -d
+# ElasticMQ serves an SQS-compatible API on 127.0.0.1:9324. Only localhost is published.
+# S3 is not in this file: run the local S3 server on the host, as in scripts/ontology_local.py:
+#   ~/.usep-local-s3/bin/moto_server -H 127.0.0.1 -p 4566
+name: usep-ontology-local
+
+services:
+  elasticmq:
+    image: softwaremill/elasticmq:latest
+    container_name: usep-elasticmq
+    ports:
+      - "127.0.0.1:9324:9324"
+    restart: unless-stopped

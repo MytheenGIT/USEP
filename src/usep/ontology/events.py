@@ -1,73 +1,62 @@
-"""Ontology releases on the event bus (LLD v0.3 L-26; HLD 4.4: events include ontology releases).
+"""Ontology releases on the event bus. HLD 4.4 (interfaces): events include ontology releases.
 
-A release event carries the versions in force and a digest, never definitions. A consumer reloads the pinned version from its
-own checkout or the registry and switches only when its load gives the same digest; a release it cannot load or verify is
-refused and the current ontology stays (fail closed, ADR-14). A run that started under the old bundle keeps it (CC-18).
+A release event carries the versions in force and a digest, not the definitions. Consumers (pipeline workers, the
+resolver, model workers) reload from the registry checkout and must arrive at the same digest, or they keep what they
+have and report the mismatch. This is the 'distribute configuration, not source records' arrow in the data-flow figure.
 """
 from __future__ import annotations
 
-import logging
-from typing import Any, Callable, Mapping
+from typing import Callable
 
-from usep.core.clock import Clock
-from usep.core.errors import ConfigError
-from usep.core.ids import uuid7
-from usep.events.catalog import Catalog
-from usep.events.codec import EventPublisher, poll_once
-from usep.events.ports import EventBus
-from usep.ontology.bundle import OntologyBundle
+from usep.core.errors import OntologyLoadError
+from usep.ontology.model import OntologyBundle
+from usep.ports.event_bus import Event, EventBus, SchemaRegistry, consume
 
-log = logging.getLogger("usep.ontology")
 TOPIC = "ontology.release"
+EVENT_TYPE = "ontology.released"
 
 
-def release_body(bundle: OntologyBundle, tenant_id: str, clock: Clock) -> dict[str, Any]:
-    """The event body for the bundle in force: versions and the digest, nothing else."""
-    pins = bundle.pins
-    return {"event_id": uuid7(), "schema_version": "1.0", "topic": TOPIC, "tenant_id": tenant_id, "emitted_at": clock.iso(),
-            "core_version": pins.core_version,
-            "packs": [{"id": p.id, "level": p.level, "version": p.version} for p in pins.packs], "digest": pins.digest}
+def register_schemas(registry: SchemaRegistry) -> None:
+    registry.register(TOPIC, 1, ("core_version", "packs", "digest"))
 
 
-def publish_release(publisher: EventPublisher, bundle: OntologyBundle, tenant_id: str, clock: Clock) -> str:
-    """One event per release, ordered per tenant (the key is `tenant_id`; the digest deduplicates a retry)."""
-    return publisher.publish(TOPIC, release_body(bundle, tenant_id, clock))
+def publish_release(bus: EventBus, bundle: OntologyBundle, tenant_id: str) -> Event:
+    """Key by tenant so one tenant's releases are ordered. Packs are pinned per tenant, the core is shared."""
+    return bus.publish(TOPIC, tenant_id, EVENT_TYPE, tenant_id, bundle.release.as_dict())
 
 
 class OntologyConfigCache:
-    """A consumer's current ontology. It changes only to a bundle whose digest matches the release event.
+    """A consumer's cached ontology. It changes only to a bundle whose digest matches the release event.
 
-    `load` takes the pins of the event (`<pack id>@<version>` strings) and returns an `OntologyBundle`; it may raise
-    `ConfigError` (a pack missing, wrong version, unsigned, reference-only): the release is then refused."""
+    `load` receives the pins from the event (a list of 'pack-id@version') and returns an OntologyBundle.
+    Runs that started under the old bundle keep their reference to it (a run finishes under its start version).
+    """
 
-    def __init__(self, tenant_id: str, consumer: str, load: Callable[[list[str]], OntologyBundle],
+    def __init__(self, tenant_id: str, group: str, load: Callable[[list[str]], OntologyBundle],
                  initial: OntologyBundle | None = None) -> None:
-        self.tenant_id, self.consumer, self._load = tenant_id, consumer, load
+        self.tenant_id, self.group, self._load = tenant_id, group, load
         self.current = initial
         self.last_error: str | None = None
 
-    def refresh(self, bus: EventBus, catalog: Catalog, max_messages: int = 10) -> bool:
-        """Apply what is waiting. True if the ontology changed."""
+    def refresh(self, bus: EventBus) -> bool:
         changed = False
 
-        def handle(topic: str, body: Mapping[str, Any]) -> None:
+        def handle(event: Event) -> None:
             nonlocal changed
-            if body["tenant_id"] != self.tenant_id:
-                return                                                       # another tenant's pins (ADR-10)
-            if self.current is not None and body["digest"] == self.current.pins.digest:
-                return                                                       # already in force
-            pins = [f"{p['id']}@{p['version']}" for p in body["packs"]]
+            if event.tenant_id != self.tenant_id:
+                return
+            if self.current and event.payload["digest"] == self.current.release.digest:
+                return
+            pins = [f"{p['id']}@{p['version']}" for p in event.payload["packs"] if p["id"] != "core"]
             try:
                 bundle = self._load(pins)
-            except ConfigError as exc:
-                self.last_error = f"release {body['digest'][:12]} refused: {exc}"
-                log.warning("ontology release refused: %s", exc)
-                return                                                       # fail closed: keep what is in force
-            if bundle.pins.digest != body["digest"]:
-                self.last_error = f"release {body['digest'][:12]}: the local digest differs, keeping the current ontology"
-                log.warning("ontology release digest mismatch")
+            except OntologyLoadError as exc:
+                self.last_error = f"release {event.payload['digest'][:12]} refused: {exc}"
+                return                                              # fail closed: keep the cached ontology
+            if bundle.release.digest != event.payload["digest"]:
+                self.last_error = f"release {event.payload['digest'][:12]}: local digest differs, keeping current"
                 return
             self.current, self.last_error, changed = bundle, None, True
 
-        poll_once(bus, catalog, self.consumer, handle, max_messages=max_messages)
+        consume(bus, TOPIC, self.group, handle)
         return changed

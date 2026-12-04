@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
-from usep.core.ids import new_id
+from usep.core.ids import uuid7
 from usep.ingestion.domain.events import QuarantineRecord
 
 
@@ -33,4 +33,4 @@ class InMemoryQuarantine:
         record: QuarantineRecord,
     ) -> UUID:
         self.entries.append(QuarantineEntry(tenant_id, source, scope_id, object_type, object_id, record))
-        return new_id()
+        return uuid7()

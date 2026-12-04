@@ -16,13 +16,13 @@ from sqlalchemy import JSON, DateTime, Integer, String, Text, Uuid
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-from usep.core.ids import new_id
+from usep.core.ids import uuid7
 
 
 class SyncRunRecord(Base):
     __tablename__ = "ingestion_sync_runs"
 
-    id: Mapped[uuid.UUID] = mapped_column("isr_id", UUID(as_uuid=True), primary_key=True, default=new_id)
+    id: Mapped[uuid.UUID] = mapped_column("isr_id", UUID(as_uuid=True), primary_key=True, default=uuid7)
     # Nullable so rows written before tenants were recorded can exist; they never match a tenant query.
     tenant_id: Mapped[uuid.UUID | None] = mapped_column("isr_tenant_id", Uuid, nullable=True, index=True)
     connector_activity_id: Mapped[str | None] = mapped_column("isr_ca_id", String(64), nullable=True, index=True)

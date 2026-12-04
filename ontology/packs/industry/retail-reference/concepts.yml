@@ -30,4 +30,6 @@ concepts:
       - {name: scheme_name, type: string, required: true}
       - {name: points_currency, type: string}
 
-# No pack relationship: core `governed_by` already allows DataAsset -> Control, and RetailComplianceControl is a Control (OI-159).
+# No pack relationship: the core governed_by already allows DataAsset to Control, and RetailComplianceControl is a Control.
+# (An earlier GOVERNED_BY here shadowed the core relationship in a different case.)
+relationships: []

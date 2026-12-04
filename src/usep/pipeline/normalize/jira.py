@@ -47,6 +47,13 @@ def parse(raw: Mapping[str, Any], ref: str = "") -> list[Record]:
             sid = f"{src}->{dst}:{link_type}"
             out.append(Record("jira", "issue_link", sid, version, rec.event_time, sid, "", acl, [], {
                 "link_type": link_type, "from": src, "to": dst}, links=[{"from": src, "to": dst}]))
+    parent = f.get("parent") or {}                       # a subtask or story is part of its parent: an implements link
+    # shortcut: epics are not linked (the core has no Requirement-to-Requirement relationship for epic membership)
+    if parent.get("key") and named(parent.get("fields", {}).get("issuetype")) != "Epic":
+        parent = parent["key"]
+        sid = f"{key}->{parent}:implements"
+        out.append(Record("jira", "issue_link", sid, version, rec.event_time, sid, "", acl, [], {
+            "link_type": "implements", "from": key, "to": parent}, links=[{"from": key, "to": parent}]))
     return out
 
 

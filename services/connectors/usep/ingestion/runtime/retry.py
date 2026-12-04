@@ -4,7 +4,7 @@
 here, only test fakes) as a zero-argument async callable returning a `SendOutcome`.
 This module never sees a real HTTP response or vendor exception type — only the
 vendor-neutral `Classification` from `usep.ingestion.runtime.http`, or a raised
-`TransientError` / arbitrary exception — so it stays free of any vendor import.
+`TransientSourceError` / arbitrary exception — so it stays free of any vendor import.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from enum import StrEnum
 from typing import TypeVar
 
 from usep.core.clock import Clock
-from usep.core.errors import TransientError
+from usep.core.errors import TransientSourceError
 from usep.ingestion.runtime.backoff import compute_delay
 from usep.ingestion.runtime.http import Classification
 from usep.ingestion.runtime.observer import Observer
@@ -82,7 +82,7 @@ async def call_with_retry[T](
         start = clock.now()
         try:
             outcome = await send()
-        except TransientError as exc:
+        except TransientSourceError as exc:
             latency_ms = (clock.now() - start).total_seconds() * 1000
             observer.attempt(
                 source_system=source_system,

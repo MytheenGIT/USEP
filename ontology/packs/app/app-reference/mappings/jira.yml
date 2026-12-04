@@ -10,6 +10,10 @@ mappings:
     entity: Requirement
     fields: {name: issue.summary, status: "issue.status (project pack maps this)", source_id: issue.key}
   - source_object: issue
+    when: {issue_type: [subtask]}
+    entity: Change
+    fields: {name: issue.summary, change_state: "issue.status (project pack maps this)", source_id: issue.key}
+  - source_object: issue
     when: {issue_type: [task, bug, change]}
     entity: Change
     fields: {name: issue.summary, change_state: "issue.status (project pack maps this)", source_id: issue.key}
@@ -22,10 +26,5 @@ mappings:
     relationship: implements
     from_entity: Change
     to_entity: Requirement
-  - source_object: issue_component
-    relationship: modifies       # core 0.3.0 (OI-59) [P]
-    from_entity: Change          # an issue of a type mapped to Change above
-    to_entity: Service           # the Service the component is mapped to: change-targets.yml, rule jira_issue_components
-    note: "The connector emits no such record: the components sit on the issue and the change-target rule reads them there."
 unmapped_policy: "An issue type with no mapping goes to quarantine with reason code 'unmapped type'. It is never dropped."
 permissions: "Project roles and issue security levels are harvested as ABAC attributes (HLD 5.2 Table 8)."

@@ -6,7 +6,7 @@ mappings:
   - source_object: page
     when: {label: [adr, decision]}
     entity: Decision
-    fields: {name: page.title, source_id: page.id, status: page.decision_status, decided_on: page.decided_on}   # the last two come from the Page Properties macro keys Status and Date when present (OI-131 c)
+    fields: {name: page.title, source_id: page.id}
   - source_object: page
     when: {label: [requirement]}
     entity: Requirement

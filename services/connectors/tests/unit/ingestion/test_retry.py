@@ -5,7 +5,7 @@ from uuid import uuid4
 import pytest
 from tests.fakes.clock import FakeClock
 
-from usep.core.errors import TransientError
+from usep.core.errors import TransientSourceError
 from usep.ingestion.runtime.http import Classification
 from usep.ingestion.runtime.observer import ListObserver
 from usep.ingestion.runtime.rate_limiter import RateLimiter, RateLimitKey
@@ -102,7 +102,7 @@ async def test_transient_error_retries_then_dead_letters() -> None:
     policy = RetryPolicy(max_attempts=3, base_delay_s=0.001, max_delay_s=0.01)
 
     async def always_transient() -> SendOutcome[str]:
-        raise TransientError("connect timeout")
+        raise TransientSourceError("connect timeout")
 
     observer = ListObserver()
     result = await call_with_retry(

@@ -26,6 +26,9 @@ class Clock(Protocol):
 
 
 class SystemClock:
+    def now(self) -> datetime:
+        return datetime.now(timezone.utc)
+
     def time(self) -> float:
         return time.time()
 

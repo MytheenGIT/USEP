@@ -16,7 +16,7 @@ import httpx
 import truststore
 
 from usep.core.clock import Clock
-from usep.core.errors import TransientError
+from usep.core.errors import TransientSourceError
 from usep.ingestion.runtime.http import Classification, classify_status, extract_retry_after_seconds, is_transient_exception
 from usep.ingestion.runtime.observer import Observer
 from usep.ingestion.runtime.rate_limiter import RateLimiter, RateLimitKey
@@ -120,7 +120,7 @@ class BaseAPIClient:
                 last_error = exc
                 # A transport error is worth retrying, except a malformed URL, which will never work.
                 if (isinstance(exc, httpx.TransportError) and not isinstance(exc, httpx.UnsupportedProtocol)) or is_transient_exception(exc):
-                    raise TransientError(type(exc).__name__) from exc
+                    raise TransientSourceError(type(exc).__name__) from exc
                 raise
             last_response, last_error = response, None
             status = response.status_code

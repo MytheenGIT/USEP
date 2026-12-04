@@ -17,6 +17,7 @@ workload identity, never from this code or from Git.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import zlib
 from typing import Any, Mapping
@@ -65,8 +66,31 @@ class S3EventBus:
         self._registry.validate(topic, version, payload)            # an invalid event never reaches the bus
         event = Event(str(uuid7()), topic, key, tenant_id, type, version, utc_now_iso(), dict(payload),
                       dict(headers or {}))
-        self._put_event(event)
+        idem = (headers or {}).get("idempotency_key")
+        if idem and not self._claim(topic, idem):
+            return event                                           # already published under this idempotency key
+        try:
+            self._put_event(event)
+        except EventBusError:
+            if idem:
+                self._release(topic, idem)                         # so a retry can publish it
+            raise
         return event
+
+    def _claim(self, topic: str, idem: str) -> bool:
+        """Write a marker keyed on the idempotency key. False when another publish already claimed it (a rerun)."""
+        marker = f"{self._prefix}/_dedupe/{topic}-{hashlib.sha256(idem.encode()).hexdigest()}.json"
+        try:
+            self._s3.put_object(Bucket=self._bucket, Key=marker, Body=b"", IfNoneMatch="*")
+            return True
+        except Exception as exc:                                   # noqa: BLE001 - botocore ClientError
+            if _is_precondition_failed(exc):
+                return False
+            raise EventBusError(f"publish to {topic} failed: {exc}") from exc
+
+    def _release(self, topic: str, idem: str) -> None:
+        marker = f"{self._prefix}/_dedupe/{topic}-{hashlib.sha256(idem.encode()).hexdigest()}.json"
+        self._s3.delete_object(Bucket=self._bucket, Key=marker)
 
     def _put_event(self, event: Event) -> None:
         part = self._partition(event.tenant_id, event.key)

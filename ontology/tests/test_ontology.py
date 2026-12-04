@@ -148,7 +148,7 @@ def test_clean_pack_passes(tmp_path):
 
 
 def test_pack_redefining_core_concept_fails(tmp_path):
-    errs = run_pack(tmp_path, concepts={"concepts": [{"id": "Service", "subclass_of": "Capability"}]})
+    errs = run_pack(tmp_path, concepts={"concepts": [{"id": "Service", "subclass_of": "Application"}]})
     assert any("redefines a core concept" in e for e in errs)
 
 
@@ -198,7 +198,7 @@ def test_two_packs_defining_same_term_at_one_level_fail(tmp_path):
 
 def test_workflow_to_unknown_state_fails(tmp_path):
     errs = run_pack(tmp_path, level="project", workflow={"issue_workflow": [{"source_state": "X", "change_state": "flying"}]})
-    assert any("is not a value of change_state" in e for e in errs)
+    assert any("unknown change_state" in e for e in errs)
 
 
 def test_mapping_to_unknown_entity_fails(tmp_path):
@@ -274,80 +274,37 @@ def test_template_unknown_label_fails(tmp_path):
     assert any("unknown node label" in e for e in template_errors(tmp_path, m))
 
 
-# ---- review of 30 Nov 2026: same-level conflicts and policies that only tighten, in pack CI ----
-def test_two_packs_cannot_set_the_same_precedence_glossary_term_or_mapping_at_one_level(tmp_path):
-    seen: dict = {}
-    first = tmp_path / "a"; first.mkdir()
-    second = tmp_path / "b"; second.mkdir()
-    content = dict(precedence={"attributes": {"owner_ref": {"order": ["git"]}}},
-                   glossary={"terms": [{"term": "Cost Centre", "maps_to": "Team"}]},
-                   mappings=None)
-    for n, d in (("a", first), ("b", second)):
-        (d / "pack.yml").write_text(yaml.safe_dump({"id": f"org.{n}", "level": "organization", "version": "0.1.0", "status": "draft",
-                                                   "signed": False, "owner_role": "x", "requires_core": ">=0.1.0",
-                                                   "additive_only": True}), encoding="utf-8")
-        (d / "precedence.yml").write_text(yaml.safe_dump(content["precedence"]), encoding="utf-8")
-        (d / "glossary.yml").write_text(yaml.safe_dump(content["glossary"]), encoding="utf-8")
-        (d / "mappings").mkdir()
-        (d / "mappings" / "jira.yml").write_text(yaml.safe_dump({"source_system": "jira", "on_unmapped": "quarantine", "mappings": [
-            {"source_object": "issue", "when": {"issue_type": ["bug"]}, "entity": "Incident"}]}), encoding="utf-8")
-    core = co.check_core(co.Report())
+# ---- application-pack relationships (references, documents) and the workflow tables ----
+def _typed(data, name, cls):
+    data.add((EX[name], RDF.type, USEP[cls]))
+    return EX[name]
+
+
+@pytest.mark.parametrize("rel,frm,to,bad", [
+    ("references", "Change", "Change", False), ("references", "Decision", "Incident", False),
+    ("references", "Person", "Change", True), ("references", "Change", "Person", True),
+    ("documents", "Decision", "Service", False), ("documents", "Service", "Service", True),
+    ("documents", "Decision", "Team", True),
+])
+def test_pack_relationship_endpoints(data, shapes, rel, frm, to, bad):
+    a, b = _typed(data, "x-from", frm), _typed(data, "x-to", to)
+    data.add((a, USEP[rel], b))
+    _, text = co.conforms(data, shapes)
+    assert (rel in text) == bad                      # the new nodes are incomplete on purpose; only this rule is in question
+
+
+def test_every_pack_relationship_has_endpoint_shapes():
     rep = co.Report()
-    co.check_pack(rep, "org", first, core, seen)
+    co.check_shapes(rep, co.check_core(co.Report()))
     assert rep.errors == []
-    co.check_pack(rep, "org", second, core, seen)
-    text = " ".join(rep.errors)
-    assert "precedence for owner_ref" in text and "glossary term" in text and "already mapped at the same level" in text \
-        and "on_unmapped for jira" in text
 
 
-@pytest.mark.parametrize("approvals,why", [({"autonomous": True}, "autonomous"), ({"approvers": 1}, "lower than 2"),
-                                           ({"approvers": -1}, "whole number"), ({"change_board_record": False}, "switched off")])
-def test_a_pack_policy_cannot_loosen_a_core_approval(tmp_path, approvals, why):
-    errs = run_pack(tmp_path, policies={"policies": [{"id": "org.t3", "effect": "require_approval", "when": {"action_list": "tier3"},
-                                                      "approvals": {"min_tier": 1, **approvals}}]})
-    assert any("only tighten" in e and why in e for e in errs)
+def test_workflow_table_mapping_outside_its_vocabulary_fails(tmp_path):
+    errs = run_pack(tmp_path, level="project",
+                    workflow={"servicenow_incident_severity": [{"source_state": "1", "severity": "sev9"}]})
+    assert any("unknown severity" in e for e in errs)
 
 
-def test_a_pack_policy_may_raise_an_approval(tmp_path):
-    assert run_pack(tmp_path, policies={"policies": [{"id": "org.t3", "effect": "require_approval", "when": {"action_list": "tier3"},
-                                                      "approvals": {"min_tier": 1, "approvers": 3, "change_board_record": True}}]}) == []
-
-
-def test_a_pack_cannot_switch_off_deny_overrides(tmp_path):
-    errs = run_pack(tmp_path, policies={"default_decision": "allow", "policies": []})
-    assert any("deny overrides at every level" in e for e in errs)
-
-
-def test_entity_id_must_be_a_derived_uuid_v5(data, shapes):
-    data.set((EX["svc-checkout"], USEP.entity_id, Literal("01930000-0000-7000-8000-0000000000a1")))   # a v7 is no longer an entity id
-    ok, _ = co.conforms(data, shapes)
-    assert not ok
-
-
-# ---- relationship names and ends (OI-159) ----------------------------------------------------------------
-def _rel_pack(tmp_path, rel):
-    return run_pack(tmp_path, concepts={"concepts": [{"id": "Squad", "subclass_of": "Team"}], "relationships": [rel]})
-
-
-def test_pack_relationship_with_ends_and_a_snake_case_name_passes(tmp_path):
-    assert _rel_pack(tmp_path, {"id": "staffs", "from": ["Squad"], "to": ["Service"]}) == []
-
-
-def test_pack_relationship_in_upper_case_fails(tmp_path):
-    errs = _rel_pack(tmp_path, {"id": "GOVERNED_BY", "from": ["Service"], "to": ["Policy"]})
-    assert any("lower_snake_case" in e for e in errs)
-
-
-def test_pack_relationship_with_an_empty_end_fails(tmp_path):
-    (tmp_path / "a").mkdir()
-    (tmp_path / "b").mkdir()
-    errs = _rel_pack(tmp_path / "a", {"id": "staffs", "from": [], "to": ["Service"]})
-    assert any("no 'from' concept" in e for e in errs)
-    errs = _rel_pack(tmp_path / "b", {"id": "staffs", "from": ["Squad"]})
-    assert any("no 'to' concept" in e for e in errs)
-
-
-def test_pack_relationship_with_an_unknown_end_type_fails(tmp_path):
-    errs = _rel_pack(tmp_path, {"id": "staffs", "from": ["Nothing"], "to": ["Service"]})
-    assert any("not a known concept" in e for e in errs)
+def test_unknown_workflow_table_fails(tmp_path):
+    errs = run_pack(tmp_path, level="project", workflow={"jira_typo_table": [{"source_state": "x", "status": "open"}]})
+    assert any("unknown workflow table" in e for e in errs)

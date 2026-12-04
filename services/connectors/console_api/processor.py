@@ -27,6 +27,7 @@ from common.sync_models import SyncStatus
 from config import Settings
 from console_api.connectors import build_connector
 from console_api.documents import merge_documents
+from console_api.errors import ConsoleError
 from console_api.graph import build_graph
 from console_api.ids import utc_now_iso
 from console_api.models import Configuration, ConnectorSummary, SourceStatus

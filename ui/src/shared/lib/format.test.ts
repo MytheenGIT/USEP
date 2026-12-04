@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ConnectorSummary } from "../api/types";
-import { oldestLastRead, sourceLabel, timeAgo } from "./format";
+import { oldestLastRead, plural, sourceLabel, timeAgo } from "./format";
 
 const summary = (over: Partial<ConnectorSummary> = {}): ConnectorSummary => ({
   enabled: true, targets: [], jql_queries: [], all_member_projects: false, auth_method: "token", encoded_query: "", credentials: "none", ...over,

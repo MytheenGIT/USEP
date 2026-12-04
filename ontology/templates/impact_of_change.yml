@@ -1,14 +1,10 @@
 # Query template. Source: HLD 6 Table 9 (impact_of_change(service, depth = 2)) and the worked example in HLD 6.2;
 # LLD 4 traversal (depth up to 3, fan-out cap 200, cut points reported). Cypher text is a proposal (P) until S6 tests run.
-# Version 1.1 (1 Dec 2026, OI-59, OI-143; proposal): the anchor may be a Change. Its `modifies` edges are followed out
-# of the anchor to what the change touches, then the structural edges as before. `modifies` is never followed from any
-# other node, so an anchor that is a Service does not pull in every other change that touched it (use changes_touching).
-# The hop from the Change counts towards depth: depth 2 is the touched entity and its direct neighbours.
 name: impact_of_change
-version: "1.1"
+version: "1.0"
 status: draft
 owner_role: lead-ontology-engineer
-description: "What a change, or a change to one entity, affects: what the change modifies, realizing services, exposed and consumed APIs, owners, governing policies, last incidents"
+description: "What a change to one entity affects: realizing services, exposed and consumed APIs, owners, governing policies, last incidents"
 parameters:
   - {name: tenant_id,  type: uuid, required: true, from: token}
   - {name: anchor_id,  type: uuid, required: true}
@@ -18,12 +14,11 @@ limits: {max_depth: 3, fanout_cap: 200}
 access: "{{access_predicate}} is supplied by the context engine from the policy decision point. Paths the requester may not see are pruned during traversal, not filtered afterwards (ADR-06)."
 steps:
   - id: reach
-    description: "Entities connected to the anchor: what a Change anchor modifies, then structural edges, up to depth"
+    description: "Entities connected to the anchor through structural edges, up to depth"
     cypher: |
       MATCH p = (a:Entity {tenant_id: $tenant_id, entity_id: $anchor_id})
-                -[:modifies|realizes|exposes|consumes|depends_on|deployed_to*1..3]-(n:Entity)
+                -[:realizes|exposes|consumes|depends_on|deployed_to*1..3]-(n:Entity)
       WHERE length(p) <= $depth
-        AND all(r IN relationships(p) WHERE type(r) <> 'modifies' OR startNode(r) = a)
         AND all(x IN nodes(p) WHERE x.tenant_id = $tenant_id AND {{access_predicate}}
                 AND x.valid_from <= $as_of AND (x.valid_to IS NULL OR x.valid_to > $as_of))
       RETURN DISTINCT n.entity_id AS entity_id, labels(n) AS labels, min(length(p)) AS hops

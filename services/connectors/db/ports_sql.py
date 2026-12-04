@@ -16,7 +16,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from usep.core.ids import new_id
+from usep.core.ids import uuid7
 from usep.ingestion.domain.events import QuarantineRecord
 from usep.ingestion.ports.audit import AuditEvent
 from usep.ingestion.ports.cursor_store import CursorStorePort
@@ -81,7 +81,7 @@ class SqlQuarantine:
         self, tenant_id: UUID, source: str, scope_id: str, object_type: str, object_id: str,
         record: QuarantineRecord,
     ) -> UUID:
-        row_id = new_id()
+        row_id = uuid7()
         async with self._sf() as session:
             session.add(
                 QuarantineRow(
@@ -132,7 +132,7 @@ class SqlAuditWriter:
 
     async def record(self, event: AuditEvent) -> None:
         details = json.loads(_canonical(event.details))  # anything that is not plain JSON becomes its string form
-        row_id = new_id()
+        row_id = uuid7()
         async with self._lock, self._sf() as session:
             prev = await self._previous_hash(session)
             body = {

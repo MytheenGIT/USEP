@@ -3,7 +3,7 @@
 # It holds no tenant data: sources fill it with instances.
 id: core
 level: core
-version: 0.3.0            # semantic version; 0.3.0 adds the relationship `modifies` and moves Application to the application pack (1 Dec 2026, OI-59, OI-106; proposals); 0.2.0 added regulatory_scope to Control; core v1 is built in S6 (RM 4 S6); a core major needs ARB approval (HLD 6.2)
+version: 0.1.0            # semantic version; core v1 is built in S6 (RM 4 S6); a core major needs ARB approval (HLD 6.2)
 status: draft             # draft | candidate | published
 signed: false             # a pack is signed by pack CI (C-07) before it is published (HLD 6.1)
 signature_ref: null
