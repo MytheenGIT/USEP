@@ -1,0 +1,8 @@
+# Regulatory scopes the organization adds to registered systems (OI-63, decided 1 Dec 2026; file format a proposal [P], S5-40).
+# The application pack owns the assignment (systems.yml); the organization may only ADD a scope to a system, never remove
+# one (policies only tighten, HLD 6.1). Values must exist in a pinned industry pack's `regulatory_scope` vocabulary, and
+# the system must be registered by a pinned pack, or the load fails. Allowed keys per row: system_id, add, note.
+# Example (not active):
+#   system_scopes:
+#     - {system_id: pricing-service, add: [gdpr_retail], note: "Promotions use loyalty identifiers"}
+system_scopes: []

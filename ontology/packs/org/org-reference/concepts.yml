@@ -1,0 +1,11 @@
+# Packs add subclasses, attributes, relationship types, vocabularies and templates. They never delete or redefine core concepts.
+# KPI: the HLD 6.2 worked example ends at a KPI ("authorization success at or above 99.5%") and the core has no such
+# concept (OI-58). Handoff decision O2 (a proposal the lead ontology engineer confirms): the organization pack adds it as
+# a subclass of Control, with no core version change. It inherits name, control_set and regulatory_scope. No attribute
+# for the target value or the measured value is added here: the sources do not define one (gap, OI-58).
+concepts:
+  - id: KPI
+    subclass_of: Control
+    description: "A measured target a service or capability is held to, such as a success rate (HLD 6.2 worked example)"
+    attributes: []
+relationships: []

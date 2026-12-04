@@ -6,7 +6,7 @@
 
 ex:team-payments a usep:Team ;
     usep:tenant_id "01930000-0000-7000-8000-000000000001" ;
-    usep:entity_id "01930000-0000-7000-8000-0000000000a1" ;
+    usep:entity_id "01930000-0000-5000-8000-0000000000a1" ;
     usep:domain "business" ; usep:sensitivity 1 ;
     usep:source_system "git" ; usep:source_id "team:payments" ; usep:source_version "2026-11-01T00:00:00.000Z#1" ;
     usep:valid_from "2026-11-01T00:00:00.000Z"^^xsd:dateTime ; usep:recorded_at "2026-11-01T00:00:01.000Z"^^xsd:dateTime ;
@@ -15,7 +15,7 @@ ex:team-payments a usep:Team ;
 
 ex:svc-checkout a usep:Service ;
     usep:tenant_id "01930000-0000-7000-8000-000000000001" ;
-    usep:entity_id "01930000-0000-7000-8000-0000000000b1" ;
+    usep:entity_id "01930000-0000-5000-8000-0000000000b1" ;
     usep:domain "architecture" ; usep:sensitivity 1 ;
     usep:source_system "git" ; usep:source_id "repo:checkout" ; usep:source_version "2026-11-01T00:00:00.000Z#2" ;
     usep:valid_from "2026-11-01T00:00:00.000Z"^^xsd:dateTime ; usep:recorded_at "2026-11-01T00:00:01.000Z"^^xsd:dateTime ;
@@ -26,7 +26,7 @@ ex:svc-checkout a usep:Service ;
 
 ex:api-charges a usep:API ;
     usep:tenant_id "01930000-0000-7000-8000-000000000001" ;
-    usep:entity_id "01930000-0000-7000-8000-0000000000c1" ;
+    usep:entity_id "01930000-0000-5000-8000-0000000000c1" ;
     usep:domain "architecture" ; usep:sensitivity 1 ;
     usep:source_system "git" ; usep:source_id "api:charges" ; usep:source_version "2026-11-01T00:00:00.000Z#3" ;
     usep:valid_from "2026-11-01T00:00:00.000Z"^^xsd:dateTime ; usep:recorded_at "2026-11-01T00:00:01.000Z"^^xsd:dateTime ;
@@ -34,7 +34,7 @@ ex:api-charges a usep:API ;
 
 ex:cap-payments a usep:Capability ;
     usep:tenant_id "01930000-0000-7000-8000-000000000001" ;
-    usep:entity_id "01930000-0000-7000-8000-0000000000d1" ;
+    usep:entity_id "01930000-0000-5000-8000-0000000000d1" ;
     usep:domain "business" ; usep:sensitivity 1 ;
     usep:source_system "confluence" ; usep:source_id "page:payments" ; usep:source_version "2026-11-01T00:00:00.000Z#4" ;
     usep:valid_from "2026-11-01T00:00:00.000Z"^^xsd:dateTime ; usep:recorded_at "2026-11-01T00:00:01.000Z"^^xsd:dateTime ;
@@ -42,7 +42,7 @@ ex:cap-payments a usep:Capability ;
 
 ex:chg-101 a usep:Change ;
     usep:tenant_id "01930000-0000-7000-8000-000000000001" ;
-    usep:entity_id "01930000-0000-7000-8000-0000000000e1" ;
+    usep:entity_id "01930000-0000-5000-8000-0000000000e1" ;
     usep:domain "product" ; usep:sensitivity 1 ;
     usep:source_system "jira" ; usep:source_id "SYN-101" ; usep:source_version "2026-11-02T00:00:00.000Z#1" ;
     usep:valid_from "2026-11-02T00:00:00.000Z"^^xsd:dateTime ; usep:recorded_at "2026-11-02T00:00:01.000Z"^^xsd:dateTime ;
@@ -51,7 +51,7 @@ ex:chg-101 a usep:Change ;
 
 ex:req-201 a usep:Requirement ;
     usep:tenant_id "01930000-0000-7000-8000-000000000001" ;
-    usep:entity_id "01930000-0000-7000-8000-0000000000f1" ;
+    usep:entity_id "01930000-0000-5000-8000-0000000000f1" ;
     usep:domain "product" ; usep:sensitivity 1 ;
     usep:source_system "jira" ; usep:source_id "SYN-201" ; usep:source_version "2026-11-02T00:00:00.000Z#2" ;
     usep:valid_from "2026-11-02T00:00:00.000Z"^^xsd:dateTime ; usep:recorded_at "2026-11-02T00:00:01.000Z"^^xsd:dateTime ;
@@ -59,7 +59,7 @@ ex:req-201 a usep:Requirement ;
 
 ex:role-approver a usep:Person ;
     usep:tenant_id "01930000-0000-7000-8000-000000000001" ;
-    usep:entity_id "01930000-0000-7000-8000-000000000101" ;
+    usep:entity_id "01930000-0000-5000-8000-000000000101" ;
     usep:domain "business" ; usep:sensitivity 2 ;
     usep:source_system "git" ; usep:source_id "role:domain-approver" ; usep:source_version "2026-11-01T00:00:00.000Z#5" ;
     usep:valid_from "2026-11-01T00:00:00.000Z"^^xsd:dateTime ; usep:recorded_at "2026-11-01T00:00:01.000Z"^^xsd:dateTime ;

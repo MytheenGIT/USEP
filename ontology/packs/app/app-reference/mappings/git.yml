@@ -41,6 +41,19 @@ mappings:
     entity: null
     role: unmodelled
     note: "A third-party package has no core concept. Open item OI-61."
+  # OI-165 (S5-75): text the chunking stage reads. Evidence only: none of these becomes an entity of its own.
+  - source_object: code_file
+    entity: null
+    role: evidence
+    note: "Source and config files with text, path, language, size and blob sha (connector.git.include_code). Chunked by definition."
+  - source_object: merge_request
+    entity: null
+    role: evidence
+    note: "Title, description, changed files with diffs (connector.git.include_merge_requests). No authors. A Change entity from pull_request is OI-152."
+  - source_object: commit
+    entity: null
+    role: evidence
+    note: "Commit message only (connector.git.include_commits). No author or committer."
   # Source objects the connector does not emit yet. Kept so the mapping is complete when it does.
   - source_object: pull_request
     entity: Change
@@ -56,4 +69,9 @@ mappings:
     relationship: depends_on
     from_entity: Service
     to_entity: Service
+  - source_object: pull_request_file
+    relationship: modifies       # core 0.3.0 (OI-59) [P]
+    from_entity: Change          # the pull request
+    to_entity: Service           # the Service whose path the file is under: change-targets.yml, rule git_pull_request_paths
+    note: "Edges come from the change-target rule; a file under no mapped path makes no edge."
 unmapped_policy: "A source object with no mapping is not an entity. Its content can still serve as evidence for other entities."

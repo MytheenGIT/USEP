@@ -1,12 +1,67 @@
 # Sample retail systems mapped to core types (HLD 6 Table 10). All names are invented for illustration.
-# regulatory_scope on a system is a proposal [P] (OI-63): the sources say industry packs supply the scope
-# values (HLD 6 Table 9) but do not say who assigns a scope to a named system. Values must exist in a
-# pinned industry pack's vocabulary, so this pack needs industry.retail-reference pinned.
+# regulatory_scope on a system: the application pack owns the assignment (OI-63, decided 1 Dec 2026, proposal [P]).
+# Values must exist in a pinned industry pack's vocabulary, so this pack needs industry.retail-reference pinned.
+# source_refs [P] (OI-63; S5-40): the source references that belong to the system. A record whose source matches one
+# (Git: the repository owner/name; Jira: the project key; Confluence: the space key) gets the system's scope stamped
+# on its entity event; a record that matches nothing gets no scope. Two systems at one level may not claim the same
+# reference (CC-16). The references below are synthetic and match the test fakes: the GitHub fake's default
+# repository acme/demo, the Jira fake's project ABC and the Confluence fake's space ENG belong to checkout-service, which
+# has no scope, so records from the fakes' defaults are not stamped.
 systems:
-  - {system_id: checkout-service,   core_type: Service,     source_systems: [git, jira, confluence], status: sample, note: "Basket and order submit"}
-  - {system_id: catalog-service,    core_type: Service,     source_systems: [git, jira, confluence], status: sample, note: "Product ranges and attributes"}
-  - {system_id: pricing-service,    core_type: Service,     source_systems: [git, jira, confluence], status: sample, note: "Prices and promotions"}
-  - {system_id: loyalty-service,    core_type: Service,     source_systems: [git, jira, confluence], status: sample, note: "Points and tiers", regulatory_scope: [gdpr_retail]}
-  - {system_id: supplier-portal,    core_type: Application, source_systems: [git, jira, confluence], status: sample, note: "Supplier trading terms"}
-  - {system_id: customer-profile-db, core_type: DataAsset,  source_systems: [git],                    status: sample, note: "Customer personal data, metadata only", regulatory_scope: [gdpr_retail]}
-  - {system_id: payment-tokens-db,  core_type: DataAsset,   source_systems: [git],                    status: sample, note: "Card tokens, metadata only", regulatory_scope: [pci_dss]}
+  - system_id: checkout-service
+    core_type: Service
+    source_systems: [git, jira, confluence]
+    status: sample
+    note: "Basket and order submit"
+    source_refs:
+      - {source_system: git, ref: acme-retail/checkout-service}
+      - {source_system: git, ref: acme/demo}
+      - {source_system: jira, ref: ABC}
+      - {source_system: confluence, ref: ENG}
+  - system_id: catalog-service
+    core_type: Service
+    source_systems: [git, jira, confluence]
+    status: sample
+    note: "Product ranges and attributes"
+    source_refs:
+      - {source_system: git, ref: acme-retail/catalog-service}
+  - system_id: pricing-service
+    core_type: Service
+    source_systems: [git, jira, confluence]
+    status: sample
+    note: "Prices and promotions"
+    source_refs:
+      - {source_system: git, ref: acme-retail/pricing-service}
+  - system_id: loyalty-service
+    core_type: Service
+    source_systems: [git, jira, confluence]
+    status: sample
+    note: "Points and tiers"
+    regulatory_scope: [gdpr_retail]
+    source_refs:
+      - {source_system: git, ref: acme-retail/loyalty-service}
+      - {source_system: jira, ref: LOY}
+      - {source_system: confluence, ref: LOY}
+  - system_id: supplier-portal
+    core_type: Application
+    source_systems: [git, jira, confluence]
+    status: sample
+    note: "Supplier trading terms"
+    source_refs:
+      - {source_system: git, ref: acme-retail/supplier-portal}
+  - system_id: customer-profile-db
+    core_type: DataAsset
+    source_systems: [git]
+    status: sample
+    note: "Customer personal data, metadata only"
+    regulatory_scope: [gdpr_retail]
+    source_refs:
+      - {source_system: git, ref: acme-retail/customer-profile-db}
+  - system_id: payment-tokens-db
+    core_type: DataAsset
+    source_systems: [git]
+    status: sample
+    note: "Card tokens, metadata only"
+    regulatory_scope: [pci_dss]
+    source_refs:
+      - {source_system: git, ref: acme-retail/payment-tokens-db}

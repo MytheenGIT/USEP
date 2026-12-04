@@ -1,6 +1,9 @@
 # Core concepts. Names: HLD 6 Table 9 and LLD 3.3 Table 8 (graph node labels).
 # Everything else here (domain, attributes) is a proposal (P) pending the lead ontology engineer (OI-49).
 # Every concept also carries the common node attributes in common-attributes.yml.
+# Core 0.3.0: `Application` moved to the application pack as a subclass of Service (OI-106, handoff decision O1), so the
+# core holds 15 concepts. HLD 6 Table 9 still lists Application; LLD 3.3 Table 8 does not. A KPI is a Control subclass in
+# the organization pack (OI-58, handoff decision O2).
 concepts:
   - id: Capability
     domain: business
@@ -8,13 +11,6 @@ concepts:
     attributes:
       - {name: name, type: string, required: true}
       - {name: summary, type: string}
-  - id: Application
-    domain: architecture
-    description: "A deployable business system made of services"
-    attributes:
-      - {name: name, type: string, required: true}
-      - {name: criticality, type: enum, values_ref: vocabularies.criticality}
-      - {name: lifecycle_state, type: enum, values_ref: vocabularies.lifecycle_state}
   - id: Service
     domain: architecture
     description: "A running unit of software with one owning team"
@@ -87,6 +83,7 @@ concepts:
     attributes:
       - {name: name, type: string, required: true}
       - {name: control_set, type: string}
+      - {name: regulatory_scope, type: string, multi: true}
   - id: Environment
     domain: platform
     description: "Where software runs"
