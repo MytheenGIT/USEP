@@ -29,6 +29,10 @@ services:
     environment:
       INGESTION_DATABASE_URL: postgresql+asyncpg://usep:usep@postgres:5432/usep
       INGESTION_OUTPUT_DIR: /app/output
+      # Development login for the admin console: admin / admin. These override the values in .env for this stack.
+      # Change them before any shared or real deployment.
+      INGESTION_ADMIN_USERNAME: admin
+      INGESTION_ADMIN_PASSWORD: admin
       # Telemetry is off unless this is set. Docker Desktop reaches a host collector as host.docker.internal.
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       DEPLOY_ENV: ${DEPLOY_ENV:-poc}

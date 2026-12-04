@@ -8,10 +8,7 @@ SET client_min_messages = warning;
 INSERT INTO groups (role_type) VALUES ('ADMIN') ON CONFLICT (role_type) DO NOTHING;
 
 -- Kinds of configuration (cf_type).
-INSERT INTO config_type (cf_type) VALUES ('INGESTION'), ('LLM'), ('DATA') ON CONFLICT (cf_type) DO NOTHING;
-
--- How a sync reads the source (st_type).
-INSERT INTO schedule_type (st_type) VALUES ('DELTA_INGESTION'), ('FULL_INGESTION') ON CONFLICT (st_type) DO NOTHING;
+INSERT INTO config_type (cf_type) VALUES ('INGESTION'), ('LLM'), ('DATA') , ('RAG') , ('ONTOLOGY') ON CONFLICT (cf_type) DO NOTHING;
 
 -- What an audit entry is about (tt_type, tt_name).
 INSERT INTO trace_type (tt_type, tt_name) VALUES
@@ -43,8 +40,4 @@ SELECT 'admin', t.id, 'admin@console.local', g.id
  WHERE t.id = 'e8327925-c811-4b88-a51d-bddf8f4bd51d' AND g.role_type = 'ADMIN'
 ON CONFLICT (u_email) DO NOTHING;
 
-INSERT INTO users (u_firstname, u_tenant_id, u_email, u_role)
-SELECT 'server', t.id, 'server@console.local', g.id
-  FROM tenant t, groups g
- WHERE t.id = 'e8327925-c811-4b88-a51d-bddf8f4bd51d' AND g.role_type = 'ADMIN'
-ON CONFLICT (u_email) DO NOTHING;
+

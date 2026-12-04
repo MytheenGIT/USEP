@@ -52,10 +52,9 @@ CREATE TABLE IF NOT EXISTS status        (id uuid PRIMARY KEY DEFAULT usep_uuid_
 CREATE TABLE IF NOT EXISTS connector_type (ct_id uuid PRIMARY KEY DEFAULT usep_uuid_v7()); 
 CREATE TABLE IF NOT EXISTS connector     (id uuid PRIMARY KEY DEFAULT usep_uuid_v7());
 CREATE TABLE IF NOT EXISTS connector_activity (ca_id uuid PRIMARY KEY DEFAULT usep_uuid_v7());
-CREATE TABLE IF NOT EXISTS normalize     (id uuid PRIMARY KEY DEFAULT usep_uuid_v7());
+CREATE TABLE IF NOT EXISTS normalize_run     (nr_id uuid PRIMARY KEY DEFAULT usep_uuid_v7());
 CREATE TABLE IF NOT EXISTS config_type   (cf_id uuid PRIMARY KEY DEFAULT usep_uuid_v7()); 
 CREATE TABLE IF NOT EXISTS configuration (id uuid PRIMARY KEY DEFAULT usep_uuid_v7());
-CREATE TABLE IF NOT EXISTS schedule_type (st_id uuid PRIMARY KEY DEFAULT usep_uuid_v7()); 
 CREATE TABLE IF NOT EXISTS schedule      (id uuid PRIMARY KEY DEFAULT usep_uuid_v7());
 CREATE TABLE IF NOT EXISTS trace_type    (tt_id uuid PRIMARY KEY DEFAULT usep_uuid_v7()); 
 CREATE TABLE IF NOT EXISTS audit_log     (al_id uuid PRIMARY KEY DEFAULT usep_uuid_v7()); 
@@ -83,8 +82,8 @@ ALTER TABLE connector_type ADD COLUMN IF NOT EXISTS ct_type text, ADD COLUMN IF 
 ALTER TABLE connector ADD COLUMN IF NOT EXISTS connector_status_name text,
     ADD COLUMN IF NOT EXISTS ct_id uuid,  -- the connector's type (ct)
     ADD COLUMN IF NOT EXISTS connector_password text,  -- encrypted by the app
-    ADD COLUMN IF NOT EXISTS connector_url text, ADD COLUMN IF NOT EXISTS connector_project_id text,
-    ADD COLUMN IF NOT EXISTS connector_query text, ADD COLUMN IF NOT EXISTS connector_user_email text,
+    ADD COLUMN IF NOT EXISTS connector_url text, ADD COLUMN IF NOT EXISTS connector_project text,
+    ADD COLUMN IF NOT EXISTS connector_query text, ADD COLUMN IF NOT EXISTS connector_id uuid,
     ADD COLUMN IF NOT EXISTS connector_repo_list text[] NOT NULL DEFAULT '{}',
     ADD COLUMN IF NOT EXISTS connector_tenant_id uuid;
 
@@ -98,12 +97,12 @@ ALTER TABLE connector_activity ADD COLUMN IF NOT EXISTS ca_connector_id uuid,
     ADD COLUMN IF NOT EXISTS ca_status_name text NOT NULL DEFAULT 'IN_PROGRESS',
     ADD COLUMN IF NOT EXISTS ca_details text,
     ADD COLUMN IF NOT EXISTS ca_executed_by uuid,
-    ADD COLUMN IF NOT EXISTS ca_normalize_hashkey text;
+    ADD COLUMN IF NOT EXISTS ca_nr_hashkey text;
 
-ALTER TABLE normalize ADD COLUMN IF NOT EXISTS normalize_ca_id uuid,
-    ADD COLUMN IF NOT EXISTS status text, ADD COLUMN IF NOT EXISTS normalize_details text,
-    ADD COLUMN IF NOT EXISTS normalize_size bigint, ADD COLUMN IF NOT EXISTS normalize_startdate timestamptz,
-    ADD COLUMN IF NOT EXISTS normalize_enddate timestamptz, ADD COLUMN IF NOT EXISTS normalize_hashkey text;
+ALTER TABLE normalize_run ADD COLUMN IF NOT EXISTS nr_ca_id uuid,
+    ADD COLUMN IF NOT EXISTS nr_status text, ADD COLUMN IF NOT EXISTS nr_details text,
+    ADD COLUMN IF NOT EXISTS nr_size bigint, ADD COLUMN IF NOT EXISTS nr_startdate timestamptz,
+    ADD COLUMN IF NOT EXISTS nr_enddate timestamptz, ADD COLUMN IF NOT EXISTS nr_hashkey text;
 
 ALTER TABLE config_type ADD COLUMN IF NOT EXISTS cf_type text,
     ADD COLUMN IF NOT EXISTS cf_description text, ADD COLUMN IF NOT EXISTS cf_field text;
@@ -113,17 +112,16 @@ ALTER TABLE configuration ADD COLUMN IF NOT EXISTS configuration_connector_id uu
     ADD COLUMN IF NOT EXISTS configuration_cf_value text,
     ADD COLUMN IF NOT EXISTS configuration_cf_id uuid;
 
-ALTER TABLE schedule_type ADD COLUMN IF NOT EXISTS st_type text;
 
 ALTER TABLE schedule ADD COLUMN IF NOT EXISTS scheduler_configuration_id uuid,
-    ADD COLUMN IF NOT EXISTS scheduler_configuration_id_value text, ADD COLUMN IF NOT EXISTS scheduler_st_id uuid;
+    ADD COLUMN IF NOT EXISTS scheduler_configuration_id_value text, ADD COLUMN IF NOT EXISTS scheduler_type text;
 
 ALTER TABLE trace_type ADD COLUMN IF NOT EXISTS tt_type text, ADD COLUMN IF NOT EXISTS tt_name text;
 
 -- al: the sheet's audit entries, and also the hash-chained trail the app writes (one chain per trace).
 ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS al_created_at timestamptz NOT NULL DEFAULT now(),
-    ADD COLUMN IF NOT EXISTS al_created_by uuid, ADD COLUMN IF NOT EXISTS al_last_update_by uuid,
-    ADD COLUMN IF NOT EXISTS al_last_update_date timestamptz,
+    ADD COLUMN IF NOT EXISTS al_created_by uuid,
+    ADD COLUMN IF NOT EXISTS al_datetime timestamptz,
     ADD COLUMN IF NOT EXISTS al_tenant_id uuid, ADD COLUMN IF NOT EXISTS al_trace_type uuid,
     ADD COLUMN IF NOT EXISTS al_trace_id uuid,
     ADD COLUMN IF NOT EXISTS al_details jsonb,
@@ -142,7 +140,6 @@ CALL usep_add_constraint('users',          'uq_users_u_email',      'UNIQUE (u_e
 CALL usep_add_constraint('status',         'uq_status_type',        'UNIQUE (status_type)');
 CALL usep_add_constraint('connector_type', 'uq_ct_type',            'UNIQUE (ct_type)');
 CALL usep_add_constraint('config_type',    'uq_cf_type',            'UNIQUE (cf_type)');
-CALL usep_add_constraint('schedule_type',  'uq_st_type',            'UNIQUE (st_type)');
 CALL usep_add_constraint('trace_type',     'uq_tt_type',            'UNIQUE (tt_type)');
 CALL usep_add_constraint('users', 'ck_users_u_theme', $c$CHECK (u_theme IN ('dark', 'light', 'system'))$c$);
 
@@ -160,20 +157,16 @@ CALL usep_add_constraint('connector_activity', 'fk_ca_connector', 'FOREIGN KEY (
 CALL usep_add_constraint('connector_activity', 'fk_ca_status', 'FOREIGN KEY (ca_status_name) REFERENCES status (status_type)');
 CALL usep_add_constraint('connector_activity', 'fk_ca_executed_by', 'FOREIGN KEY (ca_executed_by) REFERENCES users (id)');
 
-CALL usep_add_constraint('normalize', 'fk_normalize_ca', 'FOREIGN KEY (normalize_ca_id) REFERENCES connector_activity (ca_id)');
-CALL usep_add_constraint('normalize', 'fk_normalize_status', 'FOREIGN KEY (status) REFERENCES status (status_type)');
+CALL usep_add_constraint('normalize_run', 'fk_nr_ca', 'FOREIGN KEY (nr_ca_id) REFERENCES connector_activity (ca_id)');
+CALL usep_add_constraint('normalize_run', 'fk_nr_status', 'FOREIGN KEY (nr_status) REFERENCES status (status_type)');
 
 CALL usep_add_constraint('configuration', 'fk_configuration_connector', 'FOREIGN KEY (configuration_connector_id) REFERENCES connector (id)');
 CALL usep_add_constraint('configuration', 'fk_configuration_user', 'FOREIGN KEY (configuration_user_id) REFERENCES users (id)');
 CALL usep_add_constraint('configuration', 'fk_configuration_cf', 'FOREIGN KEY (configuration_cf_id) REFERENCES config_type (cf_id)');
 
-CALL usep_add_constraint('schedule', 'fk_schedule_configuration', 'FOREIGN KEY (scheduler_configuration_id) REFERENCES configuration (id)');
-CALL usep_add_constraint('schedule', 'fk_schedule_st', 'FOREIGN KEY (scheduler_st_id) REFERENCES schedule_type (st_id)');
-
 CALL usep_add_constraint('audit_log', 'fk_al_tenant', 'FOREIGN KEY (al_tenant_id) REFERENCES tenant (id)');
 CALL usep_add_constraint('audit_log', 'fk_al_tt', 'FOREIGN KEY (al_trace_type) REFERENCES trace_type (tt_id)');
 CALL usep_add_constraint('audit_log', 'fk_al_created_by', 'FOREIGN KEY (al_created_by) REFERENCES users (id)');
-CALL usep_add_constraint('audit_log', 'fk_al_last_update_by', 'FOREIGN KEY (al_last_update_by) REFERENCES users (id)');
 
 -- Required links (||) and required values are NOT NULL. SET NOT NULL is a no-op when already set.
 -- connector.connector_status_name stays nullable: the registry does not set it yet (see the registry docstring).
@@ -185,11 +178,10 @@ ALTER TABLE status ALTER COLUMN status_type SET NOT NULL, ALTER COLUMN status_na
 ALTER TABLE connector_type ALTER COLUMN ct_type SET NOT NULL, ALTER COLUMN ct_name SET NOT NULL;
 ALTER TABLE connector ALTER COLUMN ct_id SET NOT NULL, ALTER COLUMN connector_tenant_id SET NOT NULL;
 ALTER TABLE connector_activity ALTER COLUMN ca_connector_id SET NOT NULL;
-ALTER TABLE normalize ALTER COLUMN normalize_ca_id SET NOT NULL;
+ALTER TABLE normalize_run ALTER COLUMN nr_ca_id SET NOT NULL;
 ALTER TABLE config_type ALTER COLUMN cf_type SET NOT NULL;
 ALTER TABLE configuration ALTER COLUMN configuration_connector_id SET NOT NULL;
 ALTER TABLE schedule ALTER COLUMN scheduler_configuration_id SET NOT NULL;
-ALTER TABLE schedule_type ALTER COLUMN st_type SET NOT NULL;
 ALTER TABLE trace_type ALTER COLUMN tt_type SET NOT NULL, ALTER COLUMN tt_name SET NOT NULL;
 ALTER TABLE audit_log ALTER COLUMN al_tenant_id SET NOT NULL, ALTER COLUMN al_created_at SET NOT NULL,
     ALTER COLUMN al_details SET NOT NULL, ALTER COLUMN al_source SET NOT NULL, ALTER COLUMN al_action SET NOT NULL,
@@ -200,7 +192,7 @@ ALTER TABLE avatar ALTER COLUMN avatar SET NOT NULL;
 -- 6. Indexes and the append-only audit trail.
 -- ============================================================================
 CREATE INDEX IF NOT EXISTS ix_ca_connector_id ON connector_activity (ca_connector_id);
-CREATE INDEX IF NOT EXISTS ix_normalize_ca_id ON normalize (normalize_ca_id);
+CREATE INDEX IF NOT EXISTS ix_nr_ca_id ON normalize_run (nr_ca_id);
 CREATE INDEX IF NOT EXISTS ix_al_tenant_id ON audit_log (al_tenant_id);
 CREATE INDEX IF NOT EXISTS ix_al_trace_id ON audit_log (al_trace_id);
 CREATE INDEX IF NOT EXISTS ix_al_trace ON audit_log (al_trace_type, al_trace_id);
