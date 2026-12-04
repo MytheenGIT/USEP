@@ -13,6 +13,8 @@ from fastapi.testclient import TestClient
 
 from common.connector_base import ScopeFetch, SourceCheck
 from common.source_document import SourceType
+from console_api.accounts import sha256_hex
+from console_api.models import Organization
 from console_api.processor import ConfigProcessor, _Plan
 from gitlab.models import GitLabCommit, GitLabDocument
 from jira.models import JiraDocument
@@ -84,6 +86,7 @@ PLANNED: dict[str, _Fake] = {}
 def _make_client(tmp_path, monkeypatch, **extra_env):
     env = {
         "INGESTION_ADMIN_USERNAME": "admin", "INGESTION_ADMIN_PASSWORD": "s3cret-test",
+        "INGESTION_USER_USERNAME": "user", "INGESTION_USER_PASSWORD": "usr-pw",
         "INGESTION_OUTPUT_DIR": str(tmp_path), "INGESTION_SCHEDULER_ENABLED": "false",
         "INGESTION_TENANT_ID": str(uuid.uuid4()), "INGESTION_API_TOKEN": "service-token",
         "INGESTION_DEV_KEK_B64": base64.b64encode(os.urandom(32)).decode(),
@@ -118,20 +121,33 @@ def _make_client(tmp_path, monkeypatch, **extra_env):
         return plans
 
     monkeypatch.setattr(ConfigProcessor, "_plan", fake_plan)
-    import console_api.admin_account as admin_account
     import console_api.routes as console_routes
     import main
 
-    # The users table is Postgres-only (seed SQL), so the admin password check is replaced here by the
-    # configured password. The real check is tested against the database in tests/test_admin_account.py.
+    # The users table is Postgres-only (seed SQL), so the accounts are replaced here by the environment's values, and
+    # the login check compares the digest the browser sends with the digest of the configured password. The real check
+    # is tested against the database in tests/test_accounts.py.
     async def no_db_set(*_args, **_kwargs) -> None:
         return None
 
-    async def configured_login(_factory, _tenant, username: str, password: str) -> bool:
-        return username == "admin" and password == os.environ["INGESTION_ADMIN_PASSWORD"]
+    async def configured_login(_factory, _tenant, username: str, digest: str) -> str | None:
+        for name, role, password in (("admin", "admin", "INGESTION_ADMIN_PASSWORD"), ("user", "user", "INGESTION_USER_PASSWORD")):
+            if username == name and digest == sha256_hex(os.environ[password]):
+                return role
+        return None
 
-    monkeypatch.setattr(main, "set_admin_password", no_db_set)
-    monkeypatch.setattr(console_routes, "check_admin_login", configured_login)
+    async def fake_organization(*_args, **_kwargs):
+        return Organization(name=ORG["name"], address=ORG["address"], website=ORG["website"])
+
+    async def fake_update_organization(_factory, _tenant, body) -> bool:
+        ORG.update(name=body.name.strip(), address=body.address or None, website=body.website or None)
+        return True
+
+    monkeypatch.setattr(main, "set_startup_accounts", no_db_set)
+    monkeypatch.setattr(console_routes, "check_login", configured_login)
+    monkeypatch.setattr(console_routes, "get_organization", fake_organization)
+    monkeypatch.setattr(console_routes, "update_organization", fake_update_organization)
+    ORG.update(name="UST", address="TRIVANDRUM", website="https://www.ust.com")
     return TestClient(main.create_app())
 
 
@@ -141,12 +157,16 @@ def client(tmp_path, monkeypatch):
         yield c
 
 
-def _login(client, password="s3cret-test"):
-    return client.post("/api/auth/login", json={"username": "admin", "password": password})
+ORG: dict[str, str | None] = {}
 
 
-def _auth(client) -> dict:
-    return {"Authorization": f"Bearer {_login(client).json()['token']}"}
+def _login(client, password="s3cret-test", username="admin"):
+    """The browser sends the SHA-256 hex digest of the typed password, never the password itself."""
+    return client.post("/api/auth/login", json={"username": username, "password": sha256_hex(password)})
+
+
+def _auth(client, username="admin", password="s3cret-test") -> dict:
+    return {"Authorization": f"Bearer {_login(client, password, username).json()['token']}"}
 
 
 def _wait_done(client, headers, config_id):
@@ -172,6 +192,38 @@ def test_login_rejects_bad_password_and_is_typed(client) -> None:
     r = _login(client, "wrong")
     assert r.status_code == 401
     assert r.json()["code"] == "invalid_credentials" and r.json()["trace_id"]
+
+
+def test_the_plain_password_is_not_accepted_in_place_of_the_digest(client) -> None:
+    assert client.post("/api/auth/login", json={"username": "admin", "password": "s3cret-test"}).status_code == 401
+
+
+def test_admin_and_user_sign_in_with_their_role(client) -> None:
+    assert _login(client).json()["role"] == "admin"
+    r = _login(client, "usr-pw", "user")
+    assert r.status_code == 200 and r.json()["role"] == "user" and r.json()["username"] == "user"
+    assert _login(client, "usr-pw", "admin").status_code == 401  # the user's password is not the admin's
+
+
+def test_user_can_build_but_not_reach_administration(client) -> None:
+    user = _auth(client, "user", "usr-pw")
+    assert client.get("/api/configurations", headers=user).status_code == 200
+    assert client.get("/api/organization", headers=user).status_code == 200  # the name is shown to everyone
+    assert client.put("/api/organization", headers=user, json={"name": "X"}).status_code == 403
+    assert client.get("/api/settings/scheduler", headers=user).status_code == 403
+    assert client.put("/api/settings/scheduler", headers=user, json={"enabled": False, "cron": {}}).status_code == 403
+    assert client.get("/api/data/activities", headers=user).status_code == 403
+    assert client.get("/api/data/audit", headers=user).status_code == 403
+    assert client.get("/api/data/connectors", headers=user).status_code == 403
+
+
+def test_admin_can_edit_the_organization(client) -> None:
+    admin = _auth(client)
+    r = client.put("/api/organization", headers=admin, json={"name": " UST Global ", "address": "", "website": None})
+    assert r.status_code == 200 and r.json()["name"] == "UST Global"
+    assert client.get("/api/organization", headers=admin).json()["name"] == "UST Global"
+    assert client.put("/api/organization", headers=admin, json={"name": ""}).status_code == 422
+    assert client.get("/api/settings/scheduler", headers=admin).status_code == 200
 
 
 def test_login_fails_closed_without_configured_admin(tmp_path, monkeypatch) -> None:

@@ -3,20 +3,29 @@
 // Everything here is invented: no real Jira, Confluence, GitLab, GitHub, ServiceNow or Figma is contacted.
 import { CONNECTOR_KEYS, CONNECTOR_META } from "./connectors";
 import { validateConfigInput } from "../lib/configValidation";
+import { sha256Hex } from "../lib/sha256";
 import {
-  Api, ApiError, ConfigInput, Configuration, ConnectorDefault, ConnectorKey, ConnectorSummary, GraphDto, GraphEdgeDto, GraphNodeDto, RepositoryChoice, SchedulerSettings,
+  Api, ApiError, ConfigInput, Configuration, ConnectorDefault, ConnectorKey, ConnectorSummary, GraphDto, GraphEdgeDto, GraphNodeDto,
+  Organization, RepositoryChoice, SchedulerSettings,
 } from "./types";
 
 export const MOCK_USER = "admin";
 export const MOCK_PASSWORD = "admin";
+export const MOCK_PLAIN_USER = "user";
+export const MOCK_USER_PASSWORD = "user";
 /** How long a source "takes to read" in the demo, so the processing page can be shown. */
 export const STEP_MS = 1400;
 
 const configs: Configuration[] = [];
-const sessions = new Set<string>();
+const sessions = new Map<string, "admin" | "user">();
 
 function auth(token: string) {
   if (!sessions.has(token)) throw new ApiError(401, "Not signed in");
+}
+/** Administration only: a user's token gets 403, as the server answers. */
+function admin(token: string) {
+  auth(token);
+  if (sessions.get(token) !== "admin") throw new ApiError(403, "Only an administrator can do that");
 }
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -211,41 +220,52 @@ seed("Checkout team (Jira and GitLab)", 26, {
   connectors: { jira: on({ base_url: "https://acme.atlassian.net", email: "dev@acme.test", project_keys: ["PAY"] }), gitlab: on({ use_server_credentials: true, all_member_projects: true }) },
 });
 
+let organization: Organization = { name: "UST", address: "TRIVANDRUM", website: "https://www.ust.com" };
+
 let scheduler: SchedulerSettings = {
   enabled: true,
   cron: { ado: "*/30 * * * *", jira: "*/30 * * * *", gitlab: "*/30 * * * *", confluence: "0 * * * *", figma: "0 * * * *", github: "*/30 * * * *", servicenow: "*/30 * * * *" },
 };
 
 export const mockApi: Api = {
-  async login(username, password) {
-    if (username !== MOCK_USER || password !== MOCK_PASSWORD) throw new ApiError(401, "Invalid username or password");
+  async login(username, passwordDigest) {
+    const role = username === MOCK_USER && passwordDigest === (await sha256Hex(MOCK_PASSWORD)) ? "admin"
+      : username === MOCK_PLAIN_USER && passwordDigest === (await sha256Hex(MOCK_USER_PASSWORD)) ? "user"
+      : null;
+    if (!role) throw new ApiError(401, "Invalid username or password");
     const token = crypto.randomUUID();
-    sessions.add(token);
-    return { token, username };
+    sessions.set(token, role);
+    return { token, username, role };
   },
   async logout(token) { sessions.delete(token); },
   async connectorDefaults(token) { auth(token); return DEFAULTS; },
   async listConnectorRows(token) {
-    auth(token);
+    admin(token);
     return [{ id: 1, type: "JIRA", name: "Jira", url: "https://example.atlassian.net", project_id: "PAY", query: null, user_email: "admin@example.com", repo_list: ["PAY"], has_token: true, activities: 2, last_activity_at: "2026-11-25T09:00:00Z" }];
   },
   async listActivities(token) {
-    auth(token);
+    admin(token);
     return [
       { id: 2, connector_id: 1, connector_type: "JIRA", url: "https://example.atlassian.net", started_at: "2026-11-25T09:00:00Z", ended_at: "2026-11-25T09:00:04Z", status: "PASSED", details: null, size: 20480, hash_key: "raw/demo/jira/PAY/issue/PAY-2/abc.json", ingestion_type: "DELTA_INGESTION" },
       { id: 1, connector_id: 1, connector_type: "JIRA", url: "https://example.atlassian.net", started_at: "2026-11-24T09:00:00Z", ended_at: "2026-11-24T09:00:31Z", status: "PASSED", details: null, size: 512000, hash_key: "raw/demo/jira/PAY/issue/PAY-1/def.json", ingestion_type: "FULL_DATA_INGESTION" },
     ];
   },
   async listAudit(token) {
-    auth(token);
+    admin(token);
     return [
       { id: 2, created_at: "2026-11-25T09:00:04Z", trace_type: "CONNECTOR_ACTIVITY", trace_id: 2, details: "PASSED", version: "1.0.0" },
       { id: 1, created_at: "2026-11-24T09:00:31Z", trace_type: "CONNECTOR_ACTIVITY", trace_id: 1, details: "PASSED", version: "1.0.0" },
     ];
   },
-  async getSchedulerSettings(token) { auth(token); return { ...scheduler, cron: { ...scheduler.cron } }; },
+  async getOrganization(token) { auth(token); return { ...organization }; },
+  async saveOrganization(token, input) {
+    admin(token);
+    organization = { name: input.name.trim(), address: input.address || null, website: input.website || null };
+    return { ...organization };
+  },
+  async getSchedulerSettings(token) { admin(token); return { ...scheduler, cron: { ...scheduler.cron } }; },
   async saveSchedulerSettings(token, settings) {
-    auth(token);
+    admin(token);
     await wait(400);
     scheduler = { ...settings, cron: { ...settings.cron } };
     return { ...scheduler, cron: { ...scheduler.cron } };

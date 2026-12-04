@@ -1,14 +1,15 @@
-import { useEffect, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { api, usingMock } from "../../shared/api/client";
 import { CONNECTOR_KEYS, CONNECTOR_META } from "../../shared/api/connectors";
-import { ApiError, SchedulerSettings } from "../../shared/api/types";
+import { ApiError, Organization, SchedulerSettings } from "../../shared/api/types";
 import { useAsync } from "../../shared/hooks/useAsync";
-import { BrandLogo, Button, Card, ErrorMessage, Spinner, Switch, useToast } from "../../shared/ui";
+import { BrandLogo, Button, Card, ErrorMessage, Field, Spinner, Switch, useToast } from "../../shared/ui";
 import { useSession } from "../auth/AuthContext";
 
-type Tab = "overview" | "scheduler";
+type Tab = "overview" | "organization" | "scheduler";
 const TABS: { id: Tab; label: string }[] = [
   { id: "overview", label: "Overview" },
+  { id: "organization", label: "Organization" },
   { id: "scheduler", label: "Scheduler" },
 ];
 
@@ -75,6 +76,7 @@ export function SettingsPage() {
         {loaded.loading && !loaded.data && <Spinner label="Loading settings" />}
         {loaded.error && <ErrorMessage onRetry={loaded.reload}>{loaded.error.message}</ErrorMessage>}
         {loaded.data && tab === "overview" && <Overview scheduler={loaded.data} onOpenScheduler={() => setTab("scheduler")} />}
+        {tab === "organization" && <OrganizationPanel />}
         {loaded.data && tab === "scheduler" && <SchedulerPanel initial={loaded.data} onSaved={loaded.reload} />}
       </div>
     </div>
@@ -100,6 +102,51 @@ function Overview({ scheduler, onOpenScheduler }: { scheduler: SchedulerSettings
         </dl>
       </Card>
     </div>
+  );
+}
+
+/** The organization this platform runs for. Everyone can read the name; only the administrator can save it. */
+function OrganizationPanel() {
+  const { session, guard } = useSession();
+  const toast = useToast();
+  const loaded = useAsync(() => guard(api.getOrganization(session.token)), [session.token]);
+  const [draft, setDraft] = useState<Organization | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (loaded.data) setDraft(loaded.data);
+  }, [loaded.data]);
+
+  if (loaded.loading && !loaded.data) return <Spinner label="Loading organization" />;
+  if (loaded.error) return <ErrorMessage onRetry={loaded.reload}>{loaded.error.message}</ErrorMessage>;
+  if (!draft) return null;
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      setDraft(await guard(api.saveOrganization(session.token, draft)));
+      toast.show("Organization saved", "success");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save the organization");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card title="Organization">
+      <p className="muted small">The organization this platform runs for. Users see the name; only the administrator can change it.</p>
+      <form onSubmit={save} className="org-form">
+        <Field label="Name" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} required maxLength={200} />
+        <Field label="Address" value={draft.address ?? ""} onChange={(e) => setDraft({ ...draft, address: e.target.value })} maxLength={500} />
+        <Field label="Website" type="url" value={draft.website ?? ""} onChange={(e) => setDraft({ ...draft, website: e.target.value })} maxLength={300} />
+        {error && <ErrorMessage>{error}</ErrorMessage>}
+        <Button variant="primary" type="submit" loading={busy}>Save</Button>
+      </form>
+    </Card>
   );
 }
 

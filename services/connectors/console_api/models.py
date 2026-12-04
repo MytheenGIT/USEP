@@ -19,6 +19,21 @@ class LoginBody(BaseModel):
 class SessionOut(BaseModel):
     token: str
     username: str
+    role: Literal["admin", "user"]
+
+
+class Organization(BaseModel):
+    """The one organization this server runs for (the tenant row). Shown in admin Settings and on the profile."""
+
+    name: str
+    address: str | None = None
+    website: str | None = None
+
+
+class OrganizationUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    address: str | None = Field(default=None, max_length=500)
+    website: str | None = Field(default=None, max_length=300)
 
 
 class SourceStatus(BaseModel):

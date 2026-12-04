@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from api.routes import api_router
 from config import APP_VERSION, get_settings
-from console_api.admin_account import set_admin_password
+from console_api.accounts import set_startup_accounts
 from console_api.auth import LoginThrottle, SessionStore
 from console_api.errors import ConsoleError, console_error_handler
 from console_api.processor import ConfigProcessor
@@ -68,7 +68,10 @@ def create_app() -> FastAPI:
         app.state.background_tasks = set()
         await container.check_object_store()  # fail fast: nothing is fetched if it could not be stored
         await container.init_db()  # cursors, data keys and the audit trail live here: no database, no start
-        await set_admin_password(container.session_factory, settings.tenant_id, settings.admin_username, settings.admin_password)
+        await set_startup_accounts(
+            container.session_factory, settings.tenant_id, settings.admin_username, settings.admin_password,
+            settings.user_username, settings.user_password,
+        )
         app.state.session_factory = container.session_factory
         await container.prepare_object_folders()
         await container.sync_service.refresh_scopes()  # e.g. every GitLab repository the token's user is a member of

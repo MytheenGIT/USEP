@@ -10,13 +10,14 @@ const THEMES: { value: ThemeChoice; label: string }[] = [
 
 interface Props {
   username: string;
+  roleLabel: string;
   theme: ThemeChoice;
   onTheme: (t: ThemeChoice) => void;
   onSignOut: () => void;
 }
 
 /** The round KF badge with the user's name. Click it to open the account menu: profile, theme, sign out. */
-export function UserMenu({ username, theme, onTheme, onSignOut }: Props) {
+export function UserMenu({ username, roleLabel, theme, onTheme, onSignOut }: Props) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -51,7 +52,7 @@ export function UserMenu({ username, theme, onTheme, onSignOut }: Props) {
             <BrandLogo brand="kf" size={52} />
             <div>
               <div className="menu-name">{username}</div>
-              <div className="muted small">Administrator</div>
+              <div className="muted small">{roleLabel}</div>
             </div>
           </div>
           <div className="menu-section" role="group" aria-label="Theme">

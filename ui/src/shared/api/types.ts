@@ -135,6 +135,15 @@ export interface GraphDto {
 export interface Session {
   token: string;
   username: string;
+  /** "admin" runs the application (settings, activity, organization); "user" builds configurations. */
+  role: "admin" | "user";
+}
+
+/** The organization this server runs for: shown in admin Settings. */
+export interface Organization {
+  name: string;
+  address: string | null;
+  website: string | null;
 }
 
 /** How often the platform re-reads each source to keep the knowledge graph current. A 5-field cron expression per connector. */
@@ -169,7 +178,8 @@ export interface Api {
   testConnector(token: string, key: ConnectorKey, input: ConnectorInput): Promise<ConnectionCheck>;
   /** GitHub and GitLab: the repositories the entered token can reach, for choosing from. */
   listRepositories(token: string, key: ConnectorKey, input: ConnectorInput): Promise<RepositoryList>;
-  login(username: string, password: string): Promise<Session>;
+  /** The password is sent as its SHA-256 hex digest (computed in the browser); the server compares it with the stored hash. */
+  login(username: string, passwordDigest: string): Promise<Session>;
   logout(token: string): Promise<void>;
   listConfigurations(token: string): Promise<Configuration[]>;
   createConfiguration(token: string, input: ConfigInput): Promise<Configuration>;
@@ -183,6 +193,8 @@ export interface Api {
   getFile(token: string, configId: string, blobSha: string): Promise<FileText>;
   getSchedulerSettings(token: string): Promise<SchedulerSettings>;
   saveSchedulerSettings(token: string, settings: SchedulerSettings): Promise<SchedulerSettings>;
+  getOrganization(token: string): Promise<Organization>;
+  saveOrganization(token: string, organization: Organization): Promise<Organization>;
   /** The database's connector, connector_activity and audit_log tables, newest first. */
   listConnectorRows(token: string): Promise<ConnectorRow[]>;
   listActivities(token: string): Promise<ActivityRow[]>;

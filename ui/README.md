@@ -2,7 +2,7 @@
 
 React 18 + TypeScript + Vite, with Cytoscape.js (MIT) for the graph. No UI framework or router dependency: a few shared components, a hash router and CSS design tokens (light, dark, or follow the system).
 
-Flow: the admin signs in and fills in a configuration. There are no steps: six connector tabs (Jira, Confluence, GitLab, GitHub, ServiceNow, Figma) sit side by side and open in any order. **No connector is mandatory**: each tab has a "Use <connector>" switch, off by default, and only the connectors that are on are checked, sent and read (at least one must be on). Each takes what it needs, with its token (a password for ServiceNow) in a field with an eye inside it:
+Flow: a signed-in user (admin or user) fills in a configuration. Only the administrator sees Settings and Activity. There are no steps: six connector tabs (Jira, Confluence, GitLab, GitHub, ServiceNow, Figma) sit side by side and open in any order. **No connector is mandatory**: each tab has a "Use <connector>" switch, off by default, and only the connectors that are on are checked, sent and read (at least one must be on). Each takes what it needs, with its token (a password for ServiceNow) in a field with an eye inside it:
 
 - **Jira**: any number of project keys, and/or its own JQL queries.
 - **Confluence**: any number of space keys or space links.
@@ -33,7 +33,7 @@ npm run demo         # the same UI on the in-browser mock: no backend, no accoun
 npm test && npm run build
 ```
 
-`.env.example`: `VITE_API_TARGET` is the backend (default `http://localhost:8000`). `VITE_USE_MOCK=true` swaps in an in-browser mock with SYNTHETIC data (login `admin`/`admin`, development only) for working without a backend.
+`.env.example`: `VITE_API_TARGET` is the backend (default `http://localhost:8000`). `VITE_USE_MOCK=true` swaps in an in-browser mock with SYNTHETIC data (login `admin`/`admin` or `user`/`user`, development only) for working without a backend.
 
 ## Logos and profile menu
 
@@ -89,7 +89,8 @@ The graph page is lazy-loaded so Cytoscape stays out of the first bundle. To add
 
 | Method and path | Result |
 |---|---|
-| `POST /api/auth/login`, `POST /api/auth/logout` | session token (401 on failure, 429 when throttled); 204 |
+| `POST /api/auth/login`, `POST /api/auth/logout` | body `{username, password}` where `password` is the **SHA-256 hex digest** of the typed password (the UI computes it with WebCrypto). Answers the session token, username and `role` (`admin` or `user`). 401 on failure, 429 when throttled; 204 |
+| `GET /api/organization`, `PUT /api/organization` | the organization's name, address and website. Read by everyone; saving is admin only (403 for a user) |
 | `GET /api/connector-defaults` | per connector: server base URL, whether the server holds credentials, `blocked_reason` (Figma until the DPIA is signed off), and `ssh_available` (GitHub and GitLab: whether the server can read over SSH) |
 | `POST /api/connectors/{jira,confluence,gitlab,github,servicenow,figma}/test` | `{ok, message}` or 422 with field errors. The form calls it by itself when a configuration is created |
 | `POST /api/connectors/{github,gitlab}/repositories` | `{repositories: [{path, name, visibility}], truncated}`: what the token can reach, for choosing from; 422 with a message if it cannot be listed |

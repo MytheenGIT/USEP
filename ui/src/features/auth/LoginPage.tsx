@@ -28,12 +28,12 @@ export function LoginPage() {
     <div className="login">
       <form onSubmit={submit} className="login-card" aria-labelledby="login-h">
         <h1 id="login-h" className="login-title">Universal Semantic Engineering Platform</h1>
-        <p className="muted">Sign in as administrator to manage configurations and the knowledge graph.</p>
+        <p className="muted">Sign in to build configurations and explore the knowledge graph.</p>
         <Field label="Username" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" required autoFocus />
         <Field label="Password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
         {error && <ErrorMessage>{error}</ErrorMessage>}
         <Button variant="primary" type="submit" loading={busy} className="btn-block">{busy ? "Signing in" : "Sign in"}</Button>
-        {usingMock && <p className="muted small">Mock API (development only): admin / admin</p>}
+        {usingMock && <p className="muted small">Mock API (development only): admin / admin, or user / user</p>}
       </form>
     </div>
   );

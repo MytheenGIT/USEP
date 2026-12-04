@@ -290,6 +290,9 @@ class Settings(BaseSettings):
     # Admin console (the UI's API). Fail closed: with no admin credentials set, nobody can sign in.
     admin_username: str = ""
     admin_password: str = ""
+    # A second, ordinary account (role "user"). Optional; both or neither. Same start-up rule as the admin.
+    user_username: str = ""
+    user_password: str = ""
     session_ttl_hours: int = 8
     # Hosts typed into the console. Private or internal hosts are refused unless this is true (an on-prem Jira or
     # GitLab); allowed_source_hosts, when set, is the only list of hosts the console will call.

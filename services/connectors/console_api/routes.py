@@ -10,14 +10,16 @@ import structlog
 from fastapi import APIRouter, Depends, Request, Response
 
 from usep.ingestion.ports.audit import AuditEvent
-from console_api.admin_account import check_admin_login
-from console_api.auth import Session, bearer_token, require_session
+from console_api.accounts import check_login, is_sha256_hex
+from console_api.auth import Session, bearer_token, require_admin, require_session
 from console_api.errors import ConsoleError
 from console_api.ids import utc_now_iso, uuid7
 from console_api.connectivity import check_connection
 from console_api.models import (
-    Configuration, ConnectorDefault, Graph, LoginBody, RepositoryList, SessionOut, ConnectionCheck, SchedulerSettings,
+    Configuration, ConnectorDefault, Graph, LoginBody, Organization, OrganizationUpdate, RepositoryList, SessionOut, ConnectionCheck,
+    SchedulerSettings,
 )
+from console_api.organization import get_organization, update_organization
 from console_api.repositories import RepositoryListError, list_repositories
 from console_api.scheduler_store import resolve_cron_settings
 from console_api.secrets_store import Credentials
@@ -46,17 +48,38 @@ def _client_key(request: Request, username: str) -> str:
 
 @router.post("/auth/login", response_model=SessionOut)
 async def login(body: LoginBody, request: Request) -> SessionOut:
+    """The form sends the SHA-256 hex digest of the typed password; it is compared with the stored hash."""
     state, settings = request.app.state, request.app.state.settings
     key = _client_key(request, body.username)
     state.throttle.check(key)
-    if body.username != settings.admin_username or not await check_admin_login(state.session_factory, settings.tenant_id, body.username, body.password):
+    role = None
+    if is_sha256_hex(body.password):
+        role = await check_login(state.session_factory, settings.tenant_id, body.username, body.password)
+    if role is None:
         state.throttle.fail(key)
         await _audit(request, "auth.login", "denied", body.username[:64])
         raise ConsoleError(401, "invalid_credentials", "Invalid username or password")
     state.throttle.reset(key)
-    session = state.sessions.create(body.username)
-    await _audit(request, "auth.login", "success", body.username[:64])
-    return SessionOut(token=session.token, username=session.username)
+    session = state.sessions.create(body.username, role)
+    await _audit(request, "auth.login", "success", body.username[:64], role=role)
+    return SessionOut(token=session.token, username=session.username, role=session.role)
+
+
+@router.get("/organization", response_model=Organization)
+async def read_organization(request: Request, session: Session = Depends(require_session)) -> Organization:
+    organization = await get_organization(request.app.state.session_factory, request.app.state.settings.tenant_id)
+    if organization is None:
+        raise ConsoleError(404, "not_found", "The organization is not set up; the seed did not run")
+    return organization
+
+
+@router.put("/organization", response_model=Organization)
+async def save_organization(payload: OrganizationUpdate, request: Request, session: Session = Depends(require_admin)) -> Organization:
+    state = request.app.state
+    if not await update_organization(state.session_factory, state.settings.tenant_id, payload):
+        raise ConsoleError(404, "not_found", "The organization is not set up; the seed did not run")
+    await _audit(request, "organization.save", "success", session.username)
+    return await read_organization(request, session)
 
 
 @router.post("/auth/logout", status_code=204)
@@ -228,7 +251,7 @@ async def get_configuration(config_id: str, request: Request, session: Session =
 
 
 @router.get("/settings/scheduler", response_model=SchedulerSettings)
-async def get_scheduler_settings(request: Request, session: Session = Depends(require_session)) -> SchedulerSettings:
+async def get_scheduler_settings(request: Request, session: Session = Depends(require_admin)) -> SchedulerSettings:
     settings = request.app.state.settings
     enabled, cron = await request.app.state.scheduler_settings.get(settings.tenant_id, list(SPECS))
     return SchedulerSettings(enabled=enabled, cron=cron)
@@ -236,7 +259,7 @@ async def get_scheduler_settings(request: Request, session: Session = Depends(re
 
 @router.put("/settings/scheduler", response_model=SchedulerSettings)
 async def save_scheduler_settings(
-    payload: SchedulerSettings, request: Request, session: Session = Depends(require_session)
+    payload: SchedulerSettings, request: Request, session: Session = Depends(require_admin)
 ) -> SchedulerSettings:
     cron, errors = resolve_cron_settings(payload.enabled, payload.cron, list(SPECS))
     if errors:
@@ -283,18 +306,18 @@ def _json_rows(rows: list[dict]) -> list[dict]:
 
 
 @router.get("/data/connectors")
-async def list_registered_connectors(request: Request, session: Session = Depends(require_session)) -> list[dict]:
+async def list_registered_connectors(request: Request, session: Session = Depends(require_admin)) -> list[dict]:
     state = request.app.state
     return _json_rows(await state.connector_registry.list_connectors(state.settings.tenant_id))
 
 
 @router.get("/data/activities")
-async def list_connector_activities(request: Request, limit: int = 50, session: Session = Depends(require_session)) -> list[dict]:
+async def list_connector_activities(request: Request, limit: int = 50, session: Session = Depends(require_admin)) -> list[dict]:
     state = request.app.state
     return _json_rows(await state.connector_registry.list_activities(state.settings.tenant_id, max(1, min(limit, 200))))
 
 
 @router.get("/data/audit")
-async def list_audit_log(request: Request, limit: int = 50, session: Session = Depends(require_session)) -> list[dict]:
+async def list_audit_log(request: Request, limit: int = 50, session: Session = Depends(require_admin)) -> list[dict]:
     state = request.app.state
     return _json_rows(await state.connector_registry.list_audit(state.settings.tenant_id, max(1, min(limit, 200))))

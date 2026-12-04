@@ -1,5 +1,6 @@
 import { createContext, ReactNode, useCallback, useContext, useMemo, useState } from "react";
 import { api } from "../../shared/api/client";
+import { sha256Hex } from "../../shared/lib/sha256";
 import { ApiError, Session } from "../../shared/api/types";
 
 interface AuthApi {
@@ -16,8 +17,9 @@ const AuthContext = createContext<AuthApi | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
 
+  // The password is turned into its SHA-256 digest here, in the browser: only the digest is sent.
   const signIn = useCallback(async (username: string, password: string) => {
-    setSession(await api.login(username.trim(), password));
+    setSession(await api.login(username.trim(), await sha256Hex(password)));
   }, []);
 
   const signOut = useCallback(async () => {

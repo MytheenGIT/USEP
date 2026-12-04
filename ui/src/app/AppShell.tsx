@@ -31,7 +31,7 @@ export function AppShell({ route, theme, onSetTheme, children }: { route: Route;
         <header className="topbar">
           {usingMock && <Badge tone="warning" title="Synthetic data, no backend">mock API</Badge>}
           <span className="spacer" />
-          <UserMenu username={session?.username ?? ""} theme={theme} onTheme={onSetTheme} onSignOut={() => void signOut()} />
+          <UserMenu username={session?.username ?? ""} roleLabel={session?.role === "admin" ? "Administrator" : "User"} theme={theme} onTheme={onSetTheme} onSignOut={() => void signOut()} />
         </header>
         <main id="main">{children}</main>
       </div>

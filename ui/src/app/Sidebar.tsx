@@ -26,6 +26,7 @@ export function Sidebar({ route, collapsed, onToggleCollapsed }: Props) {
   const activeId = route.name === "configuration" || route.name === "graph" || route.name === "processing" || (route.name === "agent" && route.id) ? route.id : undefined;
   const inConfigs = route.name === "configurations" || route.name === "new" || route.name === "configuration" || route.name === "processing";
   const username = session?.username ?? "";
+  const isAdmin = session?.role === "admin";
 
   const toggle = (group: "configs" | "graphs") => {
     if (collapsed) { onToggleCollapsed(); setOpen((o) => ({ ...o, [group]: true })); }
@@ -97,15 +98,19 @@ export function Sidebar({ route, collapsed, onToggleCollapsed }: Props) {
           <span className="side-label nav-text">Ask the agent</span>
         </Link>
 
-        <Link to={paths.activity()} className={route.name === "activity" ? "nav-item active" : "nav-item"} title="Activity">
-          <Icon name="layers" />
-          <span className="side-label nav-text">Activity</span>
-        </Link>
+        {isAdmin && (
+          <Link to={paths.activity()} className={route.name === "activity" ? "nav-item active" : "nav-item"} title="Activity">
+            <Icon name="layers" />
+            <span className="side-label nav-text">Activity</span>
+          </Link>
+        )}
 
-        <Link to={paths.settings()} className={route.name === "settings" ? "nav-item active" : "nav-item"} title="Settings">
-          <Icon name="settings" />
-          <span className="side-label nav-text">Settings</span>
-        </Link>
+        {isAdmin && (
+          <Link to={paths.settings()} className={route.name === "settings" ? "nav-item active" : "nav-item"} title="Settings">
+            <Icon name="settings" />
+            <span className="side-label nav-text">Settings</span>
+          </Link>
+        )}
       </nav>
 
       <div className="sidebar-profile">
@@ -113,7 +118,7 @@ export function Sidebar({ route, collapsed, onToggleCollapsed }: Props) {
           <BrandLogo brand="kf" size={34} />
           <span className="side-label profile-text">
             <span className="profile-name">{username}</span>
-            <span className="muted small">Administrator</span>
+            <span className="muted small">{isAdmin ? "Administrator" : "User"}</span>
           </span>
         </Link>
         <button className="icon-btn" onClick={() => void signOut()} aria-label="Sign out" title="Sign out"><Icon name="logout" /></button>
